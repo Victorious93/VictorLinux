@@ -35,7 +35,7 @@ jobs:
             pacman --sync --noconfirm --sysupgrade
 
             # Install required packages
-            pacman --sync --noconfirm --needed archiso patch
+            pacman --sync --noconfirm --needed archiso patch python python-jinja
 
             # Apply patch to archiso
             patch -p0 << 'EOF'
@@ -53,6 +53,11 @@ jobs:
 
              # export build artifacts for netboot
             EOF
+
+            # Configure to use CUDA
+            pushd /workspace
+              python3 .ci/configure.py cuda
+            popd
 
             # Build image
             mkarchiso -v -m iso -w /workspace/work -o /workspace/out /workspace
