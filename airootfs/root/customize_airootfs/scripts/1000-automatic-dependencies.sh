@@ -11,6 +11,11 @@ pushd "automatic"
 
   # activate venv
   source venv/bin/activate
+    
+    # install nvidia-pstate if cuda
+    pip3 install nvidia-pstate
+    
+
     # install dependencies
     python3 launch.py --test
   deactivate
