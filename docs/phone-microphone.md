@@ -31,6 +31,9 @@ Stop/revoke: Stop on the phone, or end `serve`; expiry also ends it.
 | Microphone… button in the Phone GUI | written, syntax-checked only | – | no (no Tk) | – | – |
 | Push-to-talk pipeline `victorptt` (focus bound at press, echo guard, cancel on disconnect, 15 s cap) + `serve --ptt` | yes | n/a | yes with a fake recogniser; Vosk backend **not run** (no model) | – | – |
 | Read PC screen aloud from the phone: `:read` opt-in on the offer, PC replies over the same session; Kotlin client + DroidCommand button speaking via local TTS | yes | DroidCommand compiles | Python and Kotlin round-trip against the real receiver; AT-SPI and phone TTS **not run** | – | – |
-| (still missing:) single-window embedded tiles, PTT button/shortcut + speech model, rustdeskV phone-to-phone, read-aloud on the phone | **not implemented** | – | – | – | – |
+| Phone GUI push-to-talk button + F9 hold, source = selected mic (PC via `parec`, phone via `serve --ptt-socket`), model-missing help | yes | n/a | yes (controller, socket, capture, key-repeat); Tk button rendered under Xvfb | – | – |
+| Phone dashboard 1-3 tiles in one window (`victordash`, details in `docs/phone-dashboard.md`) | yes | n/a | core + Tk under Xvfb with a **fake adb**; real phone **not** run | – | – |
+| Embedding scrcpy in the Tk window | **not possible** (scrcpy has no embed option); in-window preview is `screencap` ~1-2 fps, scrcpy windows are placed beside it | – | – | – | – |
+| (still missing:) rustdeskV phone-to-phone, read-aloud on the phone | see later sections | – | – | – | – |
 
 See the handoff message for the shortest remaining checks.

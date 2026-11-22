@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VictorLinux Phones (dashboard)
+Comment=Watch and, if you allow it, control up to three Android phones in one window; push-to-talk
+Exec=/usr/local/bin/victor-phone-dashboard
+Icon=phone
+Categories=Utility;System;
+Terminal=false
+StartupNotify=true
