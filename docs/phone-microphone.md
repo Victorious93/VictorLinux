@@ -28,7 +28,7 @@ What stays out of storage: the offer secret is held in the coordinator's memory 
 | Virtual mic module handling | yes | n/a | with a fake `pactl` only | – | – |
 | Voice grammar, echo guard, tile model, input routing/epochs, coordinate mapping | yes | n/a | yes | – | – |
 | Detect PC / read-aloud policy (privacy filters) | yes | n/a | yes with a fake accessibility backend | – | – |
-| AT-SPI backend | yes | n/a | **no** (no desktop session here) | – | – |
+| AT-SPI backend | yes | n/a | yes against a REAL AT-SPI bus + GTK window under Xvfb (no window manager, not a full desktop); a bug was found and fixed this way | – | – |
 | DroidCommand / Keyboard Android shells | yes | see handoff | – | – | – |
 | `victor-pc detect` / `victor-pc read --enable [--speak]` | yes | n/a | CLI gating tested; AT-SPI read **not run** | – | – |
 | scrcpy tile placement (`scrcpy_tile_argvs`): one window per phone via --serial, view-only unless granted | yes | n/a | argv tested only | – | – |

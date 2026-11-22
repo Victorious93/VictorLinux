@@ -163,12 +163,15 @@ class AtspiBackend:
                 except Exception:
                     ti = None
                 if ti is not None:
-                    cnt = ti.get_character_count()
-                    sels = [ti.get_selection(k) for k in range(ti.get_n_selections())]
+                    # PyGObject needs the interface-qualified form: Atspi.Text.get_x(ti, ...). (Found by running this against
+                    # a real AT-SPI bus; `ti.get_selection(k)` resolves to Atspi.Accessible and raises TypeError.)
+                    T = A.Text
+                    cnt = T.get_character_count(ti)
+                    sels = [T.get_selection(ti, k) for k in range(T.get_n_selections(ti))]
                     for s in sels:
-                        out.append(TextRun(ti.get_text(s.start_offset, s.end_offset), role, window.window_id, True, prot, time.time()))
+                        out.append(TextRun(T.get_text(ti, s.start_offset, s.end_offset), role, window.window_id, True, prot, time.time()))
                     if not sels and cnt:
-                        out.append(TextRun(ti.get_text(0, cnt), role, window.window_id, False, prot))
+                        out.append(TextRun(T.get_text(ti, 0, cnt), role, window.window_id, False, prot))
                 for k in range(n.get_child_count()):
                     c = n.get_child_at_index(k)
                     if c:
