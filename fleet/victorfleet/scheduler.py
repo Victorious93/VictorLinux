@@ -28,12 +28,23 @@ JOB_KEYS = {"key", "op", "args", "deps", "priority", "deadline_s", "device", "re
 LOCAL_PREFIX = "coordinator."
 
 
+# Topics under this prefix are the coordinator's own. A phone cannot relay one to another phone (a compromised phone
+# must not be able to forge, for example, a microphone offer to its peer).
+RESERVED_TOPIC_PREFIX = "victor."
+# Topics whose body carries a secret. They are held in MEMORY only (never in the outbox table, the events log, backups
+# or a log file), delivered until acked or expired, and lost on a coordinator restart on purpose.
+EPHEMERAL_TOPICS = {"victor.mic.offer"}
+MAX_EPHEMERAL_TTL_S = 300
+MAX_EPHEMERAL_BODY = 4096
+
+
 class Coordinator:
     def __init__(self, store, cfg=None, clock=time.time):
         self.s = store
         self.cfg = dict(DEFAULTS, **(cfg or {}))
         self.clock = clock
         self.local_handlers = {}
+        self._eph = {}          # device_id -> {topic: (msg_id, envelope, expires_ms)}; secrets live here and nowhere else
 
     def now(self):
         return int(self.clock() * 1000)
@@ -374,12 +385,46 @@ class Coordinator:
             with self.s.tx() as db:
                 for r in rows:
                     db.execute("UPDATE outbox SET delivered_ms=? WHERE seq=?", (self.now(), r["seq"]))
-        return [json.loads(r["body"]) for r in rows]
+        return [json.loads(r["body"]) for r in rows] + self._drain_ephemeral(device_id)
 
     def ack_outbox(self, device_id, msg_ids):
         if msg_ids:
             with self.s.tx() as db:
                 db.executemany("UPDATE outbox SET acked=1 WHERE device_id=? AND msg_id=?", [(device_id, m) for m in msg_ids])
+            held = self._eph.get(device_id, {})
+            for topic in [t for t, (mid, _e, _x) in held.items() if mid in msg_ids]:
+                del held[topic]                      # delivered and acknowledged: the secret is gone from the coordinator
+
+    # ------------------------------------------------- secret-bearing messages (memory only)
+    def send_ephemeral(self, device_id, topic, body, ttl_s=120):
+        """Queue ONE secret-bearing message for a paired phone. It is never written to SQLite or the events log (the log
+        records only that an offer was queued). A newer message on the same topic replaces the older one. Only the
+        coordinator can originate these (`from_device` is 'coordinator'); phones cannot relay reserved topics."""
+        if topic not in EPHEMERAL_TOPICS:
+            raise ProtocolError("bad_request", "topic is not allowed for secret messages")
+        if not isinstance(body, dict) or len(json.dumps(body)) > MAX_EPHEMERAL_BODY:
+            raise ProtocolError("too_large", "body must be an object under 4 KiB")
+        d = self.s.one("SELECT id,state,enabled FROM devices WHERE id=?", (device_id,))
+        if not d or d["state"] != "paired" or not d["enabled"]:
+            raise ProtocolError("unknown_job", "target device is not an enabled, paired phone")
+        ttl = max(10, min(int(ttl_s), MAX_EPHEMERAL_TTL_S))
+        exp = self.now() + ttl * 1000
+        env = envelope("node_message", "coordinator", device_id,
+                       {"from_device": "coordinator", "topic": topic, "body": body, "expires_ms": exp})
+        self._eph.setdefault(device_id, {})[topic] = (env["msg_id"], env, exp)
+        with self.s.tx() as db:
+            self.s.event("secret_message", device_id=device_id, detail=f"{topic} queued (content not stored), ttl {ttl}s", db=db)
+        return {"queued": True, "expires_ms": exp, "ttl_s": ttl}
+
+    def _drain_ephemeral(self, device_id):
+        held = self._eph.get(device_id, {})
+        now = self.now()
+        for topic in [t for t, (_m, _e, x) in held.items() if x <= now]:
+            del held[topic]                          # expired undelivered: dropped, the owner issues a new one
+        return [e for (_m, e, _x) in held.values()]
+
+    def revoke_ephemeral(self, device_id):
+        self._eph.pop(device_id, None)
 
     # --------------------------------------------------------------- cancel
     def cancel_job(self, job_id, reason="cancelled"):
@@ -541,6 +586,8 @@ class Coordinator:
     def _on_node_message(self, dev, env, p):
         """Coordinator-relayed node messaging. Peers cannot expand another phone's permissions: the body is
         delivered as data under a topic; only job assignments from the coordinator can cause execution."""
+        if p["topic"].startswith(RESERVED_TOPIC_PREFIX):
+            raise ProtocolError("bad_request", f"topics starting with '{RESERVED_TOPIC_PREFIX}' are reserved for the coordinator")
         to = self.s.one("SELECT id,state FROM devices WHERE id=?", (p["to_device"],))
         if not to or to["state"] != "paired":
             raise ProtocolError("unknown_job", "target device is not a paired node")
@@ -559,6 +606,7 @@ class Coordinator:
         with self.s.tx() as db:
             db.execute("UPDATE devices SET state='revoked', enabled=0 WHERE id=?", (device_id,))
             self.s.event("device_revoked", "warn", device_id=device_id, detail=reason, db=db)
+        self.revoke_ephemeral(device_id)             # a pending microphone offer for a revoked phone is wiped at once
         for a in self._active_attempts(device_id):
             self._lose_attempt(a, "device revoked", device_revoked=True)
 
