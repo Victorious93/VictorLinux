@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""victor-ptt: check push-to-talk readiness (it does not press the talk control; that is the Phone dashboard's Hold-to-talk
+button / F9).
+  victor-ptt status       which microphone would be used, and whether a speech model is installed (exit 0 only if both are ready)
+  victor-ptt model-help   how to install the offline speech model"""
+import json, os, sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "victorlinux"))
+import victorpttctl as pc  # noqa: E402
+import victorvoice as vv  # noqa: E402
+
+
+def main(argv):
+    cmd = argv[0] if argv else "status"
+    if cmd == "model-help":
+        print(vv.install_help())
+        return 0
+    if cmd == "status":
+        plan = pc.default_plan_fn()()
+        st = vv.model_status()
+        print(json.dumps({"source": {"kind": plan.kind, "label": plan.label, "state": plan.state, "recovery": plan.recovery},
+                          "speech_model": {"installed": st["installed"], "path": st["path"]},
+                          "shortcut": "hold F9 in the Phone dashboard"}, indent=2))
+        return 0 if plan.kind != "none" and st["installed"] else 1
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
