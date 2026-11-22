@@ -101,6 +101,8 @@ def main(argv=None):
     lg = sp.add_parser("logs"); lg.add_argument("-n", type=int, default=100); lg.add_argument("--file", action="store_true", help="tail the process log instead of the audit events")
     pr = sp.add_parser("pair", help="create a single-use pairing payload"); pr.add_argument("--ttl", type=int, default=600); pr.add_argument("--label")
     sp.add_parser("devices")
+    mo = sp.add_parser("mic-offer", help="send a phone-microphone offer to one paired phone (the offer line is read from STDIN, never from arguments)")
+    mo.add_argument("--device", required=True); mo.add_argument("--ttl", type=int, default=120)
     for n in ("pause", "resume", "enable", "disable", "revoke", "unpair"):
         x = sp.add_parser(n); x.add_argument("device")
     cf = sp.add_parser("config", help="show or change coordinator settings (restart to apply)")
@@ -135,6 +137,7 @@ def main(argv=None):
     elif a.cmd == "logs": show(call("GET", f"/events?n={a.n}"))
     elif a.cmd == "pair": show(call("POST", "/pair", {"ttl_s": a.ttl, "label": a.label}))
     elif a.cmd == "devices": show(call("GET", "/status")["devices"])
+    elif a.cmd == "mic-offer": show(call("POST", "/mic-offer", {"device": a.device, "offer": sys.stdin.readline(), "ttl_s": a.ttl}))
     elif a.cmd in ("pause", "resume", "enable", "disable", "revoke", "unpair"): show(call("POST", f"/devices/{a.device}/{a.cmd}"))
     elif a.cmd == "config":
         from .server import load_config, save_config

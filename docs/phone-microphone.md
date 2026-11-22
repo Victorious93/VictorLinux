@@ -13,6 +13,13 @@ Settings live in `~/.config/victorlinux/mic.json` (0600) and are keyed by stable
 4. Optional: `--virtual-mic` publishes the phone as a user-session source `victor_phone_mic` for any Linux recorder (PulseAudio/pipewire-pulse). It is **not** made the system default unless you also pass `--set-default`; stopping removes it and restores the old default.
 Stop/revoke: Stop on the phone, or end `serve`; expiry also ends it.
 
+### Send the offer over fleet messaging instead of pasting it (DroidCommand-AI only)
+If the phone is paired with the fleet coordinator (`victor-fleet pair`, worker mode on in DroidCommand):
+`victor-mic serve --bind <LAN-or-VPN-address> --offer Nord:nord1:droidcommand --fleet-device <FLEET_DEVICE_ID>`.
+The offer is **not printed**; it goes to the local coordinator, which queues it in memory for that one phone and delivers it over the phone's pinned, authenticated channel. In DroidCommand-AI, open **My PC -> Use this phone as microphone**: a card names the PC and offers **Use this offer** or **Dismiss**. Nothing is shared until you tap Use and allow the microphone; the app does not alert you by itself, so open it within the offer's lifetime (default 2 minutes, never more than 5 and never past the offer's own expiry). `victor-fleet mic-offer --device ID` does the same from a pipe (the line is read from **stdin**, never from arguments, which `ps` can show).
+What stays out of storage: the offer secret is held in the coordinator's memory only (never in SQLite, its WAL, the events log, a log file or a backup; the event log records only that an offer was queued) and in the phone's memory only (never preferences or a database). A coordinator restart or a revoked phone discards pending offers on purpose. Messages on the reserved `victor.` topic prefix cannot be relayed by a phone, so a phone cannot forge an offer to its peer.
+**Victorious Keyboard is not covered:** it is not a fleet worker (it has no enrolment with the coordinator), so the coordinator refuses `:keyboard` offers for fleet delivery. Keyboard offers are still pasted. A phone-local hand-off from DroidCommand to the Keyboard would add a new trust path between the two apps and is not built; it needs an owner decision.
+
 ## What is and is not covered
 | Item | Implemented | Built | JVM/host-tested | Emulator | Physical |
 |---|---|---|---|---|---|

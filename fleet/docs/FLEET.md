@@ -129,6 +129,17 @@ cause execution or widen B's permissions; only an `assignment` from the coordina
 phone: a phone may download an artifact only if it produced it or holds an active assignment listing it as an input. Integrity is checked on
 upload (SHA-256 + size) and again by the receiving phone. There are no direct phone-to-phone transfers.
 
+## Secret-bearing messages (microphone offers)
+
+`victor-fleet mic-offer --device ID` (offer line on **stdin**) and `victor-mic serve --fleet-device ID` queue a `victor.mic.offer` `node_message`
+for ONE paired phone. Unlike every other outbound message it is **never written to the `outbox` table**, the events log or any file: it lives in
+the coordinator's memory, is redelivered until acked or until its TTL (default 120 s, max 300 s, never past the offer's own expiry), is replaced by a
+newer offer, and is dropped on revoke or restart. The event log records only `secret_message ... (content not stored)`. The admin response never
+echoes the offer. Only `droidcommand` offers are accepted (the Keyboard app is not a worker). The topic prefix `victor.` is reserved: a phone's
+`node_message` on it is rejected, so only the coordinator can originate one (`payload.from_device == "coordinator"`), and the phone ignores any
+other sender. Receiving an offer never starts the microphone; the phone's owner reviews it and taps Use.
+VERIFIED: tests/test_mic_offer.py (real HTTPS exchange; byte scan of the whole data directory for the secret; `victor-mic serve` as a real subprocess).
+
 ## Built-in workflows
 
 * `workflow batch-hash --root DIR [--shards N] [--device ID]…` — partitions owner-provided files (size-balanced), phones hash their shard

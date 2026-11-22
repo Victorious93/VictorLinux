@@ -650,6 +650,33 @@ def make_offer(ses: PhoneSession, host: str, port: int, spki_sha256: str) -> str
                      ses.provider, spki_sha256, str(int(ses.expires_at))])
 
 
+def push_offer_to_fleet(offer: str, fleet_device: str, ttl_s: int = 120) -> dict:
+    """Hand a phone-microphone offer to the local fleet coordinator, which queues it IN MEMORY for one paired DroidCommand
+    phone over its pinned, authenticated channel. The offer (it holds a one-time secret) never reaches stdout, argv or a
+    file. Raises RuntimeError with a plain message if it cannot be delivered."""
+    import http.client
+    lib = None
+    for d in (os.environ.get("VICTORFLEET_LIB", ""), "/usr/local/lib/victorfleet", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "victorfleet")):
+        if d and os.path.isdir(os.path.join(d, "victorfleet")):
+            lib = d
+            break
+    if lib is None:
+        raise RuntimeError("the fleet coordinator library was not found; set VICTORFLEET_LIB")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    from victorfleet import cli as fcli
+    try:
+        c = fcli.UnixConn(fcli.sock_path())
+        c.request("POST", "/mic-offer", json.dumps({"device": fleet_device, "offer": offer, "ttl_s": ttl_s}), {"Content-Type": "application/json"})
+        r = c.getresponse()
+        data = json.loads(r.read() or b"{}")
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        raise RuntimeError("the fleet coordinator is not running (start it with: victor-fleet start)") from e
+    if r.status != 200:
+        raise RuntimeError(str(data.get("error", {}).get("message", "the coordinator refused the offer")))
+    return data
+
+
 def _import_tlsutil():
     for d in (os.environ.get("VICTORFLEET_LIB", ""), "/usr/local/lib/victorfleet",
               os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "..", "fleet")):
@@ -691,7 +718,17 @@ def serve(args: argparse.Namespace) -> int:
     for spec in args.offer or []:
         nick, dev, prov, *rest = spec.split(":")
         ses = reg.offer(dev, nick, prov, float(rest[0]) if rest and rest[0] != "read" else 3600, allow_read="read" in rest)
-        print(make_offer(ses, host, args.port, spki), flush=True)
+        line = make_offer(ses, host, args.port, spki)
+        if args.fleet_device:
+            try:
+                r = push_offer_to_fleet(line, args.fleet_device)
+            except RuntimeError as e:
+                print(f"Could not send the offer over fleet messaging: {e}", file=sys.stderr)
+                return 2
+            print(f"offer for {nick} queued for phone {args.fleet_device} (not printed; expires in {r.get('ttl_s', '?')} s); "
+                  "the phone owner must open the app and tap Use this phone as microphone", flush=True)
+        else:
+            print(line, flush=True)
     if args.virtual_mic:
         vmic = VirtualMic()
         first = next(iter(reg.active()), None)
@@ -804,6 +841,8 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--pc-id", default=socket.gethostname().replace(" ", "-")[:48] or "pc")
     sv.add_argument("--tls-dir")
     sv.add_argument("--offer", action="append", metavar="NICK:DEVICE:PROVIDER[:TTL_S][:read]")
+    sv.add_argument("--fleet-device", metavar="DEVICE_ID",
+                    help="send each --offer to this paired phone over fleet messaging instead of printing it (provider must be droidcommand)")
     sv.add_argument("--virtual-mic", action="store_true")
     sv.add_argument("--set-default", action="store_true")
     sv.add_argument("--record", metavar="FILE.wav", help="write received audio to a WAV file (acceptance testing)")

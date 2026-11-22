@@ -219,3 +219,35 @@ def validate_device_state(d):
         raise ProtocolError("bad_request", "charging must be boolean")
     if "thermal" in d and d["thermal"] not in ("none", "light", "moderate", "severe", "critical", "emergency", "shutdown", "unknown"):
         raise ProtocolError("bad_request", "thermal status invalid")
+
+
+# ------------------------------------------------------------------------------------------- microphone offer
+MIC_OFFER_PROVIDERS = {"droidcommand"}         # the Keyboard app is not a fleet worker, so it cannot receive an offer here
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def validate_mic_offer(line, now_s=None):
+    """Validate a `vmic1;...` offer line from `victor-mic serve` BEFORE it is queued for a phone. Returns the parsed
+    non-secret fields (host, port, pc_id, provider, expires). The secret is checked for shape and never returned."""
+    if not isinstance(line, str) or len(line) > 1024 or "\n" in line.strip():
+        raise ProtocolError("bad_request", "offer must be one line under 1 KiB")
+    p = line.strip().split(";")
+    if len(p) != 10 or p[0] != "vmic1":
+        raise ProtocolError("bad_request", "not a vmic1 offer")
+    host, port, sid, secret, pc, dev, prov, spki, exp = p[1:]
+    if not host or len(host) > 255 or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ProtocolError("bad_request", "bad offer host/port")
+    if not (_SAFE_ID.match(sid) and _SAFE_ID.match(pc) and _SAFE_ID.match(dev)):
+        raise ProtocolError("bad_request", "bad offer identifiers")
+    if prov not in MIC_OFFER_PROVIDERS:
+        raise ProtocolError("bad_request", f"provider '{prov}' cannot receive offers over fleet messaging; use 'droidcommand'")
+    if not _HEX64.match(secret) or not _HEX64.match(spki):
+        raise ProtocolError("bad_request", "bad offer secret or pin")
+    try:
+        exp_s = int(exp)
+    except ValueError:
+        raise ProtocolError("bad_request", "bad offer expiry") from None
+    if exp_s <= (now_s if now_s is not None else time.time()):
+        raise ProtocolError("bad_request", "offer already expired")
+    return {"host": host, "port": int(port), "pc_id": pc, "provider": prov, "expires_s": exp_s}

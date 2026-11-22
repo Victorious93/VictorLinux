@@ -1,7 +1,7 @@
 """HTTPS worker API + local admin API (Unix socket) for the coordinator. One process = one authority."""
 import hashlib, http.server, json, os, socket, socketserver, ssl, threading, time, urllib.parse
 from . import persistence, tlsutil
-from .protocol import (ProtocolError, envelope, new_id, validate_envelope, validate_worker_payload, MAX_MESSAGE_BYTES, MAX_BATCH)
+from .protocol import (ProtocolError, envelope, new_id, validate_envelope, validate_worker_payload, validate_mic_offer, MAX_MESSAGE_BYTES, MAX_BATCH)
 from .scheduler import Coordinator
 from .store import Store, sha256_hex
 
@@ -359,6 +359,12 @@ class AdminHandler(Base):
         k = (method, parts[0] if parts else "")
         if k == ("GET", "status"): return s.status()
         if k == ("POST", "pair"): return s.pairing_payload(int(body.get("ttl_s", 600)), body.get("label"))
+        if k == ("POST", "mic-offer"):
+            # The offer contains a one-time secret: validated, queued in memory for ONE paired phone, never echoed back or stored.
+            info = validate_mic_offer(body.get("offer"), c.clock())
+            ttl = min(int(body.get("ttl_s", 120)), max(10, int(info["expires_s"] - c.clock())))
+            r = c.send_ephemeral(str(body.get("device", "")), "victor.mic.offer", {"offer": body["offer"].strip()}, ttl)
+            return {**r, "pc_id": info["pc_id"], "provider": info["provider"]}
         if k == ("POST", "plans") and len(parts) == 1:
             pid = c.submit_plan(body["spec"], body.get("title"), body.get("auto_approve")); return {"plan": pid, "review": c.plan_review(pid)}
         if k == ("GET", "plans") and len(parts) == 1:
