@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""victor-exposure: list ADB / admin listeners reachable beyond this machine. Read-only. Exit 1 if any is [BAD]."""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "victorlinux"))
+import victorexposure as ve  # noqa: E402
+
+if __name__ == "__main__":
+    try:
+        f = ve.analyse(ve.read_listeners())
+    except (OSError, ValueError) as e:
+        print(f"Could not list listening sockets: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    print(ve.report(f))
+    raise SystemExit(1 if any(x.severity == "bad" for x in f) else 0)
