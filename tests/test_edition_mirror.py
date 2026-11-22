@@ -6,8 +6,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 A = ROOT / "airootfs" / "usr"
 D = ROOT / "debian-edition" / "config" / "includes.chroot_after_packages" / "usr"
 FILES = [f"local/lib/victorlinux/{m}.py" for m in ("victormic", "victorvoice", "victorptt", "victorpttctl", "victorscreens", "victordispatch",
-                                                    "victordash", "victorphone", "pcread", "victormicgui")] + \
-        [f"local/bin/{b}" for b in ("victor-mic", "victor-pc", "victor-ptt", "victor-phone", "victor-phone-gui", "victor-phone-headless", "victor-phone-dashboard")] + \
+                                                    "victordash", "victorphone", "pcread", "victormicgui", "victorexposure")] + \
+        [f"local/bin/{b}" for b in ("victor-mic", "victor-pc", "victor-ptt", "victor-phone", "victor-phone-gui", "victor-phone-headless", "victor-phone-dashboard", "victor-exposure")] + \
         ["share/applications/victor-phone.desktop", "share/applications/victor-phone-dashboard.desktop"]
 
 

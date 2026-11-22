@@ -40,3 +40,6 @@ Frames, audio and transcripts stay in memory. Nothing from a screen or microphon
 | Preview from a real phone (`screencap`), real input via adb | yes | **no** | – | – | **no** |
 | PTT controller, socket server/client, key-repeat handling | yes | yes (fake recogniser, real Unix socket, real subprocess capture) | button path to the model-help dialog | – | – |
 | Vosk recognition with a real model | yes | see the handoff for the result | – | – | **no** |
+
+## Keep adb and admin interfaces off the public internet
+Run `victor-exposure`: it lists adb (5555, 5037), VictorInput admin (8472), the security backend (18099), RustDesk direct/console ports and other admin UIs that listen on a wildcard or public address (exit 1 if any is [BAD]). Host-tested with sample `ss` output and against real sockets (a wildcard `5555` was flagged, the loopback adb server was not). It reads only this machine's sockets: it cannot see a router port-forward or a firewall, so confirm those separately. Remote phone control over the internet should go through a VPN (WireGuard/Tailscale/Headscale), never a forwarded adb port; see `rustdeskV/docs/victor/REMOTE_CONTROL.md`.
