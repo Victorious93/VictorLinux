@@ -111,9 +111,53 @@ class EchoGuard:
         return self._playing == 0 and self.clock() >= self._until
 
 
+VOSK_MODELS_PAGE = "https://alphacephei.com/vosk/models"          # the Vosk project's own list (official source)
+VOSK_SMALL_EN = "vosk-model-small-en-us-0.15"                      # ~40 MB English model named on that page
+
+
+def default_model_dir() -> str:
+    return os.environ.get("VICTOR_STT_MODEL", os.path.expanduser("~/.local/share/victorlinux/stt"))
+
+
+def is_vosk_model(path: str) -> bool:
+    """A Vosk model directory holds am/ and conf/ (plus graph/ etc.). Anything else is not usable."""
+    return os.path.isdir(os.path.join(path, "am")) and os.path.isdir(os.path.join(path, "conf"))
+
+
+def resolve_model_dir(d: str) -> str | None:
+    """The model may sit directly in `d` or in exactly one sub-folder (that is how the official zip unpacks)."""
+    if not os.path.isdir(d):
+        return None
+    if is_vosk_model(d):
+        return d
+    subs = [e.path for e in os.scandir(d) if e.is_dir() and is_vosk_model(e.path)]
+    return subs[0] if len(subs) == 1 else None
+
+
+def install_help(model_dir: str | None = None, have_vosk: bool | None = None) -> str:
+    """Exact steps to get push-to-talk working. Nothing here is downloaded automatically."""
+    d = model_dir or default_model_dir()
+    if have_vosk is None:
+        try:
+            import vosk  # noqa: F401
+            have_vosk = True
+        except ImportError:
+            have_vosk = False
+    steps = []
+    if not have_vosk:
+        steps.append("1. Install the recogniser (offline, Apache-2.0):  pip install vosk")
+    steps.append(f"{len(steps) + 1}. Download a speech model from the Vosk project's own page ({VOSK_MODELS_PAGE}), "
+                 f"for example {VOSK_SMALL_EN}.zip (about 40 MB, English).")
+    steps.append(f"{len(steps) + 1}. Unpack it so the folder that contains 'am' and 'conf' is inside {d}:  "
+                 f"mkdir -p {d} && unzip {VOSK_SMALL_EN}.zip -d {d}")
+    steps.append("Then press Talk again. Buttons and shortcuts keep working without a model. "
+                 "(`victor-model-import` is for GGUF language models only; it does not import speech models.)")
+    return "\n".join(steps)
+
+
 def model_status(model_dir: str | None = None) -> dict[str, Any]:
     """Offline recogniser presence. The dashboard shows `help` and keeps manual control usable when missing."""
-    d = model_dir or os.environ.get("VICTOR_STT_MODEL", os.path.expanduser("~/.local/share/victorlinux/stt"))
-    ok = os.path.isdir(d) and any(os.scandir(d))
-    return {"installed": ok, "path": d,
-            "help": None if ok else f"No offline speech model found. Import one with `victor-model-import` or unpack a Vosk/whisper.cpp model into {d}. Buttons and shortcuts keep working."}
+    d = model_dir or default_model_dir()
+    found = resolve_model_dir(d)
+    return {"installed": found is not None, "path": found or d, "searched": d,
+            "help": None if found else "No offline speech model found.\n" + install_help(d)}

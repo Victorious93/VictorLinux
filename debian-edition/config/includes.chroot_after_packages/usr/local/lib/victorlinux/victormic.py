@@ -683,6 +683,7 @@ def serve(args: argparse.Namespace) -> int:
     spki = tls.spki_fingerprint(crt)
     host = args.advertise or args.bind
     sinks: list = []
+    stopping = threading.Event()
     vmic = None
     wav = WavWriter(args.record) if args.record else None
     if wav:
@@ -711,6 +712,14 @@ def serve(args: argparse.Namespace) -> int:
                     res = ptt.release()
                     print(json.dumps({"result": type(res).__name__, **vars(res)}), flush=True)
         threading.Thread(target=stdin_loop, daemon=True).start()
+    pttsrv = None
+    if args.ptt_socket is not None:
+        import victorptt
+        pttsrv = victorptt.PttServer(victorptt.VoskRecognizer())   # raises RecognizerMissing with install steps if no model
+        sinks.append(lambda ses, pcm: pttsrv.feed(pcm))
+        threading.Thread(target=pttsrv.serve_unix, args=(args.ptt_socket or victorptt.default_socket_path(),),
+                         kwargs={"stop": lambda: stopping.is_set()}, daemon=True).start()
+
     def do_read() -> dict:
         import pcread
         if args.read_test_text:
@@ -724,8 +733,13 @@ def serve(args: argparse.Namespace) -> int:
         r = pcread.read_selection(be, args.pc_id, True)
         return {"ok": r.ok, "text": r.text, "pc": r.pc, "window": r.window, "reason": r.reason}
 
+    def on_drop(s: Any) -> None:
+        for x in (ptt, pttsrv):
+            if x:
+                x.cancel()
+
     rx = MicReceiver(reg, sinks, lambda e, s: print(f"event {e} {s.label() if s else ''}", file=sys.stderr, flush=True),
-                     (lambda s: ptt.cancel()) if ptt else None, do_read)
+                     on_drop if (ptt or pttsrv) else None, do_read)
     ctx = tls.server_context(crt, key)
     ls = socket.socket()
     ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -750,6 +764,7 @@ def serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        stopping.set()
         if vmic:
             vmic.stop()
         if wav:
@@ -793,11 +808,19 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--set-default", action="store_true")
     sv.add_argument("--record", metavar="FILE.wav", help="write received audio to a WAV file (acceptance testing)")
     sv.add_argument("--ptt", action="store_true", help="offline push-to-talk on the phone audio: stdin 'p' down, 'r' up")
+    sv.add_argument("--ptt-socket", nargs="?", const="", metavar="PATH",
+                    help="serve push-to-talk for the Phone GUI/shortcut on an owner-only Unix socket (default $XDG_RUNTIME_DIR/victorlinux/ptt.sock)")
     sv.add_argument("--read-test-text", help=argparse.SUPPRESS)
     sv.add_argument("--seconds", type=float, default=0, help="stop after N seconds (0 = until Ctrl-C)")
     a = ap.parse_args(argv)
     if a.cmd == "serve":
-        return serve(a)
+        try:
+            return serve(a)
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ == "RecognizerMissing":
+                print(f"Push-to-talk needs a speech model:\n{e}", file=sys.stderr)
+                return 2
+            raise
     path = a.settings
     s = load_settings(path)
     reg = SessionRegistry("local")   # the CLI has no live sessions; the GUI/daemon owns them
