@@ -3,6 +3,7 @@ import hashlib, http.server, json, os, socket, socketserver, ssl, threading, tim
 from . import persistence, tlsutil
 from .protocol import (ProtocolError, envelope, new_id, validate_envelope, validate_worker_payload, MAX_MESSAGE_BYTES, MAX_BATCH)
 from .scheduler import Coordinator
+from .client_api import ClientAPI, MAX_BODY, parse_body, token_hash
 from .store import Store, sha256_hex
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
@@ -50,6 +51,7 @@ class FleetService:
                                            "share_plan_with_phones": self.cfg["share_plan_with_phones"]}, clock=clock)
         from . import workflows
         workflows.register(self.coord)
+        self.clients = ClientAPI(self.store, self.coord)
         self.bind = effective_bind(self.cfg)
         names = {self.bind} if self.bind not in ("0.0.0.0", "::") else set()
         self.crt, self.key = tlsutil.ensure_cert(os.path.join(self.dir, "tls"), names | {socket.gethostname()})
@@ -239,7 +241,7 @@ class Base(http.server.BaseHTTPRequestHandler):
 
     def _err(self, e):
         code = {"unauthorized": 401, "revoked": 401, "too_large": 413, "quota_exceeded": 413, "stale_attempt": 409,
-                "unknown_job": 404, "unsupported_protocol": 426}.get(e.code, 400)
+                "unknown_job": 404, "unsupported_protocol": 426, "request_conflict": 409}.get(e.code, 400)
         self._json(code, {"error": e.to_dict()})
 
     def _body(self, limit):
@@ -253,6 +255,28 @@ class Base(http.server.BaseHTTPRequestHandler):
 
 
 class WorkerHandler(Base):
+    def _client_route(self, method, path):
+        # A separate narrow API, not a proxy to the local admin socket.
+        self.close_connection = True
+        digest = token_hash(self.headers.get("Authorization"))
+        parts = path.strip("/").split("/")
+        clients = self.service.clients
+        if method == "POST" and parts == ["v1", "client", "plans"]:
+            try:
+                body = parse_body(self._body(MAX_BODY))
+                result = clients.submit(digest, body)
+            except (ValueError, TypeError, UnicodeError, RecursionError):
+                raise ProtocolError("bad_request", "malformed client proposal")
+        elif method == "GET" and len(parts) == 4 and parts[:3] == ["v1", "client", "plans"]:
+            result = clients.status(digest, parts[3])
+        elif method == "POST" and len(parts) == 5 and parts[:3] == ["v1", "client", "plans"] and parts[4] == "withdraw":
+            if self._body(16) not in (b"", b"{}"):
+                raise ProtocolError("bad_request", "withdraw takes no body")
+            result = clients.withdraw(digest, parts[3])
+        else:
+            raise ProtocolError("unknown_job", "no such client route")
+        self._json(200, result)
+
     def _auth(self):
         h = self.headers.get("Authorization", "")
         if not h.startswith("Bearer "):
@@ -267,7 +291,9 @@ class WorkerHandler(Base):
     def do_POST(self):
         try:
             path = urllib.parse.urlparse(self.path).path
-            if path == "/v1/enroll":
+            if path.startswith("/v1/client/"):
+                self._client_route("POST", path)
+            elif path == "/v1/enroll":
                 body = json.loads(self._body(MAX_MESSAGE_BYTES) or b"{}")
                 self._json(200, self.service.enroll(body))
             elif path == "/v1/exchange":
@@ -377,8 +403,12 @@ class WorkerHandler(Base):
     def do_GET(self):
         s = self.service
         try:
+            path = urllib.parse.urlparse(self.path).path
+            if path.startswith("/v1/client/"):
+                self._client_route("GET", path)
+                return
             dev = self._auth()
-            parts = urllib.parse.urlparse(self.path).path.strip("/").split("/")
+            parts = path.strip("/").split("/")
             if len(parts) != 3 or parts[:2] != ["v1", "artifacts"]:
                 raise ProtocolError("bad_request", "bad path")
             a = s.store.one("SELECT * FROM artifacts WHERE id=? AND owner_job_final=1", (parts[2],))
@@ -414,6 +444,9 @@ class AdminHandler(Base):
         body = json.loads(self._body(4 << 20) or b"{}") if method == "POST" else {}
         k = (method, parts[0] if parts else "")
         if k == ("GET", "status"): return s.status()
+        if k == ("GET", "clients") and len(parts) == 1: return s.clients.list()
+        if k == ("POST", "clients") and len(parts) == 1: return s.clients.create(body)
+        if k == ("POST", "clients") and len(parts) == 3 and parts[2] == "revoke": return s.clients.revoke(parts[1])
         if k == ("POST", "pair"): return s.pairing_payload(int(body.get("ttl_s", 600)), body.get("label"))
         if k == ("POST", "plans") and len(parts) == 1:
             pid = c.submit_plan(body["spec"], body.get("title"), body.get("auto_approve")); return {"plan": pid, "review": c.plan_review(pid)}
