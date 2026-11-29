@@ -27,6 +27,14 @@ victor-ctl fleet config --enable-network 192.168.1.20   # explicit LAN/VPN addre
 victor-ctl fleet stop
 ```
 
+Before requesting a remote shell, check its **live** readiness (no command is run):
+```sh
+victor-fleet doctor                     # all paired phones
+victor-fleet doctor --device DEVICE_ID  # selected phone
+victor-fleet exec DEVICE_ID --shell 'printf hello'  # prompts for owner approval in VictorSuite
+```
+The doctor requires an online DroidCommand worker and both VictorSuite Terminal and One-shot permissions. A stale "ready" flag from an offline phone is never treated as ready. Exit codes: 0 ready, 3 not ready, 2 no matching paired device. The actual command still requires on-device user approval in VictorSuite. DroidCommand-AI and VictorSuite must both have the matching live AIDL broker support (see DroidCommand-AI PR #380 / VictorSuite PR #123).
+
 Everything the Control Center's **Fleet** section (Debian: Tk tab; Arch: web tab) does is one of these commands.
 Implemented verbs: `serve start stop status logs [--file] pair devices pause resume enable disable revoke unpair config
 submit plans review approve jobs cancel report workflow batch-hash|apk-test|handoff`.
