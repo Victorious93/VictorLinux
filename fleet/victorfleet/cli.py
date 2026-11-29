@@ -186,6 +186,12 @@ def main(argv=None):
     lg = sp.add_parser("logs"); lg.add_argument("-n", type=int, default=100); lg.add_argument("--file", action="store_true", help="tail the process log instead of the audit events")
     pr = sp.add_parser("pair", help="create a single-use pairing payload"); pr.add_argument("--ttl", type=int, default=600); pr.add_argument("--label")
     sp.add_parser("devices")
+    clients = sp.add_parser("clients", help="manage scoped proposal credentials locally")
+    csp = clients.add_subparsers(dest="client_action", required=True)
+    issue = csp.add_parser("create"); issue.add_argument("name"); issue.add_argument("project")
+    issue.add_argument("--op", action="append", required=True, help="allowed phone operation (repeatable)")
+    csp.add_parser("list")
+    revoke = csp.add_parser("revoke"); revoke.add_argument("client_id")
     for n in ("pause", "resume", "enable", "disable", "revoke", "unpair"):
         x = sp.add_parser(n); x.add_argument("device")
     cf = sp.add_parser("config", help="show or change coordinator settings (restart to apply)")
@@ -238,6 +244,12 @@ def main(argv=None):
         except OSError: print("no process log yet")
     elif a.cmd == "logs": show(call("GET", f"/events?n={a.n}"))
     elif a.cmd == "pair": show(call("POST", "/pair", {"ttl_s": a.ttl, "label": a.label}))
+    elif a.cmd == "clients":
+        if a.client_action == "create":
+            print("Credential shown once. Store it securely; do not paste it into a model prompt.", file=sys.stderr)
+            show(call("POST", "/clients", {"name": a.name, "project": a.project, "operations": a.op}))
+        elif a.client_action == "list": show(call("GET", "/clients"))
+        else: show(call("POST", f"/clients/{a.client_id}/revoke"))
     elif a.cmd == "devices":
         rows = call("GET", "/status")["devices"]
         show(rows) if not os.environ.get("VICTOR_FLEET_BRIEF") else print_features(rows)
