@@ -5,6 +5,7 @@ claim: delivery is at-least-once, results are fenced by (job_id, attempt), and u
 parked in `needs_review` instead of being replayed.
 """
 import json, time
+from .vos_resources import inference_eligible, is_inference_op, merge_caps_vos_resources, placement_key
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
 
@@ -217,6 +218,11 @@ class Coordinator:
             return False, "device at capacity"
         if j["ui_exclusive"] and (any(a["ui_exclusive"] for a in act) or ds.get("foreground_busy")):
             return False, "foreground UI control already in use on this device"
+        vos = caps.get("vos_resources")
+        valid, reason = inference_eligible(j["op"], json.loads(j["args_json"] or "{}"), vos,
+                                           self.cfg["blocked_thermal"])
+        if not valid:
+            return False, reason
         return True, ""
 
     # ------------------------------------------------------------------- tick
@@ -328,13 +334,18 @@ class Coordinator:
             refs = self._input_refs(j)
             if refs is None:
                 continue
-            best, load = None, None
+            best, best_key = None, None
             for d in devs:
                 ok, _ = self._eligible(d, j)
                 if ok:
-                    l = len(self._active_attempts(d["id"]))
-                    if best is None or l < load:
-                        best, load = d, l
+                    active = len(self._active_attempts(d["id"]))
+                    if is_inference_op(j["op"]):
+                        vos = json.loads(d["caps_json"] or "{}").get("vos_resources")
+                        key = placement_key(vos, active)
+                    else:
+                        key = (active,)  # Keep existing placement semantics for other operations.
+                    if best is None or key < best_key:
+                        best, best_key = d, key
             if not best:
                 continue
             n = j["attempts"] + 1
@@ -525,7 +536,14 @@ class Coordinator:
 
     def _on_heartbeat(self, dev, env, p):
         with self.s.tx() as db:
-            db.execute("UPDATE devices SET last_seen_ms=?, device_state_json=? WHERE id=?", (self.now(), json.dumps(p["device_state"]), dev["id"]))
+            if "vos_resources" in p:
+                row = db.execute("SELECT caps_json FROM devices WHERE id=?", (dev["id"],)).fetchone()
+                caps_json = merge_caps_vos_resources(row["caps_json"] if row else None, p["vos_resources"])
+                db.execute("UPDATE devices SET last_seen_ms=?, device_state_json=?, caps_json=? WHERE id=?",
+                           (self.now(), json.dumps(p["device_state"]), caps_json, dev["id"]))
+            else:
+                db.execute("UPDATE devices SET last_seen_ms=?, device_state_json=? WHERE id=?",
+                           (self.now(), json.dumps(p["device_state"]), dev["id"]))
             for a in self._active_attempts(dev["id"]):    # a live worker keeps its own leases alive
                 db.execute("UPDATE attempts SET lease_expires_ms=? WHERE job_id=? AND n=?", (self.now() + self.cfg["lease_s"] * 1000, a["job_id"], a["n"]))
 
