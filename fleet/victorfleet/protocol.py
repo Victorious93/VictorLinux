@@ -7,6 +7,7 @@ Compatibility rules: unknown *optional* fields are ignored; unknown message type
 protocol major are rejected with a structured error. Minor bumps only add optional fields.
 """
 import json, re, time, uuid
+from .vos_resources import ProtocolError as VosResourcesError, validate_vos_resources
 
 PROTOCOL_MAJOR = 1
 PROTOCOL_MINOR = 2                      # 1.1 adds terminal_*, draft_* and capability `status`; 1.2 adds mic_offer/mic_status. Older peers stay valid
@@ -120,6 +121,11 @@ def validate_worker_payload(t, p):
     elif t == "heartbeat":
         d = _need(p, "device_state", dict)
         validate_device_state(d)
+        if "vos_resources" in p:
+            try:
+                validate_vos_resources(p["vos_resources"])
+            except VosResourcesError as e:
+                raise ProtocolError(e.code, e.message)
     elif t == "ack":
         _id(p, "job_id"); _need(p, "attempt", int)
     elif t == "progress":
@@ -222,6 +228,11 @@ def validate_capabilities(c):
     if root and not isinstance(root.get("available"), bool):
         raise ProtocolError("bad_request", "root.available must be boolean")
     validate_device_state(_need(c, "device_state", dict))
+    if "vos_resources" in c:
+        try:
+            validate_vos_resources(c["vos_resources"])
+        except VosResourcesError as e:
+            raise ProtocolError(e.code, e.message)
 
 
 def validate_device_state(d):
