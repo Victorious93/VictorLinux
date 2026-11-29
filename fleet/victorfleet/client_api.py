@@ -11,6 +11,10 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 MAX_BODY = 128 << 10
 MAX_PENDING = 4
 
+class RequestConflict(Exception):
+    """Client-only error; not a worker protocol envelope code."""
+
+
 def fail(message):
     raise ProtocolError("bad_request", message)
 
@@ -53,7 +57,7 @@ def authorize_submission(db, request, jobs):
                           (client["id"], request_id)).fetchone()
     if existing:
         if existing["request_hash"] != fingerprint:
-            raise ProtocolError("request_conflict", "request id already used for different content")
+            raise RequestConflict("request id already used for different content")
         return client, existing["plan_id"]
     allowed = set(json.loads(client["ops_json"]))
     if any(j["op"] not in allowed or j["requires_root"] or j["op"].startswith("coordinator.") for j in jobs):
