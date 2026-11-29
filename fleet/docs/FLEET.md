@@ -17,6 +17,10 @@ Status vocabulary used below: **VERIFIED** = exercised by an automated test in t
 | Workers' schedules | none — workers never schedule |
 | Mesh VPN, RustDesk, Flash, File-Manager, VictorSuite | unchanged; the fleet works on an authorised LAN without Mesh |
 
+## Scoped proposal clients
+
+See [CLIENT_API.md](CLIENT_API.md) for the separate owner-issued client credential and proposal interface. This does not change the worker protocol or permit remote administration.
+
 ## Run it
 
 ```sh
