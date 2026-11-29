@@ -3,7 +3,7 @@ import hashlib, http.server, json, os, socket, socketserver, ssl, threading, tim
 from . import persistence, tlsutil
 from .protocol import (ProtocolError, envelope, new_id, validate_envelope, validate_worker_payload, MAX_MESSAGE_BYTES, MAX_BATCH)
 from .scheduler import Coordinator
-from .client_api import ClientAPI, MAX_BODY, parse_body, token_hash
+from .client_api import ClientAPI, MAX_BODY, RequestConflict, parse_body, token_hash
 from .store import Store, sha256_hex
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
@@ -241,7 +241,7 @@ class Base(http.server.BaseHTTPRequestHandler):
 
     def _err(self, e):
         code = {"unauthorized": 401, "revoked": 401, "too_large": 413, "quota_exceeded": 413, "stale_attempt": 409,
-                "unknown_job": 404, "unsupported_protocol": 426, "request_conflict": 409}.get(e.code, 400)
+                "unknown_job": 404, "unsupported_protocol": 426}.get(e.code, 400)
         self._json(code, {"error": e.to_dict()})
 
     def _body(self, limit):
@@ -265,6 +265,9 @@ class WorkerHandler(Base):
             try:
                 body = parse_body(self._body(MAX_BODY))
                 result = clients.submit(digest, body)
+            except RequestConflict as exc:
+                self._json(409, {"error": {"code": "request_conflict", "message": str(exc)}})
+                return
             except (ValueError, TypeError, UnicodeError, RecursionError):
                 raise ProtocolError("bad_request", "malformed client proposal")
         elif method == "GET" and len(parts) == 4 and parts[:3] == ["v1", "client", "plans"]:
