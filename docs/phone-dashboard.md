@@ -43,3 +43,13 @@ Frames, audio and transcripts stay in memory. Nothing from a screen or microphon
 
 ## Keep adb and admin interfaces off the public internet
 Run `victor-exposure`: it lists adb (5555, 5037), VictorInput admin (8472), the security backend (18099), RustDesk direct/console ports and other admin UIs that listen on a wildcard or public address (exit 1 if any is [BAD]). Host-tested with sample `ss` output and against real sockets (a wildcard `5555` was flagged, the loopback adb server was not). It reads only this machine's sockets: it cannot see a router port-forward or a firewall, so confirm those separately. Remote phone control over the internet should go through a VPN (WireGuard/Tailscale/Headscale), never a forwarded adb port; see `rustdeskV/docs/victor/REMOTE_CONTROL.md`.
+
+## Cost of three streams (measured 2026-11-22, `tools/bench_streams.py`)
+Host: 4 CPUs, 16 GB, Python 3.12, 20 s runs, **synthetic sources**. CPU is percent of ONE core. The dashboard numbers use a **fake adb** that returns a 1080x2400 PNG, so they exclude real adb/USB cost; **scrcpy windows (Live) were not measured** (no phone). Real phone screenshots are usually 1-3 MB, between the two PNG rows below.
+| Test | CPU (one core) | Peak memory |
+|---|---|---|
+| 3 real-time phone microphones into `victor-mic serve` (TLS, 997 frames each) | 2.0 % | 22 MB |
+| Dashboard, 3 tiles, normal profile (0.7 s), smooth 40 KB PNG | 28.6 % | 56 MB |
+| Dashboard, 3 tiles, normal profile, **worst case** noisy 7.8 MB PNG | 88.7 % | 160 MB |
+| Dashboard, 3 tiles, **low-load profile (2.0 s)**, worst-case PNG | 30.8 % | 160 MB |
+**8 GB / older PC:** memory is not the constraint (under 200 MB). CPU is: start with `victor-phone-dashboard --low-load` (about a third of the worst-case load), keep Live (scrcpy) to one phone, and turn mirroring audio off. Tk decoding of large PNGs is the cost, so a slower CPU will scale these CPU figures up. The low-load profile has not been run on an actual 8 GB machine.
