@@ -22,6 +22,10 @@ Inference runs on the **PC's** hardware, with no telemetry, no automatic downloa
 
 [Storage](#use-the-storage-you-already-own) · [Install](#install--download) · [Build](#build-from-source) · [Editions](#choose-an-edition) · [Boot media](#boot-media) · [Capacity & filesystems](#capacity-and-filesystems) · [Troubleshooting](#troubleshooting) · [Manual](docs/MANUAL.md) · [Docs](#documentation) · [Status](#status-and-testing)
 
+## Portable PC nodes and permanent-install preparation
+
+See [PC node setup and installed-system roadmap](docs/pc-node.md). The `victor-node` command wraps the existing owner-authorized Mesh and RustDeskV tools; `victor-install-check` is read-only disk inventory, not an installer. No automatic boot-time remote enrollment or installed OS is claimed.
+
 ## Features
 
 | | |
