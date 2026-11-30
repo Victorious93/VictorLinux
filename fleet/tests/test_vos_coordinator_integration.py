@@ -52,6 +52,53 @@ class VictoriousOSCoordinatorIntegration(Base):
         self.tick()
         self.assertEqual(self.job(pid, "run")["state"], "queued")
 
+    def test_missing_rom_resources_blocks_inference_until_restored(self):
+        op = {"inference.run": {"available": True, "granted": True}}
+        worker = self.worker("intermittent", ops=op)
+        self.assertEqual(hello_with_resources(worker, resources(500))[0], 200)
+
+        # A phone loses Binder permission: heartbeat remains valid but has no ROM report.
+        status, response = worker.exchange([worker.msg("heartbeat", {
+            "device_state": worker.device_state,
+        })])
+        self.assertEqual(status, 200)
+        self.assertTrue(response["results"][0]["ok"])
+        caps = json.loads(self.svc.store.one("SELECT caps_json FROM devices WHERE id=?",
+                                            (worker.device_id,))["caps_json"])
+        self.assertTrue(caps["_vos_resources_missing"])
+        self.assertNotIn("vos_resources", caps)
+        self.assertTrue(caps["operations"]["inference.run"]["available"])
+
+        pid = self.plan([{"key": "infer", "op": "inference.run", "args": {"estimated_bytes": 200}}])
+        self.tick()
+        self.assertEqual(self.job(pid, "infer")["state"], "queued")
+
+        # A fresh report restores eligibility without pairing again.
+        status, response = worker.exchange([worker.msg("heartbeat", {
+            "device_state": worker.device_state,
+            "vos_resources": resources(500),
+        })])
+        self.assertEqual(status, 200)
+        self.assertTrue(response["results"][0]["ok"])
+        self.tick()
+        self.assertEqual(self.job(pid, "infer")["state"], "assigned")
+
+    def test_hello_without_rom_resources_keeps_previous_device_safety_marker(self):
+        op = {"inference.run": {"available": True, "granted": True}}
+        worker = self.worker("downgraded", ops=op)
+        self.assertEqual(hello_with_resources(worker, resources(500))[0], 200)
+        status, response = worker.exchange([worker.msg("hello", {
+            "capabilities": worker.caps(), "app_version": "downgraded", "running": [],
+        })])
+        self.assertEqual(status, 200)
+        self.assertTrue(response["results"][0]["ok"])
+        caps = json.loads(self.svc.store.one("SELECT caps_json FROM devices WHERE id=?",
+                                            (worker.device_id,))["caps_json"])
+        self.assertTrue(caps["_vos_resources_missing"])
+        pid = self.plan([{"key": "infer", "op": "inference.run", "args": {}}])
+        self.tick()
+        self.assertEqual(self.job(pid, "infer")["state"], "queued")
+
     def test_invalid_telemetry_rejected_and_legacy_worker_still_eligible(self):
         op = {"inference.run": {"available": True, "granted": True}}
         bad = self.worker("bad", ops=op)

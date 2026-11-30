@@ -5,7 +5,7 @@ claim: delivery is at-least-once, results are fenced by (job_id, attempt), and u
 parked in `needs_review` instead of being replayed.
 """
 import json, time
-from .vos_resources import inference_eligible, is_inference_op, merge_caps_vos_resources, placement_key
+from .vos_resources import inference_eligible, is_inference_op, placement_key
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
 
@@ -233,6 +233,10 @@ class Coordinator:
             return False, "device at capacity"
         if j["ui_exclusive"] and (any(a["ui_exclusive"] for a in act) or ds.get("foreground_busy")):
             return False, "foreground UI control already in use on this device"
+        # Once a device reports ROM resources, missing updates are not evidence that
+        # its old AI budget is still safe. Only an explicit fresh report restores it.
+        if is_inference_op(j["op"]) and caps.get("_vos_resources_missing"):
+            return False, "VictoriousOS resource telemetry unavailable"
         vos = caps.get("vos_resources")
         valid, reason = inference_eligible(j["op"], json.loads(j["args_json"] or "{}"), vos,
                                            self.cfg["blocked_thermal"])
@@ -528,8 +532,17 @@ class Coordinator:
     def _on_hello(self, dev, env, p):
         validate_capabilities(p["capabilities"])
         with self.s.tx() as db:
+            old_row = db.execute("SELECT caps_json FROM devices WHERE id=?", (dev["id"],)).fetchone()
+            old_caps = json.loads(old_row["caps_json"] or "{}") if old_row else {}
+            caps = dict(p["capabilities"])
+            # This is coordinator-owned metadata, never a client-controlled capability.
+            caps.pop("_vos_resources_missing", None)
+            if "vos_resources" not in caps and (
+                "vos_resources" in old_caps or old_caps.get("_vos_resources_missing")
+            ):
+                caps["_vos_resources_missing"] = True
             db.execute("UPDATE devices SET caps_json=?, caps_ms=?, device_state_json=?, last_seen_ms=? WHERE id=?",
-                       (json.dumps(p["capabilities"]), self.now(), json.dumps(p["capabilities"].get("device_state", {})), self.now(), dev["id"]))
+                       (json.dumps(caps), self.now(), json.dumps(caps.get("device_state", {})), self.now(), dev["id"]))
             self.s.event("hello", device_id=dev["id"], detail=p.get("app_version"), db=db)
         # reconnect reconciliation
         claimed = {(r["job_id"], r["attempt"]) for r in p.get("running", [])}
@@ -551,14 +564,18 @@ class Coordinator:
 
     def _on_heartbeat(self, dev, env, p):
         with self.s.tx() as db:
+            row = db.execute("SELECT caps_json FROM devices WHERE id=?", (dev["id"],)).fetchone()
+            caps = json.loads(row["caps_json"] or "{}") if row else {}
             if "vos_resources" in p:
-                row = db.execute("SELECT caps_json FROM devices WHERE id=?", (dev["id"],)).fetchone()
-                caps_json = merge_caps_vos_resources(row["caps_json"] if row else None, p["vos_resources"])
-                db.execute("UPDATE devices SET last_seen_ms=?, device_state_json=?, caps_json=? WHERE id=?",
-                           (self.now(), json.dumps(p["device_state"]), caps_json, dev["id"]))
-            else:
-                db.execute("UPDATE devices SET last_seen_ms=?, device_state_json=? WHERE id=?",
-                           (self.now(), json.dumps(p["device_state"]), dev["id"]))
+                caps["vos_resources"] = p["vos_resources"]
+                caps.pop("_vos_resources_missing", None)
+            elif "vos_resources" in caps or caps.get("_vos_resources_missing"):
+                # The ROM service may have disconnected or lost its permission.
+                # A stale budget must never silently become an inference scheduling input.
+                caps.pop("vos_resources", None)
+                caps["_vos_resources_missing"] = True
+            db.execute("UPDATE devices SET last_seen_ms=?, device_state_json=?, caps_json=? WHERE id=?",
+                       (self.now(), json.dumps(p["device_state"]), json.dumps(caps), dev["id"]))
             for a in self._active_attempts(dev["id"]):    # a live worker keeps its own leases alive
                 db.execute("UPDATE attempts SET lease_expires_ms=? WHERE job_id=? AND n=?", (self.now() + self.cfg["lease_s"] * 1000, a["job_id"], a["n"]))
 
