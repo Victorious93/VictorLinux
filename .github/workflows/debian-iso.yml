@@ -9,6 +9,7 @@ on:
     inputs:
       runner: { description: "runs-on label", default: "ubuntu-24.04", type: string }
       profile: { description: "amd (default) or nvidia", default: "amd", type: choice, options: [amd, nvidia] }
+      installer_preview: { description: "Experimental installer for disposable VM disks only", default: false, type: boolean }
   pull_request:
     paths: ["debian-edition/**", "tests/fetch_vm_model.sh", ".github/workflows/debian-iso.yml"]
   push:
@@ -32,6 +33,7 @@ jobs:
           python3 -I -m compileall -q config scripts tests
           for f in build.sh scripts/*.sh tests/*.sh config/hooks/live/*.chroot; do bash -n "$f"; done
           shellcheck -S error build.sh scripts/*.sh config/hooks/live/*.chroot
+          for f in installer-preview/victor-*; do bash -n "$f"; done
           python3 -I -m unittest discover -s tests -p 'test_*.py' -v
 
   iso:
@@ -64,12 +66,24 @@ jobs:
           sudo apt-get install -y ./*.deb
           lb --version
       - name: Build ISO
-        run: sudo ./debian-edition/build.sh --profile "${{ inputs.profile || 'amd' }}" --workdir /mnt/victor-build --out "$PWD/out/debian"
+        env:
+          PROFILE: ${{ inputs.profile || 'amd' }}
+          INSTALLER_PREVIEW: ${{ inputs.installer_preview || false }}
+        run: |
+          args=()
+          if [ "$INSTALLER_PREVIEW" = true ]; then args+=(--installer-preview); fi
+          sudo ./debian-edition/build.sh --profile "$PROFILE" --workdir /mnt/victor-build --out "$PWD/out/debian" "${args[@]}"
       - name: Verify ISO (static)
         run: sudo ./debian-edition/scripts/verify-iso.sh "$(ls out/debian/*.iso | head -1)"
+      - name: Verify experimental installer is present
+        if: inputs.installer_preview == true
+        run: |
+          iso=$(ls out/debian/*-installer-preview-*.iso | head -1)
+          xorriso -indev "$iso" -find / -name initrd.gz -print 2>&1 | tee /tmp/installer-paths
+          grep -Eq "(/install|/install\.amd)/.*initrd\.gz" /tmp/installer-paths
       - uses: actions/upload-artifact@v4
         with:
-          name: victorlinux-debian-${{ inputs.profile || 'amd' }}
+          name: victorlinux-debian-${{ inputs.profile || 'amd' }}${{ inputs.installer_preview && '-installer-preview' || '' }}
           path: |
             out/debian/*.iso
             out/debian/*.sha256
@@ -90,7 +104,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/download-artifact@v4
         with:
-          name: victorlinux-debian-${{ inputs.profile || 'amd' }}
+          name: victorlinux-debian-${{ inputs.profile || 'amd' }}${{ inputs.installer_preview && '-installer-preview' || '' }}
           path: out/debian
       - name: Verify the downloaded ISO against its checksum
         run: cd out/debian && sha256sum -c *.sha256
