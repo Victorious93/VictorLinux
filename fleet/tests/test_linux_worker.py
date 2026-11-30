@@ -1,0 +1,134 @@
+"""Linux worker tests use a real coordinator, TLS, and persistent SQLite journals."""
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from victorfleet import linux_worker as lw
+from victorfleet.server import FleetService
+from victorfleet.protocol import envelope
+
+class LinuxPolicyTests(unittest.TestCase):
+    def test_endpoint(self):
+        self.assertEqual(lw.endpoint("https://100.64.0.1:19970"), ("100.64.0.1", 19970))
+        for url in ("http://127.0.0.1:80", "https://8.8.8.8:443", "https://example.com:443",
+                    "https://127.0.0.1", "https://user@127.0.0.1:80", "https://127.0.0.1:80/path"):
+            with self.assertRaises(lw.WorkerError):
+                lw.endpoint(url)
+
+    def test_only_fixed_read_only_operations(self):
+        payload = {"op": "linux.hash_text", "args": {"text": "hello"}}
+        self.assertEqual(lw.execute(payload), {"sha256": hashlib.sha256(b"hello").hexdigest(), "bytes": 5})
+        for p in (dict(payload, requires_root=True), dict(payload, ui_exclusive=True),
+                  dict(payload, inputs=[{}]), dict(payload, op="shell.oneshot"),
+                  dict(payload, args={"text": "x", "command": "whoami"}),
+                  dict(payload, args={"text": "x" * 16385})):
+            with self.assertRaises(lw.WorkerError):
+                lw.execute(p)
+        self.assertNotIn("linux.hash_file", lw.capabilities()["operations"])
+
+    def test_workspace_boundaries(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "a.txt").write_bytes(b"abc")
+            (p / "link").symlink_to("/etc/passwd")
+            (p / "dirlink").symlink_to("/etc", target_is_directory=True)
+            os.mkfifo(p / "fifo")
+            os.link(p / "a.txt", p / "hardlink")
+            for path in ("../etc/passwd", "/etc/passwd", "link", "dirlink/passwd", "fifo", "hardlink"):
+                with self.assertRaises((lw.WorkerError, OSError)):
+                    lw.hash_workspace(p, path)
+            (p / "hardlink").unlink()
+            self.assertEqual(lw.hash_workspace(p, "a.txt"), {"sha256": hashlib.sha256(b"abc").hexdigest(), "bytes": 3})
+            with (p / "big").open("wb") as f:
+                f.truncate(lw.MAX_FILE + 1)
+            with self.assertRaises(lw.WorkerError):
+                lw.hash_workspace(p, "big")
+
+class LinuxIntegration(unittest.TestCase):
+    def setUp(self):
+        self.old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, self.old_umask)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.svc = FleetService(str(self.root / "server"), {"port": 0, "plan_approval": True}).start()
+        self.addCleanup(self.svc.stop)
+        self.url = f"https://127.0.0.1:{self.svc.port}"
+        self.journals = []
+        self.addCleanup(self.close_journals)
+
+    def close_journals(self):
+        for j in self.journals:
+            j.close()
+
+    def worker(self, name):
+        j = lw.Journal(self.root / name)
+        self.journals.append(j)
+        did = lw.enroll(j, self.url, self.svc.fingerprint, name, self.svc.pairing_payload()["pairing_secret"])
+        return lw.Worker(j, lw.Transport(self.url, self.svc.fingerprint, j.identity()["credential"]), did)
+
+    def job(self, pid, key):
+        return self.svc.store.one("SELECT * FROM jobs WHERE id=?", (f"{pid}.{key}",))
+
+    def test_pin_refusal(self):
+        with self.assertRaisesRegex(lw.WorkerError, "fingerprint changed"):
+            lw.Transport(self.url, "0" * 64).request("/v1/enroll", {})
+
+    def test_two_workers_approval_execution_and_revocation(self):
+        a, b = self.worker("pc1"), self.worker("pc2")
+        a.cycle(); b.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "a", "op": "linux.hash_text", "args": {"text": "alpha"}, "device": a.device, "idempotent": True},
+            {"key": "b", "op": "linux.hash_text", "args": {"text": "beta"}, "device": b.device, "idempotent": True}]})
+        self.svc.coord.tick()
+        self.assertEqual(self.job(pid, "a")["state"], "queued")
+        self.svc.coord.approve_plan(pid)
+        for _ in range(5):
+            a.cycle(); b.cycle()
+            if all(self.job(pid,k)["state"] == "succeeded" for k in ("a","b")):
+                break
+        for key, value in (("a", b"alpha"), ("b", b"beta")):
+            job = self.job(pid, key)
+            self.assertEqual(job["state"], "succeeded")
+            self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(value).hexdigest())
+        self.svc.coord.revoke_device(a.device)
+        with self.assertRaises(lw.WorkerError):
+            a.cycle()
+
+    def test_restart_preserves_completed_result_without_reexecution(self):
+        w = self.worker("restart")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "hash", "op": "linux.hash_text", "args": {"text": "abc"}}]}, auto_approve=True)
+        for _ in range(5):
+            w.cycle()
+            if w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone():
+                break
+        self.assertIsNotNone(w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone())
+        path, did, transport = w.j.path, w.device, w.transport
+        self.journals.remove(w.j); w.j.close()
+        j = lw.Journal(path); self.journals.append(j)
+        restarted = lw.Worker(j, transport, did)
+        restarted.cycle()
+        self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_cancelled_attempt_never_executes(self):
+        w = self.worker("cancel")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "hash", "op": "linux.hash_text", "args": {"text": "abc"}}]}, auto_approve=True)
+        w.cycle()
+        self.assertIsNotNone(w.j.db.execute("SELECT 1 FROM attempts WHERE status='pending'").fetchone())
+        self.svc.coord.cancel_job(f"{pid}.hash")
+        for _ in range(4):
+            w.cycle()
+            if self.job(pid, "hash")["state"] == "cancelled":
+                break
+        self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+
+if __name__ == "__main__":
+    unittest.main()
