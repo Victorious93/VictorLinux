@@ -217,6 +217,38 @@ def cmd_join(args):
                       "state_persistent": p["persistent"], "notes": notes}))
 
 
+def cmd_boot_up(args):
+    """Reconnect only when this boot explicitly requested network-only access."""
+    if args:
+        die("boot-up takes no arguments")
+    sys.path.insert(0, "/usr/local/lib/victorfleet")
+    from victorfleet import boot_mesh
+    try:
+        with open("/proc/cmdline") as f:
+            if not boot_mesh.opted_in(f.read()):
+                die("Boot reconnect was not explicitly requested")
+        p = vm.paths()
+        s = boot_mesh.read_saved(p, vm)
+    except (OSError, ValueError, TypeError, KeyError, vm.MeshError):
+        die("Boot reconnect refused: missing or invalid persistent enrollment, HTTPS settings, or saved service toggles. Use victor-node status and reconnect manually.")
+    if run(["systemctl", "is-active", TS_UNIT], timeout=10).stdout.strip() == "active":
+        die("Mesh daemon already active; refusing to alter the running connection")
+    # This path does not call apply_extras, create credentials, enable SSH,
+    # restore a share or change the owner's saved settings.
+    success = False
+    try:
+        start_tailscaled(p)
+        tailscale_up(s)
+        st = vm.ts_status()
+        if not st or st.get("BackendState") != "Running" or not vm.mesh_ips(st):
+            die("Boot reconnect did not establish a usable mesh connection")
+        success = True
+        print(json.dumps({"ok": True, "mesh_ips": vm.mesh_ips(st), "mode": "network-only"}))
+    finally:
+        if not success:
+            run(["systemctl", "stop", TS_UNIT], timeout=30)
+
+
 def cmd_up(_a):
     p = vm.paths()
     s = vm.load_settings(p)
@@ -307,7 +339,7 @@ def cmd_apply(_a):
 
 
 VERBS = {"join": cmd_join, "up": cmd_up, "down": cmd_down, "leave": cmd_leave, "set": cmd_set,
-         "share-password": cmd_share_password, "apply": cmd_apply}
+         "share-password": cmd_share_password, "apply": cmd_apply, "boot-up": cmd_boot_up}
 
 if __name__ == "__main__":
     if os.geteuid() != 0:

@@ -168,6 +168,27 @@ class App:
         except ValueError:
             return {"message": r.stdout.strip()}
 
+    def pc_node_api(self, action, ip=None):
+        """Use the same Mesh peer policy and SSH client as victor-node."""
+        lib = os.environ.get("VICTOR_FLEET_LIB", "/usr/local/lib/victorfleet")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        try:
+            from victorfleet import node
+            if action == "list":
+                return 200, node.pc_dashboard(self.mesh_status())
+            if action == "desktop":
+                return 200, node.launch_desktop()
+            if action not in ("terminal", "hardware") or not isinstance(ip, str) or len(ip) > 64:
+                return 400, {"error": "Select a valid current PC node"}
+            data = self.mesh_status()
+            result = node.launch_terminal(data, ip) if action == "terminal" else node.remote_hardware(data, ip)
+            return 200, result
+        except ImportError:
+            return 503, {"error": "PC node support is not installed"}
+        except (node.NodeError, OSError, ValueError, subprocess.SubprocessError) as e:
+            return 400, {"error": str(e)}
+
     FLEET_DRAFT_FIELDS = {"to", "cc", "bcc"}
 
     def fleet_terminal(self, b):
@@ -1301,6 +1322,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if name not in ("llama", "gateway", "embed") + tuple(SERVICES):
                     return self._send(400, {"error": "unknown log"})
                 return self._send(200, {"log": APP.tail(name, int(q.get("n", ["300"])[0]))})
+            if u.path == "/api/pc-nodes":
+                return self._send(*APP.pc_node_api("list"))
             if u.path == "/api/fleet":
                 st = APP.fleet(["status"])
                 st["plans"] = APP.fleet(["plans"]) if st.get("running") else []
@@ -1407,6 +1430,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             if p == "/api/library":
                 return self._send(*APP.library_action(b))
+            if p == "/api/pc-nodes":
+                return self._send(*APP.pc_node_api(b.get("action"), b.get("ip")))
             if p == "/api/fleet/action":
                 return self._send(*APP.fleet_action(b))
             if p == "/api/fleet/terminal":

@@ -60,6 +60,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.click('#fStop'); await sleep(1500); await page.click('#fRef');
   await page.waitForFunction(() => /stopped/i.test(document.getElementById('fOut').textContent));
   console.log('PASS fleet tab start/pair/stop');
+  // PC fleet: offline peer cannot launch commands; fixture network metadata only.
+  await page.route('**/api/pc-nodes', route => {
+   if (route.request().method() === 'GET') return route.fulfill({json:{connected:true,nodes:[
+    {name:'USB test PC',os:'linux',online:true,ips:['100.64.0.2'],target:'100.64.0.2'},
+    {name:'Offline test PC',os:'linux',online:false,ips:['100.64.0.3'],target:null}]}});
+   const data=route.request().postDataJSON();
+   assert.equal(data.action,'hardware'); assert.equal(data.ip,'100.64.0.2');
+   return route.fulfill({json:{source:'remote_self_report',hardware:{architecture:'x86_64'}}});
+  });
+  await page.click('#pcNodesRefresh');
+  await page.waitForFunction(() => document.querySelector('#pcNodesList').textContent.includes('USB test PC'));
+  assert.equal(await page.locator('#pcNodesList button').count(),2);
+  await page.getByRole('button',{name:'Inspect hardware'}).click();
+  await page.waitForFunction(() => document.querySelector('#pcNodesInfo').textContent.includes('x86_64'));
+  await page.unroute('**/api/pc-nodes');
+  const rejected = await page.evaluate(() => api('/api/pc-nodes',{action:'terminal',ip:'-oProxyCommand=bad'}));
+  assert.ok(rejected.error);
+  console.log('PASS PC dashboard fixture and invalid target refusal');
   // Mesh tab: off by default, nothing preset, bad input refused before anything privileged runs, key field cleared.
   await page.locator('[data-t="mesh"]').click();
   await page.waitForFunction(() => /Not joined|not installed/.test(document.getElementById('meshState').textContent)
