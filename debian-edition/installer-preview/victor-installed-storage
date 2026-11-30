@@ -1,0 +1,24 @@
+#!/bin/bash
+# Map the installed system's private on-disk data into the existing live-runtime
+# data contract. No partitioning, no external drive selection, no credential import.
+set -Eeuo pipefail
+[ "$(id -u)" = 0 ] && [ -f /etc/victorlinux/installed-preview ] || exit 1
+base=/var/lib/victorlinux/installed-data
+run=/run/victor
+[ -d "$base" ] && [ ! -L "$base" ] && [ ! -L "$run" ] || exit 1
+install -d -m 0755 -o root -g root "$run"
+[ ! -L "$run/data" ] || exit 1
+if mountpoint -q "$run/data"; then
+    [ "$base" -ef "$run/data" ] || exit 1
+else
+    install -d -m 0755 -o root -g root "$run/data"
+    mount --bind "$base" "$run/data"
+    mount -o remount,bind,nodev,nosuid,noexec "$run/data"
+fi
+[ ! -e "$run/root" ] || [ -L "$run/root" ] || exit 1
+ln -sfn "$run/data" "$run/root"
+tmp=$(mktemp "$run/storage.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+printf '%s\n' '{"state":"mounted-rw","message":"Installed VictorLinux private data directory"}' > "$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$run/storage.json"
