@@ -122,15 +122,21 @@ class Coordinator:
             stuck = sorted(k for k, n in indeg.items() if n > 0)
             raise ProtocolError("bad_request", f"dependency cycle among jobs: {', '.join(stuck)}")
 
-    def submit_plan(self, spec, title=None, auto_approve=None):
+    def submit_plan(self, spec, title=None, auto_approve=None, client_request=None):
         norm = self.validate_plan(spec)
-        active = self.s.one("SELECT COUNT(*) c FROM plans WHERE state IN ('proposed','approved')")["c"]
-        if active >= self.cfg["max_active_plans"]:
-            raise ProtocolError("quota_exceeded", "too many active plans")
         pid = "plan-" + new_id()[:12]
         approve = (not self.cfg["plan_approval"]) if auto_approve is None else auto_approve
         t = self.now()
         with self.s.tx() as db:
+            if client_request is not None:
+                from .client_api import authorize_submission
+                client, existing = authorize_submission(db, client_request, norm)
+                if existing:
+                    return existing
+                approve = False
+            active = db.execute("SELECT COUNT(*) c FROM plans WHERE state IN ('proposed','approved')").fetchone()["c"]
+            if active >= self.cfg["max_active_plans"]:
+                raise ProtocolError("quota_exceeded", "too many active plans")
             db.execute("INSERT INTO plans(id,title,state,created_ms,approved_ms,spec_json) VALUES(?,?,?,?,?,?)",
                        (pid, title or spec.get("title") or pid, "approved" if approve else "proposed", t, t if approve else None,
                         json.dumps({"jobs": norm})))
@@ -145,6 +151,9 @@ class Coordinator:
                             json.dumps([ids[d] for d in j["deps"]]), json.dumps(inputs), j["device"],
                             int(j["requires_root"]), int(j["ui_exclusive"]), int(j["idempotent"]), j["max_attempts"],
                             j["min_battery"], j["min_free_bytes"], int(j["op"].startswith(LOCAL_PREFIX)), t, t))
+            if client_request is not None:
+                db.execute("INSERT INTO client_submissions(client_id,request_id,request_hash,plan_id) VALUES(?,?,?,?)",
+                           (client["id"], client_request[2], client_request[3], pid))
             self.s.event("plan_submitted", detail=f"{pid} jobs={len(norm)} approved={approve}", db=db)
         return pid
 
@@ -166,7 +175,13 @@ class Coordinator:
             out.append({"job": j["id"], "op": j["op"], "deps": json.loads(j["deps_json"]), "priority": j["priority"],
                         "candidates_now": cands if not j["coordinator_local"] else ["coordinator"],
                         "unassignable_now": (not cands) and not j["coordinator_local"]})
-        return {"plan": pid, "state": p["state"], "title": p["title"], "jobs": out}
+        review = {"plan": pid, "state": p["state"], "title": p["title"], "jobs": out}
+        submission = self.s.one("""SELECT c.client_id,c.request_id,u.name,u.project FROM client_submissions c
+                                  JOIN proposal_clients u ON u.id=c.client_id WHERE c.plan_id=?""", (pid,))
+        if submission:
+            review["client_submission"] = dict(submission)
+            review["spec"] = json.loads(p["spec_json"])
+        return review
 
     # ---------------------------------------------------------------- devices
     def _devices(self):
