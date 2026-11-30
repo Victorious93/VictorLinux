@@ -1,0 +1,47 @@
+#!/bin/bash
+# Runs inside the newly installed target only via Debian Installer's in-target.
+set -Eeuo pipefail
+die(){ echo "VictorLinux installer preview: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "root required"
+[ -f /usr/share/victorlinux/installer-preview ] || die "not an installer preview image"
+if [ -r /proc/cmdline ] && grep -Eq '(^| )boot=live( |$)' /proc/cmdline; then die "refusing the live session"; fi
+# Require a configured target root and a real installer-created owner password.
+awk '$1 !~ /^#/ && $2 == "/" && $3 != "overlay" && $3 != "tmpfs" {ok=1} END {exit !ok}' /etc/fstab || die "no installed root filesystem in fstab"
+[ "$(id -u victor)" = 1000 ] || die "expected owner victor (UID 1000)"
+getent shadow victor | awk -F: '$2 ~ /^\$/ && length($2)>20 {ok=1} END {exit !ok}' || die "owner password was not configured"
+id -nG victor | tr ' ' '\n' | grep -qx sudo || die "installer did not grant password-gated owner sudo"
+# The live image is never updated by this script. Remove live login and restore
+# policy on the installed target; keep remote services opt-in.
+rm -f /etc/lightdm/lightdm.conf.d/50-victorlinux.conf
+install -d -m 0755 /etc/lightdm/lightdm.conf.d /etc/systemd/system/victor-storage.service.d
+cat > /etc/lightdm/lightdm.conf.d/99-victor-installed.conf <<'CONF'
+[Seat:*]
+autologin-user=
+autologin-user-timeout=0
+user-session=xfce
+CONF
+systemctl --root=/ mask victor-owner-console.service victor-access.service
+systemctl --root=/ disable ssh.service ssh.socket tailscaled.service victor-input.service 2>/dev/null || true
+# Installed owners use standard Debian security update tools, not live RAM-only policy.
+systemctl --root=/ unmask apt-daily.timer apt-daily-upgrade.timer
+systemctl --root=/ enable apt-daily.timer apt-daily-upgrade.timer
+rm -f /etc/systemd/journald.conf.d/victor.conf
+# Prepare one fresh private application data directory, never reuse attached USB data.
+base=/var/lib/victorlinux/installed-data
+[ ! -L /var/lib/victorlinux ] && [ ! -e "$base" ] && [ ! -L "$base" ] || die "unexpected existing installed data"
+install -d -m 0755 -o root -g root /var/lib/victorlinux
+install -d -m 0700 -o victor -g victor "$base"
+for d in models chat settings images llama kali documents logs secrets; do
+    install -d -m 0700 -o victor -g victor "$base/$d"
+done
+# Use existing Debian runtime data-path contract (a real mount at /run/victor/data).
+cat > /etc/systemd/system/victor-storage.service.d/90-installed.conf <<'CONF'
+[Service]
+ExecStartPre=
+ExecStart=
+ExecStart=/usr/local/lib/victorlinux/victor-installed-storage
+SuccessExitStatus=
+CONF
+systemctl --root=/ enable victor-storage.service
+install -m 0644 /dev/null /etc/victorlinux/installed-preview
+echo "VictorLinux installed-target preparation complete; preview requires VM verification."
