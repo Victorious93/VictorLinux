@@ -87,7 +87,7 @@ jobs:
           grep -Eq "(/install|/install\.amd)/.*initrd\.gz" /tmp/installer-paths
       - uses: actions/upload-artifact@v4
         with:
-          name: victorlinux-debian-${{ inputs.profile || 'amd' }}-${{ matrix.mode }}
+          name: victorlinux-debian-${{ inputs.profile || 'amd' }}${{ matrix.mode == 'installer-preview' && '-installer-preview' || '' }}
           path: |
             out/debian/*.iso
             out/debian/*.sha256
@@ -112,7 +112,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/download-artifact@v4
         with:
-          name: victorlinux-debian-${{ inputs.profile || 'amd' }}-${{ matrix.mode }}
+          name: victorlinux-debian-${{ inputs.profile || 'amd' }}${{ matrix.mode == 'installer-preview' && '-installer-preview' || '' }}
           path: out/debian
       - name: Verify the downloaded ISO against its checksum
         run: cd out/debian && sha256sum -c *.sha256
@@ -136,7 +136,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: boot-test-${{ inputs.profile || 'amd' }}-${{ matrix.mode }}
+          name: boot-test-${{ inputs.profile || 'amd' }}${{ matrix.mode == 'installer-preview' && '-installer-preview' || '' }}
           path: |
             out/boot-test/*.png
             out/boot-test/*.json
