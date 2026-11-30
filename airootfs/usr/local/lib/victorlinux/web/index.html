@@ -220,6 +220,11 @@ footer{color:var(--mut);font-size:11px;text-align:center;padding:14px 24px 28px;
   <div class="row"><button class="b" id="fStart">Start</button><button class="b d" id="fStop">Stop</button><button class="b s" id="fRef">Refresh</button><button class="b" id="fPair">Pair phone</button></div>
   <pre id="fOut"></pre></div>
  <div class="card"><h2>Devices</h2><div id="fDevs"></div></div>
+ <div class="card"><h2>PC fleet · Mesh</h2>
+  <p class="mut">Shows VictorLinux-tagged peers. Online means network visibility, not a verified SSH, desktop or compute worker. Enroll via the Mesh tab. Verify SSH host keys before connecting. RustDesk requires a separately authorized ID and private relay.</p>
+  <div class="row"><button class="b s" id="pcNodesRefresh">Refresh PCs</button><button class="b s" id="pcNodesDesktop">Open RustDesk client</button></div>
+  <p id="pcNodesState" class="mut" aria-live="polite">Refresh to list PC peers.</p><div id="pcNodesList"></div>
+  <pre id="pcNodesInfo" aria-live="polite"></pre></div>
  <div class="card" id="dCard" style="display:none"><h2>Draft for the phone's owner to review</h2><p class="mut">This hands a draft to VictorSMS on the selected phone. The phone shows the recipients, the sending identity it will use and the contents; <b>only the owner's Send button there submits it</b>. Declining sends nothing. Mail passwords never leave the phone, and message bodies are not written to the fleet logs.</p>
   <input type="hidden" id="dDev"><div class="row"><label>Channel <select id="dCh"><option value="sms">SMS</option><option value="email">Email</option></select></label></div>
   <div class="row"><label>To <input id="dTo" size="40" autocomplete="off"></label></div>
@@ -252,7 +257,29 @@ const G=n=>n==null?"?":(n/2**30).toFixed(1)+" GiB";
 window.victorExt={show:{},on(t,f){this.show[t]=f;if(sessionStorage.tab===t)f()}};
 const tabs=[["dash","home","Dashboard"],["models","cube","Models"],["docs","doc","Documents"],["storage","disk","Storage"],["remote","net","Server & Access"],["fleet","fleet","Fleet"],...[...document.querySelectorAll("section[data-tab]")].map(s=>[s.dataset.tab,s.dataset.icon||"cube",s.dataset.label]),["logs","log","Logs & Diagnostics"]];
 $("nav").innerHTML=tabs.map(t=>`<button role="tab" id="tab-${t[0]}" aria-controls="t-${t[0]}" data-t="${t[0]}" tabindex="-1"><svg><use href="#i-${t[1]}"/></svg>${t[2]}</button>`).join("");
-function show(t){if(!tabs.some(x=>x[0]===t))t="dash";document.querySelectorAll("section").forEach(s=>{s.classList.toggle("on",s.id==="t-"+t);s.setAttribute("role","tabpanel");s.setAttribute("aria-labelledby",s.id.replace("t-","tab-"))});document.querySelectorAll("nav button").forEach(b=>{const on=b.dataset.t===t;b.classList.toggle("on",on);b.setAttribute("aria-selected",String(on));b.tabIndex=on?0:-1});sessionStorage.tab=t;if(t==="storage"){loadStorage();loadHealth();loadBackups()}if(t==="models")loadLibrary();if(t==="fleet")loadFleet();if(t==="logs")loadLog();if(t==="docs")loadDocs();if(t==="remote"){loadKeys();loadInput();loadBt()}if(victorExt.show[t])victorExt.show[t]()}
+function show(t){if(!tabs.some(x=>x[0]===t))t="dash";document.querySelectorAll("section").forEach(s=>{s.classList.toggle("on",s.id==="t-"+t);s.setAttribute("role","tabpanel");s.setAttribute("aria-labelledby",s.id.replace("t-","tab-"))});document.querySelectorAll("nav button").forEach(b=>{const on=b.dataset.t===t;b.classList.toggle("on",on);b.setAttribute("aria-selected",String(on));b.tabIndex=on?0:-1});sessionStorage.tab=t;if(t==="storage"){loadStorage();loadHealth();loadBackups()}if(t==="models")loadLibrary();if(t==="fleet"){loadFleet();loadPCNodes()}if(t==="logs")loadLog();if(t==="docs")loadDocs();if(t==="remote"){loadKeys();loadInput();loadBt()}if(victorExt.show[t])victorExt.show[t]()}
+let pcNodeEpoch=0;
+async function loadPCNodes(){
+ const epoch=++pcNodeEpoch,j=await api("/api/pc-nodes");
+ if(epoch!==pcNodeEpoch)return;
+ const list=$("pcNodesList");list.replaceChildren();
+ $("pcNodesState").textContent=j.error||(!j.connected?"Mesh disconnected. Join or connect from the Mesh tab.":(j.nodes||[]).length+" tagged PC peer(s).");
+ for(const n of j.nodes||[]){
+  const row=document.createElement("div");row.className="row";
+  const title=document.createElement("b");title.textContent=n.name;row.append(title);
+  const detail=document.createElement("span");detail.className="mut";detail.textContent=(n.online?"online":"offline")+" · "+n.os+" · "+(n.ips||[]).join(", ");row.append(detail);
+  if(n.target)for(const [action,label] of [["terminal","SSH terminal"],["hardware","Inspect hardware"]]){
+   const btn=document.createElement("button");btn.className="b s";btn.textContent=label;
+   btn.onclick=async()=>{btn.disabled=true;try{const r=await api("/api/pc-nodes",{action,ip:n.target});if(r.error)toast(r.error,"bad");else if(action==="hardware")$("pcNodesInfo").textContent=JSON.stringify(r,null,2);else toast(r.message);}finally{btn.disabled=false;}};
+   row.append(btn);
+  }
+  list.append(row);
+ }
+}
+document.addEventListener("DOMContentLoaded",()=>{
+ $("pcNodesRefresh").onclick=loadPCNodes;
+ $("pcNodesDesktop").onclick=async()=>{const j=await api("/api/pc-nodes",{action:"desktop"});res(j);};
+});
 async function fleetAct(cmd,arg){const j=await api("/api/fleet/action",{cmd,arg});if(j.error){toast(j.error,"bad");return}if(cmd==="pair"){$("fOut").textContent="PAIRING (single use, expires in "+j.expires_in_s+"s)\nCoordinator: "+j.coordinator_url+"\nVerify this fingerprint matches the phone's screen BEFORE approving:\n  "+j.coordinator_fingerprint_sha256+"\nPairing secret (type it on the phone):\n  "+j.pairing_secret}else if(cmd==="review"||cmd==="report"){$("fOut").textContent=JSON.stringify(j,null,2)}else{toast(j.message||"Done")}loadFleet(cmd==="pair"||cmd==="review"||cmd==="report")}
 const FEAT=[["terminal","Terminal"],["shell_oneshot","One-shot command"],["messaging_sms","SMS drafts"],["messaging_email","Email drafts"]];
 function featRows(d){const f=d.features||{};return `<div class="mut fleet-feat" data-dev="${esc(d.id)}">`+FEAT.map(([k,n])=>{const x=f[k]||{state:"unknown"},ok=x.state==="ready";return `<span title="${esc(x.detail||"")}"><b>${n}:</b> ${ok?"ready":esc(String(x.state).replace(/_/g," "))}${ok?"":x.action?" — "+esc(x.action):""}</span>`}).join(" · ")+(((f.terminal||{}).state==="ready")?` <button class="b s" data-term="${esc(d.id)}">Open terminal</button>`:"")+((f.messaging_sms||{}).state==="ready"||(f.messaging_email||{}).state==="ready"?` <button class="b s" data-draft="${esc(d.id)}">Prepare draft…</button>`:"")+"</div>"}
