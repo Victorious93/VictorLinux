@@ -1,0 +1,15 @@
+[Unit]
+Description=VictorLinux explicit boot-time private Mesh reconnect
+ConditionKernelCommandLine=victor.mesh-reconnect=1
+After=local-fs.target network-online.target victor-boot-setup.service victor-storage.service victor-owner-console.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/local/lib/victorlinux/victor-mesh-priv boot-up
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target
