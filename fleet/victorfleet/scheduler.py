@@ -5,7 +5,7 @@ claim: delivery is at-least-once, results are fenced by (job_id, attempt), and u
 parked in `needs_review` instead of being replayed.
 """
 import json, time
-from .vos_resources import inference_eligible, is_inference_op, merge_caps_vos_resources, placement_key
+from .vos_resources import inference_eligible, is_inference_op, placement_key
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
 
