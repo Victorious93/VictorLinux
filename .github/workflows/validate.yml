@@ -48,8 +48,11 @@ jobs:
       - name: Portable node and installer preflight tests
         run: |
           python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_boot_mesh.py' -v
           dest=$(mktemp -d)
           bash fleet/install.sh "$dest"
+          test -L "$dest/etc/systemd/system/multi-user.target.wants/victor-mesh-boot.service"
+          grep -qx "ConditionKernelCommandLine=victor.mesh-reconnect=1" "$dest/etc/systemd/system/victor-mesh-boot.service"
           test -x "$dest/usr/local/bin/victor-node"
           test -x "$dest/usr/local/bin/victor-install-check"
           PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.node --help
