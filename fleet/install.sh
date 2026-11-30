@@ -12,5 +12,7 @@ install -d -m 0755 "$dest/usr/local/lib/victorfleet/fixtures"
 cp -a "$here/fixtures/v1" "$dest/usr/local/lib/victorfleet/fixtures/v1"
 find "$dest/usr/local/lib/victorfleet" -name __pycache__ -type d -prune -exec rm -rf {} +
 install -m 0755 "$here/bin/victor-fleet" "$dest/usr/local/bin/victor-fleet"
+install -m 0755 "$here/bin/victor-node" "$dest/usr/local/bin/victor-node"
+install -m 0755 "$here/bin/victor-install-check" "$dest/usr/local/bin/victor-install-check"
 python3 -m py_compile "$dest/usr/local/lib/victorfleet/victorfleet/"*.py && find "$dest/usr/local/lib/victorfleet" -name __pycache__ -type d -prune -exec rm -rf {} +
 echo "victor-fleet installed into $dest"
