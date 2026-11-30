@@ -141,7 +141,7 @@ def local_hardware():
     ram = {}
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
-            m = re.fullmatch(r"(MemTotal|MemAvailable):\\s+(\\d+) kB", line)
+            m = re.fullmatch(r"(MemTotal|MemAvailable):\s+(\d+) kB", line)
             if m:
                 ram[m[1]] = int(m[2]) * 1024
     except OSError:
