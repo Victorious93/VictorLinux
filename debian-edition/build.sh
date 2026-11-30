@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # VictorLinux (Debian edition) local build entry point.
-# Usage: sudo ./build.sh [--profile amd|nvidia] [--workdir DIR] [--out DIR] [--clean] [--no-rustdeskv]
+# Usage: sudo ./build.sh [--profile amd|nvidia] [--workdir DIR] [--out DIR] [--clean] [--no-rustdeskv] [--installer-preview]
 # Requires root, Debian live-build (>= 20250505) and ~20 GiB free disk, 8 GiB RAM recommended, internet (BUILD time only).
 set -Eeuo pipefail
 trap 'echo "build.sh: FAILED at line $LINENO (exit $?)" >&2' ERR
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROFILE=amd; WORKDIR=/var/tmp/victorlinux-build; OUT="$HERE/../out/debian"; CLEAN=0
+PROFILE=amd; WORKDIR=/var/tmp/victorlinux-build; OUT="$HERE/../out/debian"; CLEAN=0; INSTALLER=none; SUFFIX=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) PROFILE="$2"; shift 2;;
     --workdir) WORKDIR="$2"; shift 2;;
     --out) OUT="$2"; shift 2;;
     --clean) CLEAN=1; shift;;
+    --installer-preview) INSTALLER=live; SUFFIX="-installer-preview"; shift;;
     --no-rustdeskv) VICTOR_RUSTDESKV=0; shift;;
     -h|--help) sed -n '2,5p' "${BASH_SOURCE[0]}"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 2;;
@@ -48,7 +49,7 @@ lb config noauto \
   --mirror-chroot-security "$DEBIAN_SECURITY_MIRROR" --mirror-binary-security "$DEBIAN_SECURITY_MIRROR" \
   --security true --updates true \
   --binary-images iso-hybrid --bootloaders "grub-efi,syslinux" --firmware-chroot false \
-  --debian-installer none --iso-volume "VICTORLINUX" --iso-application "VictorLinux" \
+  --debian-installer "$INSTALLER" --debian-installer-gui true --iso-volume "VICTORLINUX" --iso-application "VictorLinux" \
   --iso-publisher "Victorious / Victorious Framework" \
   --image-name "$IMAGE_NAME" --apt-indices false --apt-recommends false \
   --win32-loader false --memtest none --checksums none \
@@ -60,6 +61,15 @@ cp -a "$HERE/config/package-lists/." config/package-lists/
 cp -a "$HERE/config/hooks/live/." config/hooks/live/
 mkdir -p config/includes.chroot_after_packages
 cp -a "$HERE/config/includes.chroot_after_packages/." config/includes.chroot_after_packages/
+if [ "$INSTALLER" = live ]; then
+  echo "EXPERIMENTAL INSTALLER PREVIEW: disposable VM disks only; not for a primary PC."
+  install -d config/includes.installer config/includes.chroot_after_packages/usr/share/victorlinux
+  install -m 0644 "$HERE/installer-preview/preseed.cfg" config/includes.installer/preseed.cfg
+  for tool in victor-install-finalize victor-installed-storage; do
+    install -m 0755 "$HERE/installer-preview/$tool" "config/includes.chroot_after_packages/usr/local/lib/victorlinux/$tool"
+  done
+  printf "%s\n" experimental > config/includes.chroot_after_packages/usr/share/victorlinux/installer-preview
+fi
 # fleet coordinator: one shared implementation (fleet/), installed into this edition's tree at build time
 "$HERE/../fleet/install.sh" config/includes.chroot_after_packages
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/model_advisor.py" \
@@ -109,7 +119,7 @@ fi
 
 iso="$(ls -1 "$WORKDIR"/*.iso | head -1)"
 [ -f "$iso" ] || { echo "no ISO produced" >&2; exit 1; }
-final="$OUT/${IMAGE_NAME}-debian-${DEBIAN_SUITE}-${PROFILE}-amd64-$(date -u +%Y%m%d).iso"
+final="$OUT/${IMAGE_NAME}-debian-${DEBIAN_SUITE}-${PROFILE}-amd64${SUFFIX}-$(date -u +%Y%m%d).iso"
 cp -f "$iso" "$final"
 ( cd "$OUT" && sha256sum "$(basename "$final")" > "$(basename "$final").sha256" )
 "$HERE/scripts/gen-manifest.sh" "$WORKDIR" "$final" "$PROFILE" "$log" > "$final.manifest.json"
