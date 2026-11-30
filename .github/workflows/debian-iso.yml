@@ -38,6 +38,10 @@ jobs:
 
   iso:
     needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["portable","installer-preview"]' || inputs.installer_preview && '["installer-preview"]' || '["portable"]') }}
     runs-on: ${{ inputs.runner || vars.VICTOR_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 300
     steps:
@@ -68,22 +72,22 @@ jobs:
       - name: Build ISO
         env:
           PROFILE: ${{ inputs.profile || 'amd' }}
-          INSTALLER_PREVIEW: ${{ inputs.installer_preview || false }}
+          INSTALLER_MODE: ${{ matrix.mode }}
         run: |
           args=()
-          if [ "$INSTALLER_PREVIEW" = true ]; then args+=(--installer-preview); fi
+          if [ "$INSTALLER_MODE" = installer-preview ]; then args+=(--installer-preview); fi
           sudo ./debian-edition/build.sh --profile "$PROFILE" --workdir /mnt/victor-build --out "$PWD/out/debian" "${args[@]}"
       - name: Verify ISO (static)
         run: sudo ./debian-edition/scripts/verify-iso.sh "$(ls out/debian/*.iso | head -1)"
       - name: Verify experimental installer is present
-        if: inputs.installer_preview == true
+        if: matrix.mode == 'installer-preview'
         run: |
           iso=$(ls out/debian/*-installer-preview-*.iso | head -1)
-          xorriso -indev "$iso" -find / -name initrd.gz -print 2>&1 | tee /tmp/installer-paths
+          xorriso -indev "$iso" -find / -name initrd.gz -exec echo -- 2>&1 | tee /tmp/installer-paths
           grep -Eq "(/install|/install\.amd)/.*initrd\.gz" /tmp/installer-paths
       - uses: actions/upload-artifact@v4
         with:
-          name: victorlinux-debian-${{ inputs.profile || 'amd' }}${{ inputs.installer_preview && '-installer-preview' || '' }}
+          name: victorlinux-debian-${{ inputs.profile || 'amd' }}-${{ matrix.mode }}
           path: |
             out/debian/*.iso
             out/debian/*.sha256
@@ -96,6 +100,10 @@ jobs:
     # Boots the ISO that the `iso` job just built, under QEMU, and fails on a real defect. This is a VM boot,
     # NOT a real-hardware boot: it does not cover Secure Boot, physical drives, GPUs or the owner's firmware.
     needs: iso
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(github.event_name == 'pull_request' && '["portable","installer-preview"]' || inputs.installer_preview && '["installer-preview"]' || '["portable"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -104,7 +112,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/download-artifact@v4
         with:
-          name: victorlinux-debian-${{ inputs.profile || 'amd' }}${{ inputs.installer_preview && '-installer-preview' || '' }}
+          name: victorlinux-debian-${{ inputs.profile || 'amd' }}-${{ matrix.mode }}
           path: out/debian
       - name: Verify the downloaded ISO against its checksum
         run: cd out/debian && sha256sum -c *.sha256
@@ -128,7 +136,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: boot-test-${{ inputs.profile || 'amd' }}
+          name: boot-test-${{ inputs.profile || 'amd' }}-${{ matrix.mode }}
           path: |
             out/boot-test/*.png
             out/boot-test/*.json
