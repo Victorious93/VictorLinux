@@ -19,6 +19,37 @@ The live desktop remains Xfce with the existing owner account, live storage and 
 
 The late target setup checks for an installed root fstab entry, the owner UID and a configured owner password and sudo membership. It removes the live LightDM autologin setting, masks live credential restore and console setup, leaves SSH/Mesh/input off, restores normal APT timer configuration and removes volatile-only journald settings. It creates a new installed-only application data directory on the installed system and uses the existing data-root layout through a bind mount. The live storage mount/session/repair and owner reset/restore verbs are refused in the installed preview. Existing application state on a USB is not imported. The standard Debian update tools still require valid repositories and verification; this is not a signed VictorLinux OS update/rollback system.
 
+## Isolated install/reboot test harness (interactive)
+Install QEMU and its graphical display support on a Linux desktop; do not run as root. Verify the ISO provenance as well as its adjacent checksum. The launcher refuses pre-existing working directories, block devices, symlinks and backing-file disks, and creates one standalone 32 GiB qcow2 in a private directory. It attaches the ISO read-only, disables guest networking and never passes through host disks or USB hardware.
+
+```sh
+python3 debian-edition/tests/install_vm.py install /path/to/VictorLinux-installer-preview-CANDIDATE.iso ./install-bios-test
+```
+
+Perform the interactive installation in the guest only and select its one disposable disk. Choose your own test password. On completion close the guest, then launch the disk alone:
+
+```sh
+python3 debian-edition/tests/install_vm.py boot ./install-bios-test
+```
+
+Log into the guest as victor; run the following **inside the guest**, without sudo:
+
+```sh
+/usr/local/lib/victorlinux/victor-installed-verify --record
+```
+
+Shut down the guest, start it again with the same `boot` command, then log in and run:
+
+```sh
+/usr/local/lib/victorlinux/victor-installed-verify --verify-reboot
+```
+
+The verifier checks installed mode, password policy, relevant service states, private data binding and permissions, and a dedicated marker that must survive a different boot ID. It does not disclose the password or its hash. Record both JSON outputs. The test marker is deliberately exclusive-create; use a new test disk for a fresh full acceptance run.
+
+For UEFI repeat with a **new** directory, adding `--firmware uefi --uefi-code /path/to/OVMF_CODE.fd --uefi-vars /path/to/OVMF_VARS.fd` to the install command (matching firmware/variables from your OS's OVMF package). The launcher copies variables into the private directory and uses the firmware code read-only. Guest networking is deliberately disabled; if an installer requires network packages, record the failure rather than enabling unreviewed passthrough.
+
+The host tests exercise launcher safety and arguments without actually starting QEMU. The installed verifier checks policy files and runtime states, not actual login screen behavior, encryption, rollback, GPU or hardware. An interactive test must still be performed and recorded; a successful live ISO CI build is not proof of a successful permanent install.
+
 ## Acceptance gates (not yet verified)
 1. In a QEMU VM with an empty disposable qcow2 disk, boot the candidate, confirm the live option remains available and no disk is written simply by booting. Boot the graphical installer and confirm the account name is victor; verify the partition choice is interactive.
 2. Install to the blank virtual disk, inspect installer logs including successful late setup, then remove the ISO and reboot from the virtual disk. Repeat in UEFI and BIOS; verify bootloader and owner login require the chosen password, not live autologin. Confirm sudo is password-gated and no remote service has started.
