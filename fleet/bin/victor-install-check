@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+import sys
+sys.path.insert(0, "/usr/local/lib/victorfleet")
+from victorfleet.install_preflight import main
+sys.exit(main())
