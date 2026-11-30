@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Installed VictorLinux acceptance checks. Run as the logged-in victor user."""
+import argparse
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+BASE = Path("/var/lib/victorlinux/installed-data")
+ROOT = Path("/run/victor/root")
+DATA = Path("/run/victor/data")
+MARKER = BASE / "settings/.victor-install-reboot-test.json"
+
+def call(*argv):
+    p = subprocess.run(argv, text=True, capture_output=True, timeout=10)
+    return p.returncode, p.stdout.strip()
+
+def evaluate(record=False, verify=False):
+    results = {}
+    def add(name, value):
+        results[name] = bool(value)
+    add("installed_marker", Path("/etc/victorlinux/installed-preview").is_file())
+    add("not_live_boot", "boot=live" not in Path("/proc/cmdline").read_text().split())
+    rc, fs = call("findmnt", "-n", "-o", "FSTYPE", "/")
+    add("installed_root_filesystem", rc == 0 and fs not in ("overlay", "tmpfs", "squashfs", "ramfs", ""))
+    add("owner_uid", os.getuid() == 1000)
+    rc, pw = call("passwd", "-S", "victor")
+    add("owner_password_configured", rc == 0 and len(pw.split()) > 1 and pw.split()[1] == "P")
+    rc, groups = call("id", "-nG")
+    add("owner_sudo_group", rc == 0 and "sudo" in groups.split())
+    rc, _ = call("sudo", "-n", "-k", "/usr/bin/true")
+    add("sudo_not_unrestricted_passwordless", rc != 0)
+    config = Path("/etc/lightdm/lightdm.conf.d/99-victor-installed.conf")
+    add("installed_login_policy_file", config.is_file() and "autologin-user=" in config.read_text().splitlines()
+        and not Path("/etc/lightdm/lightdm.conf.d/50-victorlinux.conf").exists())
+    for unit in ("victor-owner-console.service", "victor-access.service"):
+        _, enabled = call("systemctl", "is-enabled", unit)
+        add(unit + "_masked", enabled == "masked")
+    for unit in ("ssh.service", "ssh.socket", "tailscaled.service", "victor-rustdeskv.service",
+                 "victor-input.service"):
+        _, active = call("systemctl", "is-active", unit)
+        add(unit + "_not_running", active in ("inactive", "unknown"))
+    for unit in ("apt-daily.timer", "apt-daily-upgrade.timer"):
+        _, enabled = call("systemctl", "is-enabled", unit)
+        add(unit + "_enabled", enabled == "enabled")
+    _, mount = call("findmnt", "-n", "-o", "TARGET", "--mountpoint", str(DATA))
+    add("private_data_bind", mount == str(DATA) and ROOT.is_symlink() and ROOT.exists()
+        and BASE.exists() and ROOT.samefile(BASE))
+    add("private_data_permissions", BASE.is_dir() and BASE.stat().st_uid == os.getuid()
+        and stat.S_IMODE(BASE.stat().st_mode) == 0o700)
+    add("settings_writable", os.access(ROOT / "settings", os.W_OK))
+    if record or verify:
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        if not all(results.values()):
+            add("reboot_evidence", False)
+        elif record:
+            # Dedicated test-only marker. Do not overwrite an existing file.
+            fd = os.open(MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"boot_id": boot_id}, f); f.flush(); os.fsync(f.fileno())
+            add("reboot_marker_created", True)
+        else:
+            fd = os.open(MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd) as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise ValueError("marker is not a regular file")
+                previous = json.loads(f.read(4096))
+            add("reboot_evidence", bool(previous.get("boot_id")) and previous["boot_id"] != boot_id)
+    return results
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    flags = parser.add_mutually_exclusive_group()
+    flags.add_argument("--record", action="store_true")
+    flags.add_argument("--verify-reboot", action="store_true")
+    a = parser.parse_args()
+    try:
+        if os.getuid() != 1000:
+            raise ValueError("Run as the logged-in victor owner, without sudo")
+        results = evaluate(a.record, a.verify_reboot)
+        passed = all(results.values())
+        print(json.dumps({"passed": passed, "checks": results,
+            "manual_gates": ["actual password login", "bootloader boot without ISO",
+                             "encrypted root", "update and rollback", "hardware"]}, indent=2))
+        return 0 if passed else 1
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        print(json.dumps({"passed": False, "error": str(e)}))
+        return 2
+
+if __name__ == "__main__":
+    sys.exit(main())
