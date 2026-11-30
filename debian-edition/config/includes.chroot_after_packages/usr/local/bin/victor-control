@@ -130,7 +130,7 @@ class App(tk.Tk):
             ttk.Label(card, textvariable=sub, style="TileSub.TLabel", wraplength=140).pack(anchor="w")
             self.tiles[key] = (v, sub)
         self.nb = ttk.Notebook(self); self.nb.pack(fill="both", expand=True, padx=18, pady=12)
-        self.tab_status(); self.tab_models(); self.tab_remote(); self.tab_ssh(); self.tab_mesh(); self.tab_phone(); self.tab_mic(); self.tab_kali(); self.tab_fleet(); self.tab_storage(); self.tab_docs(); self.tab_ext(); self.tab_diag()
+        self.tab_status(); self.tab_models(); self.tab_remote(); self.tab_ssh(); self.tab_mesh(); self.tab_phone(); self.tab_mic(); self.tab_kali(); self.tab_fleet(); self.tab_pc_nodes(); self.tab_storage(); self.tab_docs(); self.tab_ext(); self.tab_diag()
         self.after(500, self.refresh)
 
     def tab_ext(self):
@@ -625,6 +625,55 @@ class App(tk.Tk):
             ttk.Button(b2, text=t, command=fn).pack(side="left", padx=2)
         self.fl_plans = tk.Listbox(f, height=4, exportselection=False); self.fl_plans.pack(fill="x", pady=2); self._themed.append(self.fl_plans)
         self.fl_out = self.mkout(f); self._fl_dev_ids = []; self._fl_plan_ids = []
+
+    def tab_pc_nodes(self):
+        f = ttk.Frame(self.nb, padding=8); self.nb.add(f, text="PC fleet")
+        ttk.Label(f, wraplength=820, text="VictorLinux-tagged Mesh peers. Online is not proof of SSH, desktop or worker availability. "
+                  "Enroll via Mesh. Verify host keys before SSH and configure the private RustDesk relay separately.").pack(anchor="w")
+        bar = ttk.Frame(f); bar.pack(fill="x", pady=4)
+        for label, fn in (("Refresh PCs", self.pc_nodes_refresh), ("SSH terminal", lambda: self.pc_nodes_action("terminal")),
+                          ("Inspect hardware", lambda: self.pc_nodes_action("hardware")), ("Open RustDesk client", lambda: self.pc_nodes_action("desktop"))):
+            ttk.Button(bar, text=label, command=fn).pack(side="left", padx=2)
+        self.pc_nodes_list = tk.Listbox(f, height=8, exportselection=False)
+        self.pc_nodes_list.pack(fill="x", pady=2); self._themed.append(self.pc_nodes_list)
+        self.pc_nodes_rows = []
+        self.pc_nodes_out = self.mkout(f)
+        self.out(self.pc_nodes_out, "Refresh PCs to discover tagged Mesh peers.")
+
+    @staticmethod
+    def _pc_nodes(action, ip=None):
+        if "/usr/local/lib/victorfleet" not in sys.path:
+            sys.path.insert(0, "/usr/local/lib/victorfleet")
+        from victorfleet import node
+        if action == "desktop":
+            return node.launch_desktop()
+        data = mesh("status")
+        if action == "list":
+            return node.pc_dashboard(data)
+        if action == "terminal":
+            return node.launch_terminal(data, ip)
+        if action == "hardware":
+            return node.remote_hardware(data, ip)
+        raise ValueError("Unknown PC action")
+
+    def pc_nodes_refresh(self):
+        def done(r):
+            self.pc_nodes_list.delete(0, "end")
+            self.pc_nodes_rows = r["nodes"]
+            for n in self.pc_nodes_rows:
+                self.pc_nodes_list.insert("end", f"{n['name']}  {'online' if n['online'] else 'offline'}  {n['os']}  {', '.join(n['ips'])}")
+            self.out(self.pc_nodes_out, ("Mesh connected. " if r["connected"] else "Mesh disconnected. ") + r["note"])
+        self.bg(lambda: self._pc_nodes("list"), done)
+
+    def pc_nodes_action(self, action):
+        ip = None
+        if action != "desktop":
+            sel = self.pc_nodes_list.curselection()
+            if not sel or sel[0] >= len(self.pc_nodes_rows) or not self.pc_nodes_rows[sel[0]]["target"]:
+                messagebox.showinfo("PC fleet", "Select an online PC with a unique mesh address.")
+                return
+            ip = self.pc_nodes_rows[sel[0]]["target"]
+        self.bg(lambda: self._pc_nodes(action, ip), lambda r: self.out(self.pc_nodes_out, json.dumps(r, indent=2)))
 
     def fleet_refresh(self):
         def get():
