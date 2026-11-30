@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from victorfleet import cli, shell_verify
+from victorfleet import cli, desktop, shell_verify
 
 
 class ShellVerifyTests(unittest.TestCase):
