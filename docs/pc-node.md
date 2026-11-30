@@ -70,3 +70,7 @@ Next implementation stages (not shipped by this change):
 ## Verification
 
 `python3 -m unittest discover -s fleet/tests -p test_node.py -v` covers command routing, enrollment refusal, strict peer checks, explicit service control and read-only inventory using fixtures. CI also stages the shared binaries. These tests do not demonstrate physical boots, real SSH, desktop access, or a permanent installation.
+
+## PC fleet dashboard
+
+In the Arch Control Center Fleet screen, or Debian/Pi desktop PC fleet tab, refresh to list peers tagged `tag:victorlinux` or `tag:victorlinux-pi`. Discovery shows network reachability only. Select an online peer to open a native SSH terminal or explicitly request hardware inventory over already-authorized, strict host-key-checked SSH. The inventory is remote self-reported CPU, RAM, root filesystem capacity and GPU PCI IDs/available sysfs VRAM data, not measured AI throughput. It executes only the fixed `victor-node hardware` command; the same command works locally without Mesh. The RustDesk button opens the installed client; enter the separately authorized ID yourself. No SSH credentials, RustDesk IDs, arbitrary remote commands or additional remote listeners are stored by this screen. Distributed PC job execution, file transfer UI and automatic desktop/SSH authorization are not part of this change.
