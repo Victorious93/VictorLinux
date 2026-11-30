@@ -255,15 +255,44 @@ class Base(http.server.BaseHTTPRequestHandler):
 
 
 class WorkerHandler(Base):
+    def _client_body(self, limit):
+        # Bound both accepted payload and rejection drain. Closing TLS with unread
+        # request bytes can reset the connection before the error reaches the client.
+        lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding") or len(lengths) > 1:
+            raise ProtocolError("bad_request", "unsupported request framing")
+        raw = lengths[0].strip() if lengths else "0"
+        if not raw.isascii() or not raw.isdigit() or len(raw) > 10:
+            raise ProtocolError("bad_request", "bad Content-Length")
+        n = int(raw)
+        self.connection.settimeout(10)
+        if n > limit:
+            # Drain only a small, bounded overage; very large requests are closed
+            # without reading an attacker-controlled amount of data.
+            if n <= MAX_BODY + (64 << 10):
+                remaining = n
+                while remaining:
+                    chunk = self.rfile.read(min(remaining, 8192))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            raise ProtocolError("too_large", f"body over {limit} bytes")
+        data = self.rfile.read(n)
+        if len(data) != n:
+            raise ProtocolError("bad_request", "incomplete request body")
+        return data
+
     def _client_route(self, method, path):
         # A separate narrow API, not a proxy to the local admin socket.
         self.close_connection = True
-        digest = token_hash(self.headers.get("Authorization"))
         parts = path.strip("/").split("/")
         clients = self.service.clients
+        # Read a bounded body before auth so routine 401 errors do not reset TLS.
+        raw = self._client_body(MAX_BODY if method == "POST" and parts == ["v1", "client", "plans"] else 16)
+        digest = token_hash(self.headers.get("Authorization"))
         if method == "POST" and parts == ["v1", "client", "plans"]:
             try:
-                body = parse_body(self._body(MAX_BODY))
+                body = parse_body(raw)
                 result = clients.submit(digest, body)
             except RequestConflict as exc:
                 self._json(409, {"error": {"code": "request_conflict", "message": str(exc)}})
@@ -271,9 +300,11 @@ class WorkerHandler(Base):
             except (ValueError, TypeError, UnicodeError, RecursionError):
                 raise ProtocolError("bad_request", "malformed client proposal")
         elif method == "GET" and len(parts) == 4 and parts[:3] == ["v1", "client", "plans"]:
+            if raw:
+                raise ProtocolError("bad_request", "GET takes no body")
             result = clients.status(digest, parts[3])
         elif method == "POST" and len(parts) == 5 and parts[:3] == ["v1", "client", "plans"] and parts[4] == "withdraw":
-            if self._body(16) not in (b"", b"{}"):
+            if raw not in (b"", b"{}"):
                 raise ProtocolError("bad_request", "withdraw takes no body")
             result = clients.withdraw(digest, parts[3])
         else:
