@@ -34,7 +34,24 @@ Replace the example with the actual online peer address. The helper rejects addr
 
 ## Reconnection and stopping access
 
-`victor-node reconnect` uses the saved identity if it exists. It is explicitly owner-triggered each boot; automatic reconnection requires a separately implemented per-host opt-in with no cloned keys. On a different host, obtain the owner's authorization before reconnecting the portable installation.
+### Optional network-only boot reconnect (experimental)
+
+A normal boot still leaves Mesh disabled. To reconnect automatically on an authorized PC **for that boot only**, first enroll interactively with your HTTPS Headscale endpoint and persistent storage. Turn all saved Mesh extras off (SSH, sharing, exit-node, Wake-on-LAN and Taildrop). At the bootloader, edit the kernel command line and append the exact token:
+
+```text
+victor.mesh-reconnect=1
+```
+
+Use only media and computers you control or have permission to administer. Do not bake this option into a generic roaming USB or clone an enrolled USB's state. The conditional systemd unit waits for the storage and network setup and attempts one reconnect using the already saved identity; it will not create an identity, read a pre-auth key, or enable the saved optional services. A missing, temporary, malformed or unsafe enrollment, ambiguous flag, non-HTTPS endpoint or enabled saved extra is refused. This is an explicit boot option, **not** a cryptographic per-host consent record or trust mechanism for hostile media. This preview is for trusted USB drives. Do not use it to connect without the host owner's knowledge.
+
+```sh
+systemctl status victor-mesh-boot.service
+victor-node status
+```
+
+On a Wi-Fi-only machine that requires interactive network login, the network may not be ready at boot; use `victor-node reconnect` manually when ready. The normal manual reconnect can restore separately configured extras; the boot-only path cannot. Headscale ACLs still govern who can reach a node; SSH keys and RustDeskV remain independently authorized. Removing the token on the next boot disables this reconnect path, and `victor-node disconnect` stops the current Mesh connection. If a USB is lost, revoke its identity on Headscale.
+
+Permanent unattended remote desktop/SSH access and verified per-machine approval across USB moves remain separate work. The unit and policy are covered by fixture and staging tests, not physical-network or reboot verification yet.
 
 `victor-node disconnect` disconnects the mesh, not the independent RustDesk host. Run `victor-node desktop-stop` to disable unattended desktop access, and `victor-node disable-ssh` to turn off SSH in the saved settings. Revoke the node on Headscale if the drive is lost; rotate exposed credentials. None of these commands grants access to the host's internal disks. Physical BIOS/power-off access requires separate KVM/power-management hardware.
 
