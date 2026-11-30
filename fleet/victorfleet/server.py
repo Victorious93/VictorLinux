@@ -3,6 +3,7 @@ import hashlib, http.server, json, os, socket, socketserver, ssl, threading, tim
 from . import persistence, tlsutil
 from .protocol import (ProtocolError, envelope, new_id, validate_envelope, validate_worker_payload, MAX_MESSAGE_BYTES, MAX_BATCH)
 from .scheduler import Coordinator
+from .client_api import ClientAPI, MAX_BODY, RequestConflict, parse_body, token_hash
 from .store import Store, sha256_hex
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
@@ -50,6 +51,7 @@ class FleetService:
                                            "share_plan_with_phones": self.cfg["share_plan_with_phones"]}, clock=clock)
         from . import workflows
         workflows.register(self.coord)
+        self.clients = ClientAPI(self.store, self.coord)
         self.bind = effective_bind(self.cfg)
         names = {self.bind} if self.bind not in ("0.0.0.0", "::") else set()
         self.crt, self.key = tlsutil.ensure_cert(os.path.join(self.dir, "tls"), names | {socket.gethostname()})
@@ -253,6 +255,62 @@ class Base(http.server.BaseHTTPRequestHandler):
 
 
 class WorkerHandler(Base):
+    def _client_body(self, limit):
+        # Bound both accepted payload and rejection drain. Closing TLS with unread
+        # request bytes can reset the connection before the error reaches the client.
+        lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding") or len(lengths) > 1:
+            raise ProtocolError("bad_request", "unsupported request framing")
+        raw = lengths[0].strip() if lengths else "0"
+        if not raw.isascii() or not raw.isdigit() or len(raw) > 10:
+            raise ProtocolError("bad_request", "bad Content-Length")
+        n = int(raw)
+        self.connection.settimeout(10)
+        if n > limit:
+            # Drain only a small, bounded overage; very large requests are closed
+            # without reading an attacker-controlled amount of data.
+            if n <= MAX_BODY + (64 << 10):
+                remaining = n
+                while remaining:
+                    chunk = self.rfile.read(min(remaining, 8192))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            raise ProtocolError("too_large", f"body over {limit} bytes")
+        data = self.rfile.read(n)
+        if len(data) != n:
+            raise ProtocolError("bad_request", "incomplete request body")
+        return data
+
+    def _client_route(self, method, path):
+        # A separate narrow API, not a proxy to the local admin socket.
+        self.close_connection = True
+        parts = path.strip("/").split("/")
+        clients = self.service.clients
+        # Read a bounded body before auth so routine 401 errors do not reset TLS.
+        raw = self._client_body(MAX_BODY if method == "POST" and parts == ["v1", "client", "plans"] else 16)
+        digest = token_hash(self.headers.get("Authorization"))
+        if method == "POST" and parts == ["v1", "client", "plans"]:
+            try:
+                body = parse_body(raw)
+                result = clients.submit(digest, body)
+            except RequestConflict as exc:
+                self._json(409, {"error": {"code": "request_conflict", "message": str(exc)}})
+                return
+            except (ValueError, TypeError, UnicodeError, RecursionError):
+                raise ProtocolError("bad_request", "malformed client proposal")
+        elif method == "GET" and len(parts) == 4 and parts[:3] == ["v1", "client", "plans"]:
+            if raw:
+                raise ProtocolError("bad_request", "GET takes no body")
+            result = clients.status(digest, parts[3])
+        elif method == "POST" and len(parts) == 5 and parts[:3] == ["v1", "client", "plans"] and parts[4] == "withdraw":
+            if raw not in (b"", b"{}"):
+                raise ProtocolError("bad_request", "withdraw takes no body")
+            result = clients.withdraw(digest, parts[3])
+        else:
+            raise ProtocolError("unknown_job", "no such client route")
+        self._json(200, result)
+
     def _auth(self):
         h = self.headers.get("Authorization", "")
         if not h.startswith("Bearer "):
@@ -267,7 +325,9 @@ class WorkerHandler(Base):
     def do_POST(self):
         try:
             path = urllib.parse.urlparse(self.path).path
-            if path == "/v1/enroll":
+            if path.startswith("/v1/client/"):
+                self._client_route("POST", path)
+            elif path == "/v1/enroll":
                 body = json.loads(self._body(MAX_MESSAGE_BYTES) or b"{}")
                 self._json(200, self.service.enroll(body))
             elif path == "/v1/exchange":
@@ -377,8 +437,12 @@ class WorkerHandler(Base):
     def do_GET(self):
         s = self.service
         try:
+            path = urllib.parse.urlparse(self.path).path
+            if path.startswith("/v1/client/"):
+                self._client_route("GET", path)
+                return
             dev = self._auth()
-            parts = urllib.parse.urlparse(self.path).path.strip("/").split("/")
+            parts = path.strip("/").split("/")
             if len(parts) != 3 or parts[:2] != ["v1", "artifacts"]:
                 raise ProtocolError("bad_request", "bad path")
             a = s.store.one("SELECT * FROM artifacts WHERE id=? AND owner_job_final=1", (parts[2],))
@@ -414,6 +478,9 @@ class AdminHandler(Base):
         body = json.loads(self._body(4 << 20) or b"{}") if method == "POST" else {}
         k = (method, parts[0] if parts else "")
         if k == ("GET", "status"): return s.status()
+        if k == ("GET", "clients") and len(parts) == 1: return s.clients.list()
+        if k == ("POST", "clients") and len(parts) == 1: return s.clients.create(body)
+        if k == ("POST", "clients") and len(parts) == 3 and parts[2] == "revoke": return s.clients.revoke(parts[1])
         if k == ("POST", "pair"): return s.pairing_payload(int(body.get("ttl_s", 600)), body.get("label"))
         if k == ("POST", "plans") and len(parts) == 1:
             pid = c.submit_plan(body["spec"], body.get("title"), body.get("auto_approve")); return {"plan": pid, "review": c.plan_review(pid)}

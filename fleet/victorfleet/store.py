@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS jobs(
   result_json TEXT, error_json TEXT, note TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
   coordinator_local INTEGER NOT NULL DEFAULT 0, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state);
+CREATE TABLE IF NOT EXISTS proposal_clients(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, project TEXT NOT NULL, ops_json TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE, created_ms INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS client_submissions(
+  client_id TEXT NOT NULL REFERENCES proposal_clients(id), request_id TEXT NOT NULL,
+  request_hash TEXT NOT NULL, plan_id TEXT NOT NULL UNIQUE REFERENCES plans(id),
+  PRIMARY KEY(client_id, request_id));
 CREATE TABLE IF NOT EXISTS attempts(
   job_id TEXT NOT NULL, n INTEGER NOT NULL, device_id TEXT NOT NULL, state TEXT NOT NULL,
   lease_expires_ms INTEGER, started_ms INTEGER NOT NULL, finished_ms INTEGER, progress REAL, note TEXT,

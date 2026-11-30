@@ -45,6 +45,20 @@ jobs:
           python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tests/test_layout.py
           python3 -m py_compile fleet/victorfleet/cli.py
           python3 -m unittest discover -s fleet/tests -p "test_terminal_doctor.py"
+      - name: Fleet client API regression (TLS and SQLite)
+        run: python3 -m unittest discover -s fleet/tests -p 'test_client_api.py' -v
+      - name: Portable node and installer preflight tests
+        run: |
+          python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_boot_mesh.py' -v
+          dest=$(mktemp -d)
+          bash fleet/install.sh "$dest"
+          test -L "$dest/etc/systemd/system/multi-user.target.wants/victor-mesh-boot.service"
+          grep -qx "ConditionKernelCommandLine=victor.mesh-reconnect=1" "$dest/etc/systemd/system/victor-mesh-boot.service"
+          test -x "$dest/usr/local/bin/victor-node"
+          test -x "$dest/usr/local/bin/victor-install-check"
+          PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.node --help
+          PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.install_preflight --help
       - name: Browser regression checks
         run: |
           npm install --no-save playwright
