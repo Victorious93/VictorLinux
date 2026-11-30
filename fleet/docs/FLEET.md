@@ -39,8 +39,11 @@ Before requesting a remote shell, check its **live** readiness (no command is ru
 ```sh
 victor-fleet doctor                     # all paired phones
 victor-fleet doctor --device DEVICE_ID  # selected phone
+victor-fleet verify-shell DEVICE_ID      # harmless end-to-end proof; requires phone approval
 victor-fleet exec DEVICE_ID --shell 'printf hello'  # prompts for owner approval in VictorSuite
 ```
+The `verify-shell` command checks readiness, sends only a randomly marked `printf` through the existing authenticated coordinator and **owner-approved** VictorSuite one-shot path, and demands exactly that stdout and an actual exit code of zero. It uses bounded output capture, does not request root, and returns a failure code if the phone refuses the request, the connection is lost, or output does not match. A successful run against a connected physical phone provides practical evidence of that particular setup; CI simulation alone cannot establish device support.
+
 The doctor requires an online DroidCommand worker and both VictorSuite Terminal and One-shot permissions. A stale "ready" flag from an offline phone is never treated as ready. Exit codes: 0 ready, 3 not ready, 2 no matching paired device. The actual command still requires on-device user approval in VictorSuite. DroidCommand-AI and VictorSuite must both have the matching live AIDL broker support (see DroidCommand-AI PR #380 / VictorSuite PR #123).
 
 Everything the Control Center's **Fleet** section (Debian: Tk tab; Arch: web tab) does is one of these commands.
