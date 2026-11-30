@@ -100,6 +100,36 @@ def print_features(rows):
             print(f"    {k:16} {x.get('state','?'):28} {x.get('action') or ''}")
 
 
+def terminal_doctor(rows, device=None, output=print):
+    """Read-only readiness check; no command is dispatched and no pairing data is exposed."""
+    selected = [d for d in rows if device is None or d.get("id") == device]
+    if not selected:
+        output(f"No paired device found: {device}" if device else "No paired phones. Run victor-fleet pair first.")
+        return 2
+    ready = True
+    for dev in selected:
+        features = dev.get("features") or {}
+        name = dev.get("name") or dev.get("id") or "unknown"
+        dev_id = dev.get("id") or "unknown"
+        connected = bool(dev.get("connected"))
+        terminal = features.get("terminal") or {}
+        oneshot = features.get("shell_oneshot") or {}
+        ok = connected and terminal.get("state") == "ready" and oneshot.get("state") == "ready"
+        ready = ready and ok
+        output(f"{dev_id} ({name}): {'READY' if ok else 'NOT READY'}")
+        if not connected:
+            output("  Phone offline: open DroidCommand-AI and enable its paired fleet worker.")
+        for label, value in (("terminal", terminal), ("shell_oneshot", oneshot)):
+            state = value.get("state") or "unknown"
+            output(f"  {label}: {state}")
+            if state != "ready":
+                output(f"    {value.get('action') or 'Check VictorSuite broker availability and DroidCommand worker pairing.'}")
+        if ok:
+            output(f"  Next: victor-fleet exec {dev_id} --shell 'printf hello'")
+            output("  The phone owner must approve the command in VictorSuite.")
+    return 0 if ready else 3
+
+
 def _open(a, mode, command=None):
     cols, rows = 80, 24
     try:
@@ -192,6 +222,8 @@ def main(argv=None):
     issue.add_argument("--op", action="append", required=True, help="allowed phone operation (repeatable)")
     csp.add_parser("list")
     revoke = csp.add_parser("revoke"); revoke.add_argument("client_id")
+    dr = sp.add_parser("doctor", help="read-only VictorSuite terminal/one-shot readiness check for paired phones")
+    dr.add_argument("--device", help="check one paired phone ID; defaults to every paired phone")
     for n in ("pause", "resume", "enable", "disable", "revoke", "unpair"):
         x = sp.add_parser(n); x.add_argument("device")
     cf = sp.add_parser("config", help="show or change coordinator settings (restart to apply)")
@@ -253,6 +285,8 @@ def main(argv=None):
     elif a.cmd == "devices":
         rows = call("GET", "/status")["devices"]
         show(rows) if not os.environ.get("VICTOR_FLEET_BRIEF") else print_features(rows)
+    elif a.cmd == "doctor":
+        return terminal_doctor(call("GET", "/status")["devices"], a.device)
     elif a.cmd == "terminals": show(call("GET", "/terminal"))
     elif a.cmd == "terminal-close": show(call("POST", f"/terminal/{a.session}/close"))
     elif a.cmd == "terminal": sys.exit(cmd_terminal(a))
@@ -297,4 +331,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)
