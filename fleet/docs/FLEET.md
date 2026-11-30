@@ -21,6 +21,10 @@ Status vocabulary used below: **VERIFIED** = exercised by an automated test in t
 
 See [CLIENT_API.md](CLIENT_API.md) for the separate owner-issued client credential and proposal interface. This does not change the worker protocol or permit remote administration.
 
+## Linux PC worker
+
+The [Linux worker](LINUX_WORKER.md) joins the existing coordinator through the same protocol, with opt-in read-only operations, persistent attempt tracking and pinned TLS. The existing device quota includes both Linux and Android workers. Distributed AI inference and build execution are not yet supported by this worker.
+
 ## Run it
 
 ```sh

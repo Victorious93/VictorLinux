@@ -52,12 +52,15 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_boot_mesh.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_pc_dashboard.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_linux_worker.py' -v
           python3 -m py_compile debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-control
           dest=$(mktemp -d)
           bash fleet/install.sh "$dest"
           test -L "$dest/etc/systemd/system/multi-user.target.wants/victor-mesh-boot.service"
           grep -qx "ConditionKernelCommandLine=victor.mesh-reconnect=1" "$dest/etc/systemd/system/victor-mesh-boot.service"
           test -x "$dest/usr/local/bin/victor-node"
+          test -x "$dest/usr/local/bin/victor-linux-worker"
+          PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.linux_worker --help
           test -x "$dest/usr/local/bin/victor-install-check"
           PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.node --help
           PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.install_preflight --help

@@ -1,0 +1,49 @@
+# VictorLinux Linux compute worker (first execution milestone)
+
+The existing VictorLinux fleet coordinator remains the only scheduler. A remote Linux PC or Pi can voluntarily run the same authenticated worker exchange protocol as DroidCommand AI, using distinct Linux operations. No inbound service is opened by the worker, and it never starts automatically at boot. This is a real worker implementation, not the Mesh peer dashboard's discovery-only status.
+
+## Set up
+
+1. On the primary PC, start `victor-fleet` and explicitly enable networking on its private Mesh or LAN IP. Use a Headscale ACL / firewall allowing only authorized workers. Use `victor-fleet pair` and read the coordinator certificate fingerprint directly from the primary PC. Do not trust a fingerprint supplied by an unknown intermediary.
+2. On a secondary VictorLinux PC, choose writable persistent VictorLinux storage. Use a separate USB installation for each machine; never clone an enrolled identity. As the normal owner (not sudo):
+
+```sh
+victor-linux-worker enroll --url https://100.64.0.1:19970 --fingerprint YOUR_VERIFIED_64_HEX_FINGERPRINT --name pc-01
+victor-linux-worker status
+victor-linux-worker run
+```
+
+Replace the example IP, port and fingerprint with the primary PC's actual values. Paste the short-lived pairing secret at the hidden prompt. Only explicit private IP addresses are accepted. The worker uses a new EC key and the existing proof-of-possession protocol; it verifies the full certificate SHA-256 pin before sending the secret or bearer credential. A certificate change stops the worker; don't bypass it. The private journal lives under the resolved persistent fleet directory in `linux-worker/`, with mode 0700 and private credential files. The coordinator's existing paired-device quota counts Linux and Android devices together.
+
+3. For the optional file checksum operation, stop and restart the worker with `victor-linux-worker run --workspace /path/to/dedicated/workspace`. Only explicitly selected trusted workspace contents may be hashed. Use a workspace containing no secrets, not a shared writable directory or a mount containing other users' data. Scope is not a full OS sandbox, and no shell executor is offered. The default session grants no file access.
+
+## Available jobs
+
+| Operation | Arguments | Result |
+|---|---|---|
+| `linux.hardware` | `{}` | CPU/RAM/GPU PCI IDs and root filesystem inventory |
+| `linux.hash_text` | `{"text":"example"}` (max 16 KiB UTF-8) | SHA-256 and byte count |
+| `linux.hash_file` | `{"path":"relative/file.txt"}` | SHA-256 and byte count (optional workspace, 16 MiB maximum, no symlink or hardlink traversal) |
+
+All operations are read-only. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload, model inference or development builds are supported by this worker yet. GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
+
+Example plan to submit on the coordinator:
+
+```json
+{"title":"PC inventory and checksum","jobs":[
+  {"key":"inventory","op":"linux.hardware","args":{},"idempotent":true},
+  {"key":"checksum","op":"linux.hash_text","args":{"text":"test"},"idempotent":true}
+]}
+```
+
+Save to a file, then use `victor-fleet submit FILE`, review and approve the returned plan, and inspect the report. Multiple enrolled Linux peers can be selected by the existing least-loaded scheduler or explicit device pin. No additional coordinator or queue is introduced.
+
+## Recovery and limits
+
+The worker persists incoming assignment records and outgoing messages in its own SQLite WAL journal, waits for the coordinator ACK receipt before executing, and commits a result before sending it. Completed attempts aren't rerun; a crash before the local result commit can repeat a bounded read. No exactly-once execution is claimed. Cancellation received before execution prevents it; synchronous short reads cannot be interrupted by a new network message until the read returns. Pending messages survive a restart; stale/expired attempts fail rather than execute. Network outages retry with bounded polling; authorization or pin failures stop the worker. Ctrl-C stops polling. The coordinator may see a stopped worker as online until its existing timeout expires. Revoke the device from the primary PC when retiring a USB or if the media is lost. Do not erase its journal and reuse the identity. An authorized owner can stop the process and revoke before provisioning a replacement.
+
+Local journals retain assignment and result records; do not put sensitive prompts or secrets in jobs. A retention/rotation workflow is still needed for long-running use. This implementation is foreground-only. Next steps: bounded local model inference with explicit model/endpoint selection, cancellable build jobs in an isolated workspace, authenticated artifacts, per-platform UI indicators, and hardware acceptance on the actual private fleet.
+
+## Verification
+
+CI runs unit tests plus a real TLS/SQLite coordinator integration with two independent Linux worker identities, approval, execution, durable result recovery, pin refusal, cancellation and revocation. These tests run on the CI runner; they do not demonstrate physical multi-PC networking, automatic worker startup or real inference/build jobs. Do not claim a production distributed AI fleet until the remaining integrations and hardware acceptance gates pass.
