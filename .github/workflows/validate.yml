@@ -45,6 +45,15 @@ jobs:
           python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tests/test_layout.py
           python3 -m py_compile fleet/victorfleet/cli.py
           python3 -m unittest discover -s fleet/tests -p "test_terminal_doctor.py"
+      - name: Portable node and installer preflight tests
+        run: |
+          python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
+          dest=$(mktemp -d)
+          bash fleet/install.sh "$dest"
+          test -x "$dest/usr/local/bin/victor-node"
+          test -x "$dest/usr/local/bin/victor-install-check"
+          PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.node --help
+          PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.install_preflight --help
       - name: Browser regression checks
         run: |
           npm install --no-save playwright
