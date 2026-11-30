@@ -92,6 +92,10 @@ def cmd_mount(uuid):
 
 
 def cmd_auto():
+    if os.path.isfile("/etc/victorlinux/installed-preview"):
+        run(["/usr/local/lib/victorlinux/victor-installed-storage"], check=True)
+        print("Installed system data active")
+        return
     cands = storage.list_candidates()
     sel = open(selected_file()).read().strip() if os.path.exists(selected_file()) else None
     action, uuid, msg = storage.decide(cands, sel)
@@ -459,6 +463,10 @@ if __name__ == "__main__":
         die("must run as root via sudo")
     if len(sys.argv) < 2 or sys.argv[1] not in VERBS:
         die("verbs: " + ", ".join(VERBS))
+    if os.path.isfile("/etc/victorlinux/installed-preview") and sys.argv[1] in (
+        "storage-mount", "storage-session", "storage-check", "storage-repair", "reset-owner", "access-apply"
+    ):
+        die("Unavailable on an installed preview: use standard installed-system tools; no live data or owner restoration.")
     fn, n = VERBS[sys.argv[1]]
     if len(sys.argv) - 2 != n:
         die(f"{sys.argv[1]} takes {n} argument(s)")
