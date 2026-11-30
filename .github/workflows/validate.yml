@@ -45,6 +45,7 @@ jobs:
           python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tests/test_layout.py
           python3 -m py_compile fleet/victorfleet/cli.py
           python3 -m unittest discover -s fleet/tests -p "test_terminal_doctor.py"
+          python3 -m unittest discover -s fleet/tests -p "test_shell_verify.py"
       - name: Fleet client API regression (TLS and SQLite)
         run: python3 -m unittest discover -s fleet/tests -p 'test_client_api.py' -v
       - name: Portable node and installer preflight tests
