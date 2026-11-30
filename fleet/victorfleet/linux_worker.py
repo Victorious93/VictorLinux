@@ -1,0 +1,388 @@
+"""Unprivileged Linux fleet worker: fixed, opt-in read-only operations."""
+import argparse
+import base64
+import fcntl
+import getpass
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+import os
+import re
+import shutil
+import sqlite3
+import ssl
+import stat
+import subprocess
+import sys
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from . import node, persistence
+from .protocol import envelope, validate_envelope, ID_RE
+
+OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
+MAX_FILE = 16 * 1024 * 1024
+MAX_RESPONSE = 2 * 1024 * 1024
+PRIVATE = tuple(ipaddress.ip_network(x) for x in
+                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "fc00::/7", "::1/128"))
+
+class WorkerError(RuntimeError):
+    pass
+
+class ConnectionLost(WorkerError):
+    pass
+
+def endpoint(url):
+    p = urllib.parse.urlsplit(url)
+    try:
+        ip = ipaddress.ip_address(p.hostname or "")
+        port = p.port
+    except ValueError:
+        raise WorkerError("Use an explicit private LAN or Mesh IP and port")
+    if (p.scheme != "https" or p.username or p.password or p.query or p.fragment
+            or p.path not in ("", "/") or not port or not any(ip in net for net in PRIVATE)):
+        raise WorkerError("Use an HTTPS private LAN or Mesh IP and explicit port")
+    return str(ip), port
+
+class Transport:
+    def __init__(self, url, fingerprint, credential=None):
+        self.host, self.port = endpoint(url)
+        if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", fingerprint):
+            raise WorkerError("A verified 64-hex coordinator certificate fingerprint is required")
+        self.pin = fingerprint.lower()
+        self.credential = credential
+
+    def request(self, path, body):
+        # A pinned self-signed peer is checked BEFORE any secret, header or payload is sent.
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        c = http.client.HTTPSConnection(self.host, self.port, context=ctx, timeout=20)
+        try:
+            c.connect()
+            got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
+            if not hmac.compare_digest(got, self.pin):
+                raise WorkerError("Coordinator certificate fingerprint changed; stop and verify independently")
+            headers = {"Content-Type": "application/json"}
+            if self.credential:
+                headers["Authorization"] = "Bearer " + self.credential
+            c.request("POST", path, json.dumps(body, allow_nan=False).encode(), headers)
+            response = c.getresponse()
+            if response.status in (401, 403):
+                raise WorkerError("Coordinator rejected enrollment or device credential; stop")
+            if response.status >= 500:
+                raise ConnectionLost("Coordinator unavailable")
+            if response.status != 200:
+                raise WorkerError("Coordinator rejected request: HTTP " + str(response.status))
+            raw = response.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise WorkerError("Coordinator response too large")
+            result = json.loads(raw)
+            if not isinstance(result, dict):
+                raise WorkerError("Invalid coordinator response")
+            return result
+        except (OSError, http.client.HTTPException) as e:
+            raise ConnectionLost("Coordinator connection interrupted") from e
+        finally:
+            c.close()
+
+def private_directory(path):
+    p = Path(path)
+    p.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = p.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise WorkerError("Worker state directory must be private, owned and not a symlink")
+    return p
+
+class Journal:
+    """A single process, durable SQLite inbox/outbox. Never rerun a completed attempt."""
+    def __init__(self, path):
+        self.path = private_directory(path)
+        self.lock = os.open(self.path / "worker.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for name in ("worker.db", "worker.db-wal", "worker.db-shm", "device.pem"):
+                p = self.path / name
+                if p.exists() or p.is_symlink():
+                    st = p.lstat()
+                    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+                        raise WorkerError("Unsafe private worker state file")
+            self.db = sqlite3.connect(self.path / "worker.db")
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS incoming(id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS outgoing(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS attempts(job TEXT, n INTEGER, status TEXT NOT NULL,
+                    assignment TEXT, PRIMARY KEY(job,n));
+            """)
+        except BaseException:
+            os.close(self.lock)
+            raise
+
+    def close(self):
+        self.db.close()
+        os.close(self.lock)
+
+    def identity(self):
+        return dict(self.db.execute("SELECT k,v FROM meta").fetchall())
+
+    def put(self, data):
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", data.items())
+
+    def queue(self, identity, typ, payload):
+        m = envelope(typ, identity, "coordinator", payload)
+        self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
+        return m
+
+def capabilities(workspace=None):
+    ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
+    if workspace is not None:
+        ops[OPS[2]] = {"available": True, "granted": True}
+    return {"operations": ops, "root": {"available": False, "granted": False},
+            "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
+            "platform": "linux"}
+
+def hash_workspace(root, relative):
+    if (not isinstance(relative, str) or not 1 <= len(relative) <= 512
+            or any(x in ("", ".", "..") for x in relative.split("/")) or "\x00" in relative):
+        raise WorkerError("Expected a relative file path within the approved workspace")
+    parts = relative.split("/")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        filefd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(filefd, "rb") as stream:
+            initial = os.fstat(stream.fileno())
+            if not stat.S_ISREG(initial.st_mode) or initial.st_size > MAX_FILE or initial.st_nlink != 1:
+                raise WorkerError("Only regular non-hardlinked files up to 16 MiB are accepted")
+            digest = hashlib.sha256()
+            size = 0
+            while True:
+                chunk = stream.read(min(65536, MAX_FILE + 1 - size))
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_FILE:
+                    raise WorkerError("File exceeded size cap")
+                digest.update(chunk)
+            final = os.fstat(stream.fileno())
+            if (size != initial.st_size or initial.st_size != final.st_size
+                    or initial.st_mtime_ns != final.st_mtime_ns or initial.st_ctime_ns != final.st_ctime_ns):
+                raise WorkerError("File changed while hashing")
+            return {"sha256": digest.hexdigest(), "bytes": size}
+    finally:
+        os.close(fd)
+
+def execute(p, workspace=None):
+    op, args = p.get("op"), p.get("args")
+    if p.get("requires_root") or p.get("ui_exclusive") or p.get("inputs") or not isinstance(args, dict):
+        raise WorkerError("Root, UI jobs, and artifact inputs are not supported")
+    if op == "linux.hardware" and not args:
+        return node.local_hardware()
+    if op == "linux.hash_text" and set(args) == {"text"} and isinstance(args["text"], str):
+        data = args["text"].encode()
+        if len(data) <= 16384:
+            return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    if op == "linux.hash_file" and workspace is not None and set(args) == {"path"}:
+        return hash_workspace(workspace, args["path"])
+    raise WorkerError("Operation or arguments not allowed by local worker policy")
+
+def enroll(j, url, pin, name, secret):
+    if j.identity():
+        raise WorkerError("This worker already has an identity; revoke it before replacing state")
+    if not 1 <= len(name) <= 80 or not 16 <= len(secret) <= 256:
+        raise WorkerError("Invalid device name or pairing secret")
+    transport = Transport(url, pin)
+    key = j.path / "device.pem"
+    if not key.exists():
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",
+                        "ec_paramgen_curve:prime256v1", "-out", str(key)], check=True, capture_output=True, timeout=10)
+        key.chmod(0o600)
+    pub = subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout"], check=True,
+                         capture_output=True, timeout=10).stdout.decode()
+    nonce = uuid.uuid4().hex
+    signed = f"victorfleet-enroll-v1\n{transport.pin}\n{hashlib.sha256(secret.encode()).hexdigest()}\n{nonce}".encode()
+    sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)], input=signed,
+                         capture_output=True, check=True, timeout=10).stdout
+    request = envelope("enroll_request", "unenrolled", "coordinator", {
+        "device_name": name, "public_key_pem": pub, "pairing_proof": secret,
+        "signature_b64": base64.b64encode(sig).decode(), "nonce": nonce})
+    response = validate_envelope(transport.request("/v1/enroll", request), expect_sender="coordinator")
+    p = response["payload"]
+    if (response["type"] != "enroll_response" or response.get("in_reply_to") != request["msg_id"]
+            or response["target"] != p.get("device_id") or not ID_RE.fullmatch(p.get("device_id", ""))
+            or p.get("coordinator_fingerprint_sha256") != transport.pin
+            or not isinstance(p.get("credential"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", p["credential"])):
+        raise WorkerError("Invalid enrollment response")
+    j.put({"url": url, "fingerprint": transport.pin, "device_id": p["device_id"], "credential": p["credential"]})
+    return p["device_id"]
+
+class Worker:
+    def __init__(self, j, transport, device, workspace=None):
+        self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
+        self.revoked = False
+        self.started = False
+
+    def running(self):
+        return [{"job_id": r["job"], "attempt": r["n"]} for r in
+                self.j.db.execute("SELECT job,n FROM attempts WHERE status IN ('pending','ready','result')")]
+
+    def receive(self, msg):
+        validate_envelope(msg, expect_sender="coordinator")
+        if msg["target"] != self.device:
+            raise WorkerError("Coordinator message target mismatch")
+        db, typ, p = self.j.db, msg["type"], msg["payload"]
+        if db.execute("SELECT 1 FROM incoming WHERE id=?", (msg["msg_id"],)).fetchone():
+            return
+        if typ == "revoke":
+            self.revoked = True
+            db.execute("INSERT OR REPLACE INTO meta VALUES('revoked','1')")
+        elif typ in ("assignment", "cancel"):
+            job, n = p.get("job_id"), p.get("attempt")
+            if not isinstance(job, str) or not ID_RE.fullmatch(job) or type(n) is not int or not 1 <= n <= 5:
+                raise WorkerError("Invalid attempt identifier")
+            row = db.execute("SELECT status,assignment FROM attempts WHERE job=? AND n=?", (job,n)).fetchone()
+            base = {"job_id": job, "attempt": n}
+            if typ == "assignment" and not row:
+                db.execute("INSERT INTO attempts VALUES(?,?,?,?)", (job,n,"pending",json.dumps(p)))
+                self.j.queue(self.device, "ack", base)
+            elif typ == "cancel":
+                if not row:
+                    db.execute("INSERT INTO attempts VALUES(?,?,?,NULL)", (job,n,"cancelled"))
+                    self.j.queue(self.device,"cancel_ack",dict(base,state="not_running"))
+                elif row["status"] in ("pending","ready"):
+                    db.execute("UPDATE attempts SET status='cancelled' WHERE job=? AND n=?", (job,n))
+                    self.j.queue(self.device,"cancel_ack",dict(base,state="stopped"))
+                elif row["status"] in ("result","done"):
+                    self.j.queue(self.device,"cancel_ack",dict(base,state="completed_before_cancel"))
+            elif row and row["assignment"] is not None and json.loads(row["assignment"]) != p:
+                raise WorkerError("Conflicting assignment replay")
+        # Other coordinator features are unsupported and must not cause execution.
+        db.execute("INSERT INTO incoming VALUES(?)", (msg["msg_id"],))
+
+    def cycle(self):
+        db = self.j.db
+        if self.revoked or self.j.identity().get("revoked"):
+            raise WorkerError("Device was revoked")
+        if not self.started:
+            with db:
+                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace),
+                    "app_version": "victor-linux-worker-1", "running": self.running()})
+            self.started = True
+        with db:
+            # Keep one heartbeat in flight when disconnected.
+            if not any(json.loads(r["body"])["type"] == "heartbeat" for r in db.execute("SELECT body FROM outgoing")):
+                self.j.queue(self.device, "heartbeat", {"device_state": capabilities(self.workspace)["device_state"]})
+        rows = db.execute("SELECT id,body FROM outgoing ORDER BY rowid LIMIT 32").fetchall()
+        messages = [json.loads(r["body"]) for r in rows]
+        sent = {m["msg_id"]: m for m in messages}
+        acks = [r["id"] for r in db.execute("SELECT id FROM incoming ORDER BY rowid LIMIT 128")]
+        reply = self.transport.request("/v1/exchange", {"messages": messages, "acks": acks, "wait_s": 2})
+        if not isinstance(reply.get("results"), list) or not isinstance(reply.get("messages"), list):
+            raise WorkerError("Malformed exchange")
+        with db:
+            for result in reply["results"]:
+                m = sent.get(result.get("msg_id"))
+                if not m or type(result.get("ok")) is not bool:
+                    raise WorkerError("Malformed exchange receipt")
+                p, typ = m["payload"], m["type"]
+                if typ in ("ack","complete","fail","cancel_ack"):
+                    if typ == "ack":
+                        db.execute("UPDATE attempts SET status=? WHERE job=? AND n=? AND status='pending'",
+                                   ("ready" if result["ok"] else "abandoned", p["job_id"], p["attempt"]))
+                    elif typ in ("complete","fail"):
+                        db.execute("UPDATE attempts SET status='done' WHERE job=? AND n=? AND status='result'",
+                                   (p["job_id"],p["attempt"]))
+                elif typ == "hello" and not result["ok"]:
+                    raise WorkerError("Coordinator rejected capability report")
+                db.execute("DELETE FROM outgoing WHERE id=?", (m["msg_id"],))
+            db.executemany("DELETE FROM incoming WHERE id=?", [(a,) for a in acks])
+            for msg in reply["messages"]:
+                self.receive(msg)
+        if self.revoked:
+            raise WorkerError("Device was revoked")
+        # Execute only after the coordinator has accepted the attempt ACK. All operations
+        # are bounded read-only; a crash before committing a result may repeat a read.
+        row = db.execute("SELECT * FROM attempts WHERE status='ready' ORDER BY rowid LIMIT 1").fetchone()
+        if row:
+            p = json.loads(row["assignment"])
+            result = {"job_id": row["job"], "attempt": row["n"]}
+            now = int(time.time() * 1000)
+            try:
+                if (type(p.get("lease_expires_ms")) is not int or p["lease_expires_ms"] <= now
+                        or p.get("deadline_ms") is not None and p["deadline_ms"] <= now
+                        or p.get("fence") != row["n"]):
+                    raise WorkerError("Attempt lease, deadline or fence invalid")
+                result["result"] = execute(p, self.workspace)
+                typ = "complete"
+            except (WorkerError, OSError, UnicodeError, ValueError, TypeError):
+                result.update(error={"code": "permission_denied", "message": "Read-only worker refused or could not complete operation"},
+                              side_effects="none")
+                typ = "fail"
+            with db:
+                self.j.queue(self.device, typ, result)
+                db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=?", (row["job"], row["n"]))
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="action", required=True)
+    e = sub.add_parser("enroll")
+    e.add_argument("--url", required=True); e.add_argument("--fingerprint", required=True); e.add_argument("--name", required=True)
+    r = sub.add_parser("run"); r.add_argument("--workspace", type=Path)
+    sub.add_parser("status")
+    a = ap.parse_args(argv)
+    j = None
+    try:
+        if os.geteuid() == 0:
+            raise WorkerError("Run as the normal VictorLinux owner, never root")
+        os.umask(0o077)
+        info = persistence.resolve()
+        if not info["durable"]:
+            raise WorkerError("Persistent writable VictorLinux storage required: " + info["reason"])
+        j = Journal(Path(info["path"]) / "linux-worker")
+        if a.action == "enroll":
+            print("Compare the coordinator certificate fingerprint with the primary PC before proceeding.")
+            print("Enrolled device: " + enroll(j, a.url, a.fingerprint, a.name, getpass.getpass("Pairing secret: ")))
+        elif a.action == "status":
+            ident = j.identity()
+            print(json.dumps({"enrolled": bool(ident.get("device_id")), "device_id": ident.get("device_id"),
+                "revoked": bool(ident.get("revoked")), "pending_messages": j.db.execute("SELECT COUNT(*) FROM outgoing").fetchone()[0]}, indent=2))
+        else:
+            ident = j.identity()
+            if not ident.get("credential") or ident.get("revoked"):
+                raise WorkerError("Enroll a non-revoked worker first")
+            workspace = None
+            if a.workspace:
+                workspace = a.workspace.resolve(strict=True)
+                if not workspace.is_dir() or workspace == Path("/") or workspace == Path.home().resolve():
+                    raise WorkerError("Choose a dedicated workspace, not the whole filesystem or home")
+            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace)
+            print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
+            while True:
+                try:
+                    w.cycle()
+                except ConnectionLost:
+                    time.sleep(5)
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    except (WorkerError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as e:
+        print("ERROR: " + str(e), file=sys.stderr)
+        return 2
+    finally:
+        if j is not None:
+            j.close()
+
+if __name__ == "__main__":
+    sys.exit(main())
