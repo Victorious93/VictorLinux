@@ -13,6 +13,7 @@ cp -a "$here/fixtures/v1" "$dest/usr/local/lib/victorfleet/fixtures/v1"
 find "$dest/usr/local/lib/victorfleet" -name __pycache__ -type d -prune -exec rm -rf {} +
 install -m 0755 "$here/bin/victor-fleet" "$dest/usr/local/bin/victor-fleet"
 install -m 0755 "$here/bin/victor-node" "$dest/usr/local/bin/victor-node"
+install -m 0755 "$here/bin/victor-linux-worker" "$dest/usr/local/bin/victor-linux-worker"
 install -m 0755 "$here/bin/victor-install-check" "$dest/usr/local/bin/victor-install-check"
 # The unit remains inert unless the boot command line explicitly opts in.
 install -d -m 0755 "$dest/etc/systemd/system/multi-user.target.wants"
