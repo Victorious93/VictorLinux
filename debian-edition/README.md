@@ -32,6 +32,10 @@ and an optional isolated Kali container.
 
 No telemetry, no cloud inference and no online fallback exist in the image; no service updates anything at boot (apt timers are masked).
 
+## Permanent installation (experimental)
+
+The optional `--installer-preview` build includes Debian Installer's live installation mode. It is **VM-only** until permanent boot, security and hardware tests pass. The default portable build is unchanged. See [INSTALL_PREVIEW.md](docs/INSTALL_PREVIEW.md).
+
 ## Quick start
 
 ```sh
