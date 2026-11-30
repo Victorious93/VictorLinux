@@ -37,7 +37,7 @@ What happens [Certain]:
 - The node identity (`tailscaled.state`) is kept on persistent storage: Arch `victorlinux/security/mesh/`, Debian/Pi
   `secrets/mesh/` on VICTORDATA. After a reboot, **Connect** (`victor-mesh up`) rejoins without a new key. In a
   temporary session it lives in RAM, so you must join again after power-off.
-- `tailscaled` is started for this boot only (a drop-in in `/run/systemd`). It's never enabled at boot.
+- `tailscaled` is started for this boot only (a drop-in in `/run/systemd`). It is not enabled at boot by default. The experimental [explicit boot reconnect](pc-node.md#optional-network-only-boot-reconnect-experimental) can start it only when the operator selects the kernel option and valid persistent enrollment exists.
 
 `victor-mesh status`, `up` (connect), `down` (disconnect, keeps identity) and `leave` (log out, delete identity and
 settings; shared and received files stay). After **leave**, also delete the node in Headscale: `headscale nodes delete`.
