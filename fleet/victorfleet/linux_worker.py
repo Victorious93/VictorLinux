@@ -21,7 +21,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 from . import node, persistence
-from .protocol import envelope, validate_envelope, ID_RE
+from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
 MAX_FILE = 16 * 1024 * 1024
@@ -291,8 +291,13 @@ class Worker:
         reply = self.transport.request("/v1/exchange", {"messages": messages, "acks": acks, "wait_s": 2})
         if not isinstance(reply.get("results"), list) or not isinstance(reply.get("messages"), list):
             raise WorkerError("Malformed exchange")
+        receipts = reply["results"]
+        if (not all(isinstance(r, dict) for r in receipts)
+                or len(receipts) != len(sent)
+                or {r.get("msg_id") for r in receipts} != set(sent)):
+            raise WorkerError("Missing or duplicate exchange receipts")
         with db:
-            for result in reply["results"]:
+            for result in receipts:
                 m = sent.get(result.get("msg_id"))
                 if not m or type(result.get("ok")) is not bool:
                     raise WorkerError("Malformed exchange receipt")
@@ -304,8 +309,8 @@ class Worker:
                     elif typ in ("complete","fail"):
                         db.execute("UPDATE attempts SET status='done' WHERE job=? AND n=? AND status='result'",
                                    (p["job_id"],p["attempt"]))
-                elif typ == "hello" and not result["ok"]:
-                    raise WorkerError("Coordinator rejected capability report")
+                elif typ in ("hello", "heartbeat") and not result["ok"]:
+                    raise WorkerError("Coordinator rejected worker report")
                 db.execute("DELETE FROM outgoing WHERE id=?", (m["msg_id"],))
             db.executemany("DELETE FROM incoming WHERE id=?", [(a,) for a in acks])
             for msg in reply["messages"]:
@@ -377,7 +382,7 @@ def main(argv=None):
         return 0
     except KeyboardInterrupt:
         return 0
-    except (WorkerError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as e:
+    except (WorkerError, OSError, ValueError, ProtocolError, sqlite3.Error, subprocess.SubprocessError) as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 2
     finally:
