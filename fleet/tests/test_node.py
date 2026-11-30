@@ -51,7 +51,7 @@ class NodeTests(unittest.TestCase):
 
     def test_exact_online_peer_and_pinned_ssh(self):
         for ip in ("100.64.0.3", "100.64.0.9", "192.168.1.2", "-oProxyCommand=bad", "pc2"):
-            self.assertEqual(self.invoke("ssh", ip), 2)
+            self.assertEqual(self.invoke("ssh", "--", ip), 2)
             self.assertNotIn(node.SSH, [c[0] for c in self.calls])
         for ip in ("100.64.0.2", "fd7a:115c:a1e0::2"):
             self.assertEqual(self.invoke("ssh", ip), 0)
