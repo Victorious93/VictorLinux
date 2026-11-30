@@ -170,7 +170,9 @@ class App:
 
     def pc_node_api(self, action, ip=None):
         """Use the same Mesh peer policy and SSH client as victor-node."""
-        sys.path.insert(0, os.environ.get("VICTOR_FLEET_LIB", "/usr/local/lib/victorfleet"))
+        lib = os.environ.get("VICTOR_FLEET_LIB", "/usr/local/lib/victorfleet")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
         try:
             from victorfleet import node
             if action == "list":
