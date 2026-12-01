@@ -172,6 +172,44 @@ def cmd_exec(a):
     return status
 
 
+def cmd_verify_shell(a):
+    """Exercise the REAL coordinator -> DroidCommand -> VictorSuite path.
+
+    Uses only a harmless printf and no root. The phone owner must approve it.
+    A matching stdout alone is insufficient: require a real zero exit status.
+    """
+    import secrets
+    import shlex
+    from . import desktop, shell_verify
+
+    rows = call("GET", "/status")["devices"]
+    if terminal_doctor(rows, a.device) != 0:
+        return 3
+    marker = secrets.token_hex(16)
+    command = "printf '%s\\n' " + shlex.quote("VICTOR-FLEET-VERIFY:" + marker)
+    try:
+        session = _open(a, "oneshot", command)
+        relay = desktop.Relay(call, session["session_id"], session["attach_token"])
+        state = desktop.wait_open(relay, lambda message: print(message, file=sys.stderr))
+        finished_fast = state == "closed" and (
+            relay.exit_status is not None or any(c["kind"] == "exit" for c in relay.backlog)
+        )
+        if state != "open" and not finished_fast:
+            print(f"FAIL: phone did not approve the test ({state}: {relay.reason})", file=sys.stderr)
+            return 4
+        stdout = shell_verify.BoundedCapture()
+        stderr = shell_verify.BoundedCapture()
+        status = desktop.run_oneshot(relay, stdout, stderr)
+    except Exception as exc:
+        print("FAIL: no authenticated shell result (" + type(exc).__name__ + ")", file=sys.stderr)
+        return 5
+    if not shell_verify.verify_output(marker, stdout, stderr, status):
+        print("FAIL: command output or exit status differed from the expected test result.", file=sys.stderr)
+        return 5
+    print("PASS: paired phone returned the exact approved command output and exit status 0.")
+    return 0
+
+
 def cmd_mic(a):
     """Hand a phone-microphone offer to a paired phone. The offer (it holds a one-time secret) is read from stdin or a
     0600 file so it never appears in the process list or shell history, and it is never printed."""
@@ -247,6 +285,8 @@ def main(argv=None):
     tm.add_argument("device"); tm.add_argument("--privileged", action="store_true", help="request a root shell (needs the phone's separate privileged grant)")
     ex = sp.add_parser("exec", help="run ONE command on a paired phone through VictorSuite and print its real output and exit status")
     ex.add_argument("device"); ex.add_argument("--privileged", action="store_true"); ex.add_argument("--shell", help="command line as one string"); ex.add_argument("argv", nargs="*", help="command and arguments (after --)")
+    vf = sp.add_parser("verify-shell", help="request a harmless owner-approved command and verify real stdout and exit code")
+    vf.add_argument("device"); vf.set_defaults(privileged=False)
     ts = sp.add_parser("terminals", help="list terminal sessions"); tc = sp.add_parser("terminal-close"); tc.add_argument("session")
     mi = sp.add_parser("mic", help="hand a phone-microphone offer to a paired phone over the authenticated fleet channel")
     misp = mi.add_subparsers(dest="micmd", required=True)
@@ -291,6 +331,7 @@ def main(argv=None):
     elif a.cmd == "terminal-close": show(call("POST", f"/terminal/{a.session}/close"))
     elif a.cmd == "terminal": sys.exit(cmd_terminal(a))
     elif a.cmd == "exec": sys.exit(cmd_exec(a))
+    elif a.cmd == "verify-shell": return cmd_verify_shell(a)
     elif a.cmd == "message": cmd_message(a)
     elif a.cmd == "mic": return cmd_mic(a)
     elif a.cmd in ("pause", "resume", "enable", "disable", "revoke", "unpair"): show(call("POST", f"/devices/{a.device}/{a.cmd}"))
