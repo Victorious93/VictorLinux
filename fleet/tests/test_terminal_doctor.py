@@ -51,5 +51,37 @@ class TerminalDoctorTests(unittest.TestCase):
         self.assertEqual(1, sum("READY" in x and "NOT READY" not in x for x in messages))
 
 
+    def test_four_workers_mixed_readiness_is_isolated(self):
+        rows = [
+            dict(phone(), id="dev-example0001", name="Worker 1"),
+            dict(phone(connected=False), id="dev-example0002", name="Worker 2"),
+            dict(phone(terminal="permission_needed"), id="dev-example0003", name="Worker 3"),
+            dict(phone(oneshot="version_outdated"), id="dev-example0004", name="Worker 4"),
+        ]
+        messages = []
+        self.assertEqual(3, terminal_doctor(rows, output=messages.append))
+        self.assertEqual(1, sum(x.startswith("  Next:") for x in messages))
+        self.assertIn("dev-example0001 (Worker 1): READY", messages)
+        for i in range(2, 5):
+            self.assertIn(f"dev-example000{i} (Worker {i}): NOT READY", messages)
+        for i in range(1, 5):
+            selected = []
+            self.assertEqual(0 if i == 1 else 3, terminal_doctor(
+                rows, device=f"dev-example000{i}", output=selected.append))
+            self.assertFalse(any(f"Worker {j}" in x for x in selected
+                                 for j in range(1, 5) if j != i))
+
+    def test_reconnect_requires_current_capabilities(self):
+        row = phone(connected=False)
+        self.assertEqual(3, terminal_doctor([row], output=lambda _: None))
+        row["connected"] = True
+        row["features"] = {}
+        self.assertEqual(3, terminal_doctor([row], output=lambda _: None))
+        row["features"] = phone()["features"]
+        self.assertEqual(0, terminal_doctor([row], output=lambda _: None))
+        row["features"]["terminal"]["state"] = "permission_needed"
+        self.assertEqual(3, terminal_doctor([row], output=lambda _: None))
+
+
 if __name__ == "__main__":
     unittest.main()
