@@ -13,6 +13,9 @@
 
 ## P0: real device end-to-end acceptance (VERIFY)
 
+The step-by-step script to run on a real PC and phones is [docs/FLEET_ACCEPTANCE.md](../../docs/FLEET_ACCEPTANCE.md). Tick the items below only after that hardware run (or mark them BLOCKED with a reason).
+
+
 - [ ] Record specific VictorLinux build/commit, PC hardware, Android model/API version, DroidCommand/ VictorSuite signed APK versions and trust fingerprints.
 - [ ] Boot the selected VictorLinux edition on the actual PC (live-only USB and installed-OS modes where applicable); verify coordinator startup, persistence/durability reporting and network bind settings.
 - [ ] Pair and fingerprint-confirm at least one Android worker; verify `victor-fleet doctor` reports both required shell scopes ready.
