@@ -105,6 +105,9 @@ class TerminalHub:
                 return
             s.state, s.reason = state, reason
             s.to_desktop.push({"kind": "close", "reason": state if not reason else f"{state}: {reason}"})
+            # Final state is authoritative: never return queued input to a reconnecting worker.
+            # Keep the sequence counter monotonic; the final response state tells the worker to stop.
+            s.to_phone.ack(s.to_phone.next_seq - 1)
             s.to_phone.push({"kind": "close", "reason": reason or state})
         self._event("terminal_" + state, s, "info" if state in ("closed", "denied") else "warn", reason)
 
