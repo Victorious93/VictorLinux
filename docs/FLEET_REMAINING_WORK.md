@@ -1,0 +1,43 @@
+# Victorious Framework — fleet remaining work
+
+Owner: Victorious. Scope: VictorLinux coordinator, DroidCommand-AI workers, VictorSuite shell broker, and optional RustDeskV/Victorious Mesh transports. This is a handoff backlog, not a claim of release readiness.
+
+## Verified baseline
+
+- [x] DroidCommand-AI [#380](https://github.com/Victorious93/droidcommand-AI/pull/380): shell integration merged; Android Checks, CI, Build APK and Emulator Smoke Test passed.
+- [x] VictorSuite [#123](https://github.com/Victorious93/VictorSuite/pull/123) and VictorLinux [#61](https://github.com/Victorious93/VictorLinux/pull/61): integration/readiness changes merged.
+- [x] DroidCommand-AI [#386](https://github.com/Victorious93/droidcommand-AI/pull/386): Binder lifecycle hardening merged; all four workflows passed.
+- [x] VictorSuite [#128](https://github.com/Victorious93/VictorSuite/pull/128): explicit process termination and late approval expiry checks merged after successful Build.
+- [ ] VictorLinux [#71](https://github.com/Victorious93/VictorLinux/pull/71): four-worker synthetic readiness tests. Snapshot: not merged; Validate: completed/success; Build ISO: in_progress/pending; VictorLinux Pi image: completed/success. Recheck live status before acting.
+
+## P0 — security and session lifecycle (no physical PC needed)
+
+- [ ] VictorLinux: fix pending input surviving terminal finalization in `fleet/victorfleet/terminal.py`. Source inspection indicates `TerminalHub._finish` appends a close chunk without purging queued input. Reproduce first; preserve sequence/ack semantics and ensure the worker receives termination even when queued sequence numbers are discarded. Preserve legitimate output and exit status; do not replay input on reconnect.
+- [ ] Test timeout, revocation, explicit close, disconnect, buffer overflow and late status/approval. Reject expired approvals even if a periodic tick has not run.
+- [ ] DroidCommand-AI: add targeted stale Binder callback, timeout, interrupted bind, null binding and shutdown regression tests. Review unpair/stop ordering and close active sessions before releasing bindings.
+- [ ] VictorSuite: verify revocation during process startup, root grant removal, certificate/scope changes, signal/resize authorization, callback death and process cleanup. Review bounded retention of completed sessions. Add focused tests for any confirmed defects.
+
+## P1 — coordinator and transport integration (no physical PC needed)
+
+- [ ] Exercise four concurrent simulated authenticated workers with independent terminal sessions, distinct tokens and bindings; test cross-device and cross-token denial, capacity, and per-device disconnect/revocation.
+- [ ] Simulate transport interruption, reconnect, duplicate/out-of-order chunks, stale acknowledgments, backpressure, coordinator restart and fresh approval. Never restore or replay a previous live shell automatically.
+- [ ] Verify durable job queues, capability-based assignment, dependencies, cancellation, file/result handoffs and recovery; distinguish durable jobs from ephemeral shell data.
+- [ ] Cross-repository protocol fixtures and CI checks: envelope/version, binding hashes, state transitions, chunk sequence, capability names, permissions, errors and compatibility. Review RustDeskV and Victorious Mesh optional paths without bypassing existing trust gates.
+- [ ] Validate Android APK builds, emulator tests, VictorLinux ISO/Pi builds, dependency/security checks and owner-facing diagnostics. Update setup, pairing, troubleshooting and recovery docs.
+
+## P2 — physical acceptance (requires hardware)
+
+- [ ] Boot VictorLinux live USB and installed OS; validate persistence and coordinator startup.
+- [ ] Install current signed Android APKs on rooted and unrooted devices; pair three or four phones.
+- [ ] Verify interactive shell, one-shot commands, exit status, root/Shizuku permission paths, consent, revocation, network loss, restart, and simultaneous sessions.
+- [ ] Verify optional RustDeskV/Mesh connectivity and real hardware compatibility. Record device/OS versions, artifact hashes and observed results.
+
+## Contribution and completion rules
+
+1. Check current main, open PRs and existing tests before implementing; avoid duplicate work.
+2. Use focused branches/PRs; preserve existing functionality, certificate checks, pairing, owner approval, per-device permissions and audit privacy.
+3. Reproduce defects, add regression tests, inspect actual CI failures and fix them. Merge only when current-head required workflows are completed successfully and the PR is mergeable; use expected head SHA.
+4. Update this checklist with PR links, commit SHAs, test evidence and remaining blockers. Distinguish implemented, built, tested, merged and physically verified. Do not mark physical tests complete based on mocks or emulators.
+5. Do not log shell contents, credentials or pairing secrets. Do not weaken security gates to make tests pass.
+
+This backlog covers fleet shell/coordinator readiness, not every unrelated Victorious Framework repository or feature.
