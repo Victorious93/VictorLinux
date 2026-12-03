@@ -45,8 +45,7 @@ Persistence follows the rest of VictorLinux: on persistent storage the RustDeskV
 `security/rustdeskv/` (Arch) or `secrets/rustdeskv/` on VICTORDATA (Debian) and bind-mounted over `/root/.config/rustdesk`; in a
 temporary session it lives in RAM and you run `setup` again after power-off. The image contains no ID, key or password.
 
-No inbound port is opened: RustDesk connects out to a rendezvous/relay server. The Debian nftables policy and the Arch image
-are left unchanged. Direct IP access stays at RustDesk's default (off) [Likely].
+No inbound port is opened: RustDesk connects out to a rendezvous/relay server. The nftables policy is left unchanged (no RustDesk port is added). Direct IP access stays at RustDesk's default (off) [Likely].
 
 ## Servers: self-hosted configuration required
 

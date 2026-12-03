@@ -49,7 +49,7 @@ settings; shared and received files stay). After **leave**, also delete the node
 | Exit node | `--advertise-exit-node` plus IP forwarding | Approve it in Headscale (`headscale nodes approve-routes` / `routes enable`). [Likely] |
 | Wake-on-LAN | `ethtool -s <wired nic> wol g` while connected; `victor-mesh wake MAC` sends a magic packet on this machine's LAN | A Pi left on can wake PCs on its LAN. Waking over the mesh itself isn't possible (the target is off). [Likely] |
 | Taildrop receive | `tailscale file get --loop --conflict=rename` into `…/mesh/received` (runs as `victor`) | [Guessing] whether your Headscale version delivers Taildrop to a **tagged** node. Use the file share as the fallback. |
-| SSH over the mesh | sshd drop-in `15-victor-mesh.conf`: `ListenAddress <mesh IP>`, key-only, `AllowUsers victor`; Debian/Pi also open 22 **only on `tailscale0`** | Needs a key first (SSH tab). Keys persist across reboots. |
+| SSH over the mesh | sshd drop-in `15-victor-mesh.conf`: `ListenAddress <mesh IP>`, key-only, `AllowUsers victor`; port 22 is also opened **only on `tailscale0`** | Needs a key first (SSH tab). Keys persist across reboots. |
 | File share | Read-only HTTP on **the mesh IP only**, port **8090** | Compatible with the app's share, see below |
 
 ## File share (compatible with the Victorious Mesh app)
@@ -96,9 +96,8 @@ machines themselves can't reach the phones unless you add that. Replace `don@` w
 - No telemetry. VictorLinux adds no reporting of its own. `tailscaled` talks only to the control server you typed in
   (and the DERP relays that server hands out).
 - `--accept-dns=false` and `--accept-routes=false`, so joining doesn't change DNS or routes on this machine.
-- Debian/Pi firewall: the `inet victor` table now has a `mesh_tcp` set that is accepted **only on `tailscale0`**. The helper adds
-  22 or 8090 only while that option is on. Arch has no host firewall, so there the guard is that both services
-  bind to the mesh IP only.
+- Firewall: the `inet victor` table has a `mesh_tcp` set that is accepted **only on `tailscale0`**. The helper adds
+  22 or 8090 only while that option is on. The share and mesh SSH still bind to the mesh IP only.
 - Tailscale on Debian/Pi comes from Tailscale's apt repository at **build time**. The keyring is pinned by SHA-256 in
   `debian-edition/versions.env`, and the repository is removed from the image afterwards (no runtime updates). If the
   checksum doesn't match, the image builds without tailscale and the Mesh screen says so.

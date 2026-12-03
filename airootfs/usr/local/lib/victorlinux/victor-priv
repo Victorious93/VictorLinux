@@ -27,6 +27,7 @@ RO_BASE = "/mnt/victor-ro"           # legacy read-only model mounts (kept for e
 VOL_BASE = vs.VOL_BASE
 TEMP = "/run/victor-temp-data"
 USER = "victor"
+NFT_TABLE = ("inet", "victor")
 SUBDIRS = ("models", "chats", "config", "images", "outputs", "documents", "logs", "server", "security")
 UUID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z\-]{3,63}$")        # ext4 UUIDs, FAT/exFAT serials, NTFS serials
 PERSIST_FS = ("ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs")        # need POSIX ownership/permissions
@@ -502,6 +503,56 @@ def cmd_ssh_add_key(_a):
     print("Key added: " + fp + ("" if saved else " (not saved: no persistent storage, so it is gone after a reboot)"))
 
 
+
+def _fw_open(port):
+    r = run(["nft", "add", "element", *NFT_TABLE, "allowed_tcp", f"{{ {int(port)} }}"])
+    if r.returncode:
+        die("nft failed: " + (r.stderr or r.stdout).strip())
+
+
+def _fw_close(port):
+    run(["nft", "delete", "element", *NFT_TABLE, "allowed_tcp", f"{{ {int(port)} }}"])
+
+
+def _is_loopback(bind):
+    try:
+        return ipaddress.ip_address(bind).is_loopback
+    except ValueError:
+        return bind in ("localhost",)
+
+
+def _hotspot_fw(iface, state):
+    """Let devices on the hotspot get an address (DHCP/DNS) and keep them isolated (no forwarding)."""
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", iface):
+        die("not a network interface name")
+    if state not in ("on", "off"):
+        die("state must be on or off")
+    r = run(["nft", "add" if state == "on" else "delete", "element", *NFT_TABLE, "hotspot_if", f"{{ {iface} }}"])
+    if r.returncode and state == "on":
+        die("nft failed: " + (r.stderr or r.stdout).strip())
+
+
+def cmd_fw_sync(a):
+    """Open or close an allowed_tcp port for the optional authenticated API. Loopback never opens a port."""
+    if len(a) != 3:
+        die("usage: fw-sync PORT BIND 0|1")
+    port, bind, enabled = a
+    if enabled not in ("0", "1"):
+        die("enabled must be 0 or 1")
+    if not port.isdigit() or not (1024 <= int(port) <= 65535 or port == "22"):
+        die("bad port")
+    try:
+        ip = ipaddress.ip_address(bind)
+    except ValueError:
+        die("bind must be an IP address")
+    if enabled == "1" and ip.is_loopback:
+        die("refusing to open firewall for loopback")
+    if enabled == "1":
+        _fw_open(port)
+    else:
+        _fw_close(port)
+
+
 def cmd_ssh_enable(a):
     if len(a) != 1:
         die("usage: ssh-enable LISTEN_ADDRESS")
@@ -520,17 +571,21 @@ def cmd_ssh_enable(a):
     r = run(["systemctl", "restart", "sshd"])
     if r.returncode != 0:
         die("sshd failed to start: " + r.stderr.strip())
+    if not ipaddress.ip_address(addr).is_loopback:
+        _fw_open(22)
     fp = run(["ssh-keygen", "-l", "-f", "/etc/ssh/ssh_host_ed25519_key.pub"]).stdout.strip()
     print(f"SSH enabled on {addr}:22 (key auth only). Host key: {fp}")
 
 
 def cmd_ssh_disable(_a):
     run(["systemctl", "stop", "sshd"])
+    _fw_close(22)
     print("SSH stopped. Authorized keys kept; use ssh-reset to remove them.")
 
 
 def cmd_ssh_reset(_a):
     run(["systemctl", "stop", "sshd"])
+    _fw_close(22)
     for p in (SSHD_DROPIN, KEYS, persistent_keys_path()):
         if not p:
             continue
@@ -588,13 +643,26 @@ def cmd_input_enable(a):
     r = run(["systemctl", "start", INPUT_UNIT])
     if r.returncode != 0:
         die("victor-input failed to start: " + (r.stderr or r.stdout).strip())
+    if not _is_loopback(bind):
+        _fw_open(port)
     print(json.dumps({"ok": True, "running": True, "bind": bind, "port": int(port), "enabled_on_boot": False,
-                      "firewall_note": "Open TCP %s only while this service is on, and only for the address you chose." % port}))
+                      "firewall_note": "TCP %s is open in nftables only while this service is on." % port}))
+
+
+def _input_port():
+    try:
+        for line in open(INPUT_ENV):
+            if line.startswith("VICTOR_INPUT_PORT="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return "8473"
 
 
 def cmd_input_disable(_a):
     run(["systemctl", "stop", INPUT_UNIT])
-    print(json.dumps({"ok": True, "running": False, "message": "Wi-Fi input is off. Paired devices stay listed until you revoke them."}))
+    _fw_close(_input_port())
+    print(json.dumps({"ok": True, "running": False, "message": "Wi-Fi input is off and the firewall port is closed."}))
 
 
 def cmd_input_status(_a):
@@ -676,6 +744,7 @@ def cmd_hotspot_start(_a):
         if r.returncode:
             cmd_hotspot_stop([])
             die(f"{cmd[0]} could not start: {r.stderr.strip()}")
+    _hotspot_fw(iface, "on")
     print(json.dumps({"ok": True, "iface": iface, "address": hotspot.ADDR}))
 
 
@@ -686,6 +755,7 @@ def cmd_hotspot_stop(_a):
         with open(f"{HOTSPOT_DIR}/hostapd.conf") as f:
             m = re.search(r"^interface=(\S+)$", f.read(), re.M)
         if m and hotspot.IFACE_RE.fullmatch(m.group(1)):
+            _hotspot_fw(m.group(1), "off")
             run(["ip", "addr", "del", f"{hotspot.ADDR}/{hotspot.PREFIX}", "dev", m.group(1)])
     except OSError:
         pass
@@ -701,7 +771,8 @@ COMMANDS = {"list-storage": cmd_list_storage, "persist-mount": cmd_persist_mount
             "volume-umount": cmd_volume_umount, "dest-prepare": cmd_dest_prepare, "dest-apply": cmd_dest_apply, "ssh-status": cmd_ssh_status,
             "ssh-add-key": cmd_ssh_add_key, "ssh-enable": cmd_ssh_enable, "ssh-disable": cmd_ssh_disable,
             "ssh-reset": cmd_ssh_reset, "power": cmd_power, "smart": cmd_smart, "input-enable": cmd_input_enable, "input-disable": cmd_input_disable, "input-status": cmd_input_status, "bt-start": cmd_bt_start, "bt-confirm": cmd_bt_confirm, "bt-cancel": cmd_bt_cancel, "bt-status": cmd_bt_status, "bt-list": cmd_bt_list, "bt-unpair": cmd_bt_unpair,
-            "hotspot-start": cmd_hotspot_start, "hotspot-stop": cmd_hotspot_stop}
+            "hotspot-start": cmd_hotspot_start, "hotspot-stop": cmd_hotspot_stop,
+            "fw-sync": cmd_fw_sync}
 
 
 def main():
