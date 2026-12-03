@@ -745,10 +745,9 @@ class InputApp:
 
 
 def firewall_note(bind, port):
-    return (f"This service listens on {bind}:{port}. If a firewall is active (the Debian edition "
-            f"drops inbound traffic by default), open TCP port {port} only while the input service "
-            f"is on, and only for the address you chose. Loopback needs no firewall change. "
-            f"Close the port when you turn the service off.")
+    return (f"This service listens on {bind}:{port}. Inbound traffic is dropped by default; TCP port {port} "
+            f"is opened only while the input service is on, and only for the address you chose. "
+            f"Loopback needs no firewall change. The port is closed when you turn the service off.")
 
 
 def _content_length(handler):

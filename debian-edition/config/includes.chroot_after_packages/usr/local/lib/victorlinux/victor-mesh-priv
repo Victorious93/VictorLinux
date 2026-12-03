@@ -72,7 +72,7 @@ def ssh_unit():
 
 
 def fw(port, on):
-    """Open/close a TCP port for tailscale0 only (Debian/Pi nftables set). Arch has no firewall: the bind is the guard."""
+    """Open/close a TCP port for tailscale0 only (nftables mesh_tcp set on every edition)."""
     op = "add" if on else "delete"
     r = run(["nft", op, "element", *vm.NFT_SET, f"{{ {int(port)} }}"], timeout=10)
     return r.returncode == 0
