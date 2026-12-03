@@ -22,7 +22,7 @@ jobs:
           for p in "amd headless" "amd gui" "amd empty" "cuda headless" "cuda gui" "rocm headless"; do
             python3 .ci/configure.py $p >/dev/null
           done
-          python3 .ci/configure.py cuda gui --packs comfyui,sillytavern,vllm >/dev/null
+          python3 .ci/configure.py cuda gui --packs comfyui,sillytavern,invokeai,vllm >/dev/null
           python3 .ci/configure.py amd headless >/dev/null
           # RustDeskV toggle: the templates must also render with it left out
           python3 .ci/configure.py amd headless --no-rustdeskv >/dev/null
