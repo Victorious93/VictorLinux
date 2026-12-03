@@ -5,6 +5,12 @@ set -eu
 git clone "{{ repositories.comfyui }}.git"
 pushd "ComfyUI"
   git checkout "{{ revisions.comfyui }}"
+  # tags are mutable: require the exact commit pinned in .ci/options.ini (F-16)
+  got=$(git rev-parse HEAD)
+  if [ "$got" != "{{ revisions.comfyui_commit }}" ]; then
+    echo "ERROR: ComfyUI {{ revisions.comfyui }} resolves to $got, .ci/options.ini pins {{ revisions.comfyui_commit }} (tag moved?). Refusing to build." >&2
+    exit 1
+  fi
   git checkout -b victor
   python3 -m venv venv
   source venv/bin/activate
