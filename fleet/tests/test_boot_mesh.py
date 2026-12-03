@@ -18,11 +18,14 @@ class BootMeshTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name).resolve()
         self.settings = self.folder / "settings.json"
-        self.state = self.folder / "tailscaled.state"
+        self.store_dir = self.folder / "tailscaled"
+        self.store_dir.mkdir()
+        self.state = self.store_dir / "tailscaled.state"
         self.raw = dict(mesh.DEFAULTS, control_url="https://headscale.example.test", hostname="pc-one",
                         tag=mesh.tag_for(mesh.edition()))
         self.paths = {"persistent": True, "dir": str(self.folder), "settings": str(self.settings),
-                      "state": str(self.state)}
+                      "state": "/var/lib/victorlinux/mesh/tailscaled.state",
+                      "state_store_dir": str(self.store_dir), "state_store": str(self.state)}
         self.state.write_text("fixture")
         self.state.chmod(0o600)
         self.write_settings()
@@ -90,5 +93,13 @@ class BootMeshTests(unittest.TestCase):
         with self.assertRaises(boot_mesh.BootPolicyError):
             self.read()
 
+    def test_legacy_identity_file_is_still_accepted(self):
+        self.state.unlink()
+        legacy = self.folder / "tailscaled.state"
+        legacy.write_text("legacy")
+        legacy.chmod(0o600)
+        self.assertEqual(self.read(), self.raw)
+
 if __name__ == "__main__":
     unittest.main()
+

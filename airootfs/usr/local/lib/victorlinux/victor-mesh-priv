@@ -4,10 +4,12 @@
 Verbs: join URL [HOSTNAME] (pre-auth key on stdin, one line), up, down, leave, set TOGGLE on|off, share-password,
 apply. It never accepts a command, path or flag from the caller, never prints the key and never stores it.
 """
+import errno
 import json
 import os
 import pwd
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -38,6 +40,114 @@ def run(cmd, timeout=120, check=False, **kw):
     return r
 
 
+def ensure_root_dir(path):
+    """Create or open a 0700 directory owned by this process (root on the installed system). Never follows a symlink."""
+    try:
+        dfd = vm.safefs.open_path(path, create=True, mode=0o700)
+    except OSError as e:
+        die(f"Refusing to use {path}: {e}")
+    try:
+        if os.fstat(dfd).st_uid not in (0, os.geteuid()):
+            die(f"Refusing to use {path}: not a root-owned directory")
+        vm.safefs.chown_dir(dfd, os.geteuid(), os.getegid(), 0o700)
+    finally:
+        os.close(dfd)
+
+
+def _read_trusted_bytes(dirpath, name, limit=8 << 20):
+    """Read a regular file owned by this process without following a symlink. None if missing or untrusted."""
+    try:
+        dfd = vm.safefs.open_path(dirpath, create=False)
+    except (OSError, vm.safefs.UnsafePath):
+        return None
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                return None
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                return None
+            return os.read(fd, limit)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+
+
+def _write_root_file(dirpath, name, data):
+    ensure_root_dir(dirpath)
+    try:
+        dfd = vm.safefs.open_path(dirpath, create=True, mode=0o700)
+    except OSError as e:
+        die(f"Refusing to use {dirpath}: {e}")
+    try:
+        if os.fstat(dfd).st_uid not in (0, os.geteuid()):
+            die(f"Refusing to write {name} into {dirpath}: not a root-owned directory")
+        vm.safefs.chown_dir(dfd, os.geteuid(), os.getegid(), 0o700)
+        vm.safefs.write_file(dfd, name, data, uid=os.geteuid(), gid=os.getegid(), mode=0o600)
+    finally:
+        os.close(dfd)
+
+
+def _unlink_name(dirpath, name):
+    try:
+        dfd = vm.safefs.open_path(dirpath, create=False)
+    except (OSError, vm.safefs.UnsafePath):
+        return
+    try:
+        try:
+            os.unlink(name, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+    finally:
+        os.close(dfd)
+
+
+def persist_state(p):
+    """Copy the live tailscaled.state into the root-owned store on the mesh folder (data drive or RAM)."""
+    data = _read_trusted_bytes(os.path.dirname(p["state"]), "tailscaled.state")
+    if data is None:
+        return False
+    _write_root_file(p["state_store_dir"], "tailscaled.state", data)
+    return True
+
+
+def restore_state(p):
+    """Copy a trusted stored identity into the root-owned live directory. Migrates the pre-F-12 file once."""
+    migrate_legacy_state(p)
+    ensure_root_dir(os.path.dirname(p["state"]))
+    data = _read_trusted_bytes(p["state_store_dir"], "tailscaled.state")
+    if data is None:
+        return False
+    _write_root_file(os.path.dirname(p["state"]), "tailscaled.state", data)
+    return True
+
+
+def migrate_legacy_state(p):
+    """Move a root-owned tailscaled.state that still sits in the victor-owned mesh folder into the store."""
+    legacy = p.get("legacy_state") or os.path.join(p["dir"], "tailscaled.state")
+    parent, name = os.path.dirname(legacy), os.path.basename(legacy)
+    if os.path.dirname(legacy) == p.get("state_store_dir"):
+        return
+    data = _read_trusted_bytes(parent, name)
+    if data is None:
+        return
+    _write_root_file(p["state_store_dir"], "tailscaled.state", data)
+    _unlink_name(parent, name)
+
+
+def clear_identity(p):
+    for path in (p["state"], p.get("state_store"), p.get("legacy_state")):
+        if path:
+            _unlink_name(os.path.dirname(path), os.path.basename(path))
+
+
 def ensure_dirs(p):
     uid, gid, _ = owner_ids()
     # p["dir"] ends up owned by the unprivileged user, so nothing here may follow a link it plants (root chown/mkdir)
@@ -46,7 +156,7 @@ def ensure_dirs(p):
     except OSError as e:
         die(f"Refusing to use {p['dir']}: {e}")
     try:
-        vm.safefs.chown_dir(dfd, uid, gid, 0o700)   # owner reads settings/share; tailscaled.state stays root 0600
+        vm.safefs.chown_dir(dfd, uid, gid, 0o700)   # owner reads settings/share; identity lives in a root-owned subdir
         for d in (p["share_dir"], p["received"]):
             name = os.path.basename(d)
             if os.path.dirname(d) != p["dir"]:
@@ -65,6 +175,9 @@ def ensure_dirs(p):
                 os.close(sub)
     finally:
         os.close(dfd)
+    ensure_root_dir(p["state_store_dir"])
+    ensure_root_dir(os.path.dirname(p["state"]))
+    migrate_legacy_state(p)
 
 
 def ssh_unit():
@@ -82,9 +195,11 @@ def start_tailscaled(p):
     exe = shutil.which("tailscaled") or ("/usr/sbin/tailscaled" if os.path.exists("/usr/sbin/tailscaled") else None)
     if not exe or not shutil.which("tailscale"):
         die("tailscale is not installed in this image. See docs/victorious-mesh.md.")
+    restore_state(p)
     os.makedirs(vm.TS_DROPIN_DIR, exist_ok=True)
+    helper = os.path.realpath(__file__)
     with open(os.path.join(vm.TS_DROPIN_DIR, "victor.conf"), "w") as f:
-        f.write(vm.tailscaled_dropin(p["state"], exe))
+        f.write(vm.tailscaled_dropin(p["state"], exe, helper))
     run(["systemctl", "daemon-reload"])
     run(["systemctl", "start", TS_UNIT], check=True)        # start only: never enabled on boot
     for _ in range(30):
@@ -204,14 +319,14 @@ def cmd_join(args):
     if old["control_url"]:
         run(["tailscale", "logout"], timeout=30)
     run(["systemctl", "stop", TS_UNIT])
-    if os.path.exists(p["state"]):
-        os.unlink(p["state"])                              # fresh identity for a new mesh
     ensure_dirs(p)
+    clear_identity(p)                                      # fresh identity for a new mesh
     s = dict(vm.DEFAULTS, control_url=url, hostname=host, tag=vm.tag_for(vm.edition()))
     start_tailscaled(p)
     tailscale_up(s, key)
     del key
     save(s, p)
+    persist_state(p)
     notes = apply_extras(s, p)
     print(json.dumps({"ok": True, "joined": url, "tag": s["tag"], "hostname": host, "mesh_ips": vm.mesh_ips(),
                       "state_persistent": p["persistent"], "notes": notes}))
@@ -254,11 +369,13 @@ def cmd_up(_a):
     s = vm.load_settings(p)
     if not s["control_url"]:
         die("Not joined yet. Use Join Mesh with your Headscale URL and a pre-auth key.")
-    if not os.path.exists(p["state"]):
-        die("This PC's mesh identity is gone (no persistent storage at the last join). Join again with a new pre-auth key.")
     ensure_dirs(p)
+    restore_state(p)
+    if not os.path.isfile(p["state"]):
+        die("This PC's mesh identity is gone (no persistent storage at the last join). Join again with a new pre-auth key.")
     start_tailscaled(p)
     tailscale_up(s)
+    persist_state(p)
     notes = apply_extras(s, p)
     print(json.dumps({"ok": True, "mesh_ips": vm.mesh_ips(), "notes": notes}))
 
@@ -271,9 +388,11 @@ def stop_all():
 
 
 def cmd_down(_a):
+    persist_state(vm.paths())
     stop_all()
     run(["tailscale", "down"], timeout=30)
     run(["systemctl", "stop", TS_UNIT])
+    persist_state(vm.paths())
     print(json.dumps({"ok": True, "message": "Mesh disconnected. Settings and this PC's mesh identity are kept."}))
 
 
@@ -283,7 +402,8 @@ def cmd_leave(_a):
     if vm.load_settings(p)["control_url"] and run(["systemctl", "is-active", TS_UNIT], timeout=10).stdout.strip() == "active":
         run(["tailscale", "logout"], timeout=30)
     run(["systemctl", "stop", TS_UNIT])
-    for f in (p["state"], p["settings"], p["share_auth"], os.path.join(vm.TS_DROPIN_DIR, "victor.conf"), ENV_FILE):
+    clear_identity(p)
+    for f in (p["settings"], p["share_auth"], os.path.join(vm.TS_DROPIN_DIR, "victor.conf"), ENV_FILE):
         if os.path.exists(f):
             os.unlink(f)
     run(["systemctl", "daemon-reload"])
@@ -338,8 +458,14 @@ def cmd_apply(_a):
     print(json.dumps({"ok": True, "notes": apply_extras(s, p)}))
 
 
+def cmd_persist_state(_a):
+    """Copy live identity to the data-drive store. Used as ExecStop on tailscaled so a reboot keeps the node."""
+    persist_state(vm.paths())
+
+
 VERBS = {"join": cmd_join, "up": cmd_up, "down": cmd_down, "leave": cmd_leave, "set": cmd_set,
-         "share-password": cmd_share_password, "apply": cmd_apply, "boot-up": cmd_boot_up}
+         "share-password": cmd_share_password, "apply": cmd_apply, "boot-up": cmd_boot_up,
+         "persist-state": cmd_persist_state}
 
 if __name__ == "__main__":
     if os.geteuid() != 0:

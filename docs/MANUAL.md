@@ -217,6 +217,6 @@ Save `victor-diag` (Arch) or `victor-ctl diag show` (Debian/Pi) when something i
 
 The intended model is in [security](security.md): locked accounts, no default password, sudo limited to validated helpers, services off or on loopback until you opt in, no telemetry.
 
-The [security audit](SECURITY_AUDIT.md) records fixes to first-run owner setup, data-drive credential restoration, the Arch host firewall, and fleet request timeouts, along with an open item for Mesh state.
+The [security audit](SECURITY_AUDIT.md) records fixes to first-run owner setup, data-drive credential restoration, Mesh node-identity storage, the Arch host firewall, and fleet request timeouts.
 
 For a first run on real hardware, follow the [boot checklist](BOOT_CHECKLIST.md) and fill in its results table. This manual does not replace that pass.
