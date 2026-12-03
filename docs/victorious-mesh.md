@@ -34,9 +34,12 @@ What happens [Certain]:
   command line, in settings, logs or the Control Center status, and an error message that echoes it is masked.
 - Flags used: `--login-server=<your URL> --advertise-tags=tag:victorlinux` (or `tag:victorlinux-pi` when
   `/etc/os-release` says `VARIANT_ID=pi`), `--operator=victor --accept-dns=false --accept-routes=false --ssh=false --reset`.
-- The node identity (`tailscaled.state`) is kept on persistent storage: Arch `victorlinux/security/mesh/`, Debian/Pi
-  `secrets/mesh/` on VICTORDATA. After a reboot, **Connect** (`victor-mesh up`) rejoins without a new key. In a
-  temporary session it lives in RAM, so you must join again after power-off.
+- The node identity (`tailscaled.state`) is held in a root-owned live directory (`/var/lib/victorlinux/mesh/`, mode 0700,
+  file 0600) and copied with the `safefs` helpers to a root-owned `tailscaled/` folder on persistent storage: Arch
+  `victorlinux/security/mesh/tailscaled/`, Debian/Pi `secrets/mesh/tailscaled/` on VICTORDATA. After a reboot,
+  **Connect** (`victor-mesh up`) restores the copy and rejoins without a new key. In a temporary session it lives in RAM,
+  so you must join again after power-off. A pre-F-12 `tailscaled.state` sitting in the `victor`-owned mesh folder is
+  migrated once, only if it is a regular file owned by root.
 - `tailscaled` is started for this boot only (a drop-in in `/run/systemd`). It is not enabled at boot by default. The experimental [explicit boot reconnect](pc-node.md#optional-network-only-boot-reconnect-experimental) can start it only when the operator selects the kernel option and valid persistent enrollment exists.
 
 `victor-mesh status`, `up` (connect), `down` (disconnect, keeps identity) and `leave` (log out, delete identity and
@@ -49,7 +52,7 @@ settings; shared and received files stay). After **leave**, also delete the node
 | Exit node | `--advertise-exit-node` plus IP forwarding | Approve it in Headscale (`headscale nodes approve-routes` / `routes enable`). [Likely] |
 | Wake-on-LAN | `ethtool -s <wired nic> wol g` while connected; `victor-mesh wake MAC` sends a magic packet on this machine's LAN | A Pi left on can wake PCs on its LAN. Waking over the mesh itself isn't possible (the target is off). [Likely] |
 | Taildrop receive | `tailscale file get --loop --conflict=rename` into `…/mesh/received` (runs as `victor`) | [Guessing] whether your Headscale version delivers Taildrop to a **tagged** node. Use the file share as the fallback. |
-| SSH over the mesh | sshd drop-in `15-victor-mesh.conf`: `ListenAddress <mesh IP>`, key-only, `AllowUsers victor`; Debian/Pi also open 22 **only on `tailscale0`** | Needs a key first (SSH tab). Keys persist across reboots. |
+| SSH over the mesh | sshd drop-in `15-victor-mesh.conf`: `ListenAddress <mesh IP>`, key-only, `AllowUsers victor`; port 22 is also opened **only on `tailscale0`** | Needs a key first (SSH tab). Keys persist across reboots. |
 | File share | Read-only HTTP on **the mesh IP only**, port **8090** | Compatible with the app's share, see below |
 
 ## File share (compatible with the Victorious Mesh app)
@@ -96,9 +99,8 @@ machines themselves can't reach the phones unless you add that. Replace `don@` w
 - No telemetry. VictorLinux adds no reporting of its own. `tailscaled` talks only to the control server you typed in
   (and the DERP relays that server hands out).
 - `--accept-dns=false` and `--accept-routes=false`, so joining doesn't change DNS or routes on this machine.
-- Debian/Pi firewall: the `inet victor` table now has a `mesh_tcp` set that is accepted **only on `tailscale0`**. The helper adds
-  22 or 8090 only while that option is on. Arch has no host firewall, so there the guard is that both services
-  bind to the mesh IP only.
+- Firewall: the `inet victor` table has a `mesh_tcp` set that is accepted **only on `tailscale0`**. The helper adds
+  22 or 8090 only while that option is on. The share and mesh SSH still bind to the mesh IP only.
 - Tailscale on Debian/Pi comes from Tailscale's apt repository at **build time**. The keyring is pinned by SHA-256 in
   `debian-edition/versions.env`, and the repository is removed from the image afterwards (no runtime updates). If the
   checksum doesn't match, the image builds without tailscale and the Mesh screen says so.

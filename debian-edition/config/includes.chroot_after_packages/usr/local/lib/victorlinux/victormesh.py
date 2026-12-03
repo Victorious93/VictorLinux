@@ -152,10 +152,34 @@ def state_dir():
     return os.path.join(RUN, "mesh"), False
 
 
+LIVE_STATE_DIR = "/var/lib/victorlinux/mesh"
+LEGACY_STATE_NAME = "tailscaled.state"
+
+
+def live_state_dir():
+    """Root-owned directory for the live tailscaled.state (F-12).
+
+    Persistent storage still holds a copy under a root-owned `tailscaled/` folder
+    in the mesh directory, copied with safefs. Tests can set VICTOR_MESH_LIVE, or
+    when VICTOR_MESH_DIR is set the live copy lives under that directory.
+    """
+    forced = os.environ.get("VICTOR_MESH_LIVE")
+    if forced:
+        return forced
+    if os.environ.get("VICTOR_MESH_DIR"):
+        return os.path.join(os.environ["VICTOR_MESH_DIR"], "live")
+    return LIVE_STATE_DIR
+
+
 def paths():
     d, persistent = state_dir()
+    live = live_state_dir()
+    store = os.path.join(d, "tailscaled")
     return {"dir": d, "persistent": persistent, "settings": os.path.join(d, "settings.json"),
-            "state": os.path.join(d, "tailscaled.state"), "share_auth": os.path.join(d, "share-auth.json"),
+            "state": os.path.join(live, "tailscaled.state"),
+            "state_store_dir": store, "state_store": os.path.join(store, "tailscaled.state"),
+            "legacy_state": os.path.join(d, LEGACY_STATE_NAME),
+            "share_auth": os.path.join(d, "share-auth.json"),
             "share_dir": os.path.join(d, "share"), "received": os.path.join(d, "received")}
 
 
@@ -206,10 +230,13 @@ def up_args(settings, authkey_file=None, operator=OWNER):
     return a
 
 
-def tailscaled_dropin(state_file, exe):
-    """systemd drop-in (in /run, so it never outlives this boot) that keeps the node identity on persistent storage."""
-    return ("[Service]\nExecStart=\n"
+def tailscaled_dropin(state_file, exe, persist_helper=""):
+    """systemd drop-in (in /run, so it never outlives this boot) that points tailscaled at the root-owned live state file."""
+    text = ("[Service]\nExecStart=\n"
             f"ExecStart={exe} --state={state_file} --socket=/run/tailscale/tailscaled.sock --port=${{PORT}} $FLAGS\n")
+    if persist_helper:
+        text += f"ExecStop=-{persist_helper} persist-state\n"
+    return text
 
 
 def sshd_dropin(mesh_ip, owner=OWNER):

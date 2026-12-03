@@ -16,7 +16,7 @@ The receiver is the `victor-input` service. It is **off by default**. There is n
 
 ### Firewall
 
-If a firewall is active (the Debian edition drops inbound traffic by default), open **TCP 8473** (or the chosen port) only while the service is on, and only for the address you chose. Loopback needs no change. Close the port when you turn the service off. The Arch edition has no default-drop firewall in this tree; if you add one, apply the same rule.
+Every edition drops inbound traffic by default (nftables `inet victor`). Open **TCP 8473** (or the chosen port) only while the service is on, and only for the address you chose. Loopback needs no change. Close the port when you turn the service off.
 
 ## 2. Pairing (`victorpc://pair`, VICTORPC_PAIRING v1)
 

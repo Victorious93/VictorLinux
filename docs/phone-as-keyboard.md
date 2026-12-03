@@ -37,7 +37,7 @@ This path has not been tried with a real phone or adapter on a VictorLinux boot.
 4. The app then sends keyed and pointer events as defined in [VICTOR_INPUT_PROTOCOL.md](VICTOR_INPUT_PROTOCOL.md). Unauthenticated, replayed, or over-limit messages are rejected.
 5. Revoke a device to stop it immediately. Turn the service off when you do not need it.
 
-**Firewall:** the Debian edition drops inbound traffic by default. Turning the service on opens only the input TCP port; turning it off closes that port. Do not leave the port open if the service is stopped. The Arch edition has no default-drop firewall in this tree; if you add one, open the same port only while the service is on.
+**Firewall:** every edition drops inbound traffic by default (nftables `inet victor`). Turning the service on opens only the input TCP port; turning it off closes that port. Do not leave the port open if the service is stopped.
 
 This path is tested for protocol parsing, auth, replay, rate limits, mocked uinput mapping, and a live pairing redeem against a local WSS server. It has **not** been tried with a real phone, a real `/dev/uinput` device, or a booted VictorLinux image.
 
