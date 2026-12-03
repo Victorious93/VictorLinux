@@ -846,9 +846,23 @@ class App:
             return {"error": out}
 
     # ----------------------------------------------------------- remote --
+    def _remote_fw_open(self, rem):
+        return bool(rem.get("enabled")) and rem.get("bind") not in ("127.0.0.1", "::1", "localhost")
+
+    def _sync_remote_fw(self, old, new):
+        """Open the authenticated API port in nftables only while remote access is on a non-loopback address."""
+        if self._remote_fw_open(old) and (not self._remote_fw_open(new) or old["port"] != new["port"] or old["bind"] != new["bind"]):
+            self.priv(["fw-sync", str(old["port"]), old["bind"], "0"])
+        if self._remote_fw_open(new) and (not self._remote_fw_open(old) or old["port"] != new["port"] or old["bind"] != new["bind"]):
+            rc, out = self.priv(["fw-sync", str(new["port"]), new["bind"], "1"])
+            if rc != 0:
+                return out or "fw-sync failed"
+        return None
+
     def set_remote(self, rem):
         s = tc.load_settings()
         r = s["remote"]
+        old = dict(r)
         bind = str(rem.get("bind", r["bind"])).strip()
         if not re.fullmatch(r"[0-9a-fA-F:.]+", bind):
             return {"ok": False, "error": "Bind must be an IP address (use 127.0.0.1 for local-only, a LAN/VPN address, or 0.0.0.0 for all interfaces)."}
@@ -865,9 +879,13 @@ class App:
             return {"ok": False, "error": "TLS needs a certificate. Generate one first (button below), or use a VPN/tunnel instead."}
         s["remote"] = {"enabled": enabled, "bind": bind if enabled else "127.0.0.1", "port": port, "tls": tls}
         tc.save_settings(s)
+        err = self._sync_remote_fw(old, s["remote"])
         if self.llm.running():
             self.start_gateway(s)
-        return {"ok": True, "remote": s["remote"]}
+        out = {"ok": True, "remote": s["remote"]}
+        if err:
+            out["warning"] = "Saved, but the firewall could not be updated: " + err
+        return out
 
     def new_api_key(self):
         key = "victor-" + pysecrets.token_urlsafe(32)
@@ -945,8 +963,10 @@ class App:
         apikeys.cancel_pairing(sec)
         tc.save_secrets(sec)
         s = tc.load_settings()
+        old = dict(s["remote"])
         s["remote"] = {"enabled": False, "bind": "127.0.0.1", "port": s["remote"]["port"], "tls": False}
         tc.save_settings(s)
+        self._sync_remote_fw(old, s["remote"])
         if self.gw.running():
             self.start_gateway(s)
         return {"ok": True}

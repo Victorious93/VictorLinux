@@ -31,8 +31,8 @@ def open_dir(path, uid=None, create=False, mode=0o700):
     return fd
 
 
-def read_file(dir_fd, name, limit=1 << 20):
-    """Contents of `name` inside dir_fd, or None when absent. Refuses symlinks and non-regular files."""
+def read_file_bytes(dir_fd, name, limit=1 << 20):
+    """Bytes of `name` inside dir_fd, or None when absent. Refuses symlinks and non-regular files."""
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -42,12 +42,21 @@ def read_file(dir_fd, name, limit=1 << 20):
             raise UnsafePath(e.errno, f"{name} is a symbolic link") from e
         raise
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise UnsafePath(errno.EINVAL, f"{name} is not a regular file")
+        if st.st_size > limit:
+            raise UnsafePath(errno.EFBIG, f"{name} is larger than {limit} bytes")
         with os.fdopen(fd, "rb", closefd=False) as f:
-            return f.read(limit).decode("utf-8", "replace")
+            return f.read(limit)
     finally:
         os.close(fd)
+
+
+def read_file(dir_fd, name, limit=1 << 20):
+    """Text of `name` inside dir_fd, or None when absent. Refuses symlinks and non-regular files."""
+    data = read_file_bytes(dir_fd, name, limit)
+    return None if data is None else data.decode("utf-8", "replace")
 
 
 def write_file(dir_fd, name, data, uid=None, gid=None, mode=0o600):

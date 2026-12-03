@@ -44,9 +44,9 @@ The design-level items that I did **not** change are listed under "Open".
 | F-07 | Low | victor-voip writes `pjsip.conf` (plaintext SIP/trunk passwords) with the default umask in 0755 dirs; the trunk password is not validated (a newline adds config lines) | `voip/victor_voip.py:140,185` | Certain | **merged** #45 (`78c43fc`) |
 | F-08 | Low | `hmac.compare_digest(str, str)` raises `TypeError` on non-ASCII input: VMIC1 hello MAC, fleet terminal binding/attach token, content hash, Control Center token header (connection dropped instead of 401) | `victormic.py:472`, `fleet/.../terminal.py:186,239`, `messaging.py:104`, `control_center.py` `_auth` | Certain (test) | **merged** #44 |
 | F-11 | Low | Debian/Pi hotspot (NetworkManager) lacks the AP isolation the Arch hotspot has (`ap_isolate=1`), so joined phones can reach each other | `hotspot.py:104-113` | Certain from code; not tested on hardware | **merged** #46 (`0d1b336`) |
-| F-12 | Low | `tailscaled.state` lives in the mesh folder owned by `victor`; root `tailscaled` reads/writes it there, so `victor` can swap or race the file. Moving it needs a root-owned state dir that still persists on the data drive | `victormesh.py:153,211`, `victor-mesh-priv:43` | Likely | **Open** |
-| F-14 | Low | Arch edition has no host firewall (the Debian/Pi editions ship nftables, default drop). Protection is "services are off and bind where told"; Arch services that listen are opt-in | `airootfs/` (no nftables/iptables config) | Certain; documented design | **Open** |
-| F-15 | Low | Fleet coordinator HTTPS has no per-request read timeout (slowloris on an authenticated-or-not connection). Not changed because terminal relay sockets are long-lived | `fleet/victorfleet/server.py` handlers | Certain (unit test) | **implemented** (#77): 15s header/body read timeout; long-poll waits are sleeps after the body is read. Unit-tested, not booted |
+| F-12 | Low | `tailscaled.state` lives in the mesh folder owned by `victor`; root `tailscaled` reads/writes it there, so `victor` can swap or race the file. Moving it needs a root-owned state dir that still persists on the data drive | `victormesh.py:153,211`, `victor-mesh-priv:43` | Certain (unit tests) | **implemented** (#79): live file in `/var/lib/victorlinux/mesh/` (root 0700/0600); persistent copy in a root-owned `tailscaled/` subdir via `safefs`; legacy file migrated once. Unit-tested, not booted |
+| F-14 | Low | Arch edition has no host firewall (the Debian/Pi editions ship nftables, default drop). Protection is "services are off and bind where told"; Arch services that listen are opt-in | `airootfs/` (no nftables/iptables config) | Certain | **implemented** (#78): same `inet victor` default-drop table as Debian/Pi; `fw-sync` / SSH / input / hotspot / mesh open ports only while those services are on. The admin UI stays on 127.0.0.1. Unit-tested, not built into an ISO, not booted |
+| F-15 | Low | Fleet coordinator HTTPS has no per-request read timeout (slowloris on an authenticated-or-not connection). Not changed because terminal relay sockets are long-lived | `fleet/victorfleet/server.py` handlers | Certain (unit test) | **merged** #77 (`33b7f73`): 15s header/body read timeout; long-poll waits are sleeps after the body is read. Unit-tested, not booted |
 | F-16 | Low | Optional packs: `npm install --global sillytavern` is unpinned; ComfyUI is pinned by tag (mutable), not commit. Build-time only, marked experimental | `airootfs/root/customize_airootfs/scripts/1000-sillytavern.sh.jinja2:5`, `.ci/options.ini` `comfyui` | Certain | **Open** |
 | F-17 | Info | `victor-input` binds `0.0.0.0` by default **when the owner enables it** (TLS + per-device bearer + single-use pairing token are required; off by default) | `victorinput.py:642` | Certain | Documented |
 | F-18 | Info | Chat vault: no unlock throttling (local UI only; scrypt n=2^15 makes guessing slow), and a vault.json with a non-integer KDF value raises instead of "wrong passphrase" | `chatvault.py:117-131` | Certain | Open (cosmetic) |
@@ -74,9 +74,7 @@ PR links (all https://github.com/Victorious93/VictorLinux/pull/N): #41, #42, #43
 
 ## Recommended next steps (not done)
 
-1. F-12: keep `tailscaled.state` in a root-owned directory and copy it to/from the data drive with the `safefs` helpers.
-2. F-14: add a small nftables default-drop profile to the Arch edition, with the same sets as Debian.
-3. F-16: pin the optional packs by commit.
+1. F-16: pin the optional packs by commit.
 
 ## F-10 fix: a data drive's credentials need this machine's seal
 

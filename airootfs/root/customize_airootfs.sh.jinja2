@@ -59,6 +59,8 @@ chown -R victor:victor /home/victor
 
 systemctl disable sshd.service 2>/dev/null || true
 systemctl mask sshd.socket 2>/dev/null || true
+# Default-drop inbound firewall. The admin UI stays on 127.0.0.1; optional services open ports through victor-priv / victor-mesh-priv.
+systemctl enable nftables.service
 # Bluetooth and the Wi-Fi input receiver stay off until the owner turns them on.
 # Installing bluez must not change that default, so do not enable either unit.
 systemctl disable bluetooth.service 2>/dev/null || true
