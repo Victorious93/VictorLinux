@@ -882,9 +882,10 @@ class App:
         err = self._sync_remote_fw(old, s["remote"])
         if self.llm.running():
             self.start_gateway(s)
+        out = {"ok": True, "remote": s["remote"]}
         if err:
-            return {"ok": False, "error": "Saved, but the firewall could not be updated: " + err, "remote": s["remote"]}
-        return {"ok": True, "remote": s["remote"]}
+            out["warning"] = "Saved, but the firewall could not be updated: " + err
+        return out
 
     def new_api_key(self):
         key = "victor-" + pysecrets.token_urlsafe(32)
