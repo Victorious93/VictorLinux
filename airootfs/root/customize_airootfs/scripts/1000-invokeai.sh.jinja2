@@ -2,5 +2,5 @@
 set -eu
 {% if "invokeai" in packs %}
 # EXPERIMENTAL pack (CUDA only): isolated pipx environment
-pipx install InvokeAI
+pipx install "InvokeAI=={{ revisions.invokeai }}"
 {% endif %}

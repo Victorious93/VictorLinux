@@ -47,7 +47,7 @@ The design-level items that I did **not** change are listed under "Open".
 | F-12 | Low | `tailscaled.state` lives in the mesh folder owned by `victor`; root `tailscaled` reads/writes it there, so `victor` can swap or race the file. Moving it needs a root-owned state dir that still persists on the data drive | `victormesh.py:153,211`, `victor-mesh-priv:43` | Certain (unit tests) | **implemented** (#79): live file in `/var/lib/victorlinux/mesh/` (root 0700/0600); persistent copy in a root-owned `tailscaled/` subdir via `safefs`; legacy file migrated once. Unit-tested, not booted |
 | F-14 | Low | Arch edition has no host firewall (the Debian/Pi editions ship nftables, default drop). Protection is "services are off and bind where told"; Arch services that listen are opt-in | `airootfs/` (no nftables/iptables config) | Certain | **implemented** (#78): same `inet victor` default-drop table as Debian/Pi; `fw-sync` / SSH / input / hotspot / mesh open ports only while those services are on. The admin UI stays on 127.0.0.1. Unit-tested, not built into an ISO, not booted |
 | F-15 | Low | Fleet coordinator HTTPS has no per-request read timeout (slowloris on an authenticated-or-not connection). Not changed because terminal relay sockets are long-lived | `fleet/victorfleet/server.py` handlers | Certain (unit test) | **merged** #77 (`33b7f73`): 15s header/body read timeout; long-poll waits are sleeps after the body is read. Unit-tested, not booted |
-| F-16 | Low | Optional packs: `npm install --global sillytavern` is unpinned; ComfyUI is pinned by tag (mutable), not commit. Build-time only, marked experimental | `airootfs/root/customize_airootfs/scripts/1000-sillytavern.sh.jinja2:5`, `.ci/options.ini` `comfyui` | Certain | **Open** |
+| F-16 | Low | Optional packs: `npm install --global sillytavern` is unpinned; ComfyUI is pinned by tag (mutable), not commit. Build-time only, marked experimental | `airootfs/root/customize_airootfs/scripts/1000-sillytavern.sh.jinja2:5`, `.ci/options.ini` `comfyui` | Certain | **implemented** (branch `ccr-0af90892-kpivx7`): ComfyUI tag must resolve to pinned commit `71096d1` or the build stops; SillyTavern pinned to 1.19.1 and the npm tarball checked against a pinned sha512 before install; InvokeAI pinned to 6.14.4. Remaining: SillyTavern ships no shrinkwrap, so its transitive npm deps and pip deps of ComfyUI/InvokeAI still resolve at build time; `vllm-pascal` is unpinned (its index was not reachable to look up a version). Unit-tested and verify step exercised; packs not built into an ISO |
 | F-17 | Info | `victor-input` binds `0.0.0.0` by default **when the owner enables it** (TLS + per-device bearer + single-use pairing token are required; off by default) | `victorinput.py:642` | Certain | Documented |
 | F-18 | Info | Chat vault: no unlock throttling (local UI only; scrypt n=2^15 makes guessing slow), and a vault.json with a non-integer KDF value raises instead of "wrong passphrase" | `chatvault.py:117-131` | Certain | Open (cosmetic) |
 
@@ -74,7 +74,7 @@ PR links (all https://github.com/Victorious93/VictorLinux/pull/N): #41, #42, #43
 
 ## Recommended next steps (not done)
 
-1. F-16: pin the optional packs by commit.
+1. F-16 follow-up: pin `vllm-pascal`, and lock the transitive dependencies of the optional packs (pip `--require-hashes` / npm lockfile) if they leave experimental status.
 
 ## F-10 fix: a data drive's credentials need this machine's seal
 

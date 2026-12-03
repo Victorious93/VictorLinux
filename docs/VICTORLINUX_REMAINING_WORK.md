@@ -1,7 +1,7 @@
 # VictorLinux — remaining work and contributor handoff
 
 **Owner:** Victorious  
-**Snapshot:** 2026-11-30  
+**Snapshot:** 2026-11-30, P0 status refreshed 2026-12-03 against `main` `fef9f00`.  
 **Verified main:** `49be55decfda7e435d5953cb40673da8bdb038af` (at start of this documentation task).  
 **Scope:** VictorLinux portable and permanent OS, remote PC control, Linux compute workers, distributed AI, release and hardware acceptance. This is a prioritized backlog, not a production-readiness claim.
 
@@ -25,10 +25,15 @@ The existing Linux worker and Android worker share the existing paired-device qu
 
 ## P0 — close outstanding safety and release blockers
 
-- [ ] Recheck current heads and actual workflow results for [#70](https://github.com/Victorious93/VictorLinux/pull/70) (approval-gated physical shell verifier; latest inspected Validate/Pi green, Build ISO failed), [#71](https://github.com/Victorious93/VictorLinux/pull/71) (multi-device readiness; Validate/Pi green, ISO running), and [#74](https://github.com/Victorious93/VictorLinux/pull/74) (discard queued terminal input on finalization; checks running/pending). Read #74's cross-repo compatibility note before merge: ensure Android treats final response state as authoritative despite a close sequence gap.
-- [ ] Recover exact #70 failure logs and reproduce the failing step; do not infer root cause from a cancelled or failed workflow alone. Keep full diagnostics and avoid competing/cancelled ISO jobs. Do not weaken gates.
-- [ ] Preserve separate cross-repository handoff PRs [#72](https://github.com/Victorious93/VictorLinux/pull/72) (shell/coordinator lifecycle) and [#73](https://github.com/Victorious93/VictorLinux/pull/73) (companion bootstrap/scheduled-review integration). Reconcile their statuses with actual merges when those documents land. This file does not replace them.
+- [x] **Done (2026-12-03 recheck):** #70 merged as `09f3929`, #71 as `418f2c5`, #74 as `3f40dfa`. Build ISO run 46731255427 on `b687a43` (contains all three) completed with `build` and `boot-test` both successful; Validate, Debian ISO and Pi image also green on `main`. Original entry kept below for history.
+- [x] ~~Recheck current heads and actual workflow results for [#70](https://github.com/Victorious93/VictorLinux/pull/70) (approval-gated physical shell verifier; latest inspected Validate/Pi green, Build ISO failed), [#71](https://github.com/Victorious93/VictorLinux/pull/71) (multi-device readiness; Validate/Pi green, ISO running), and [#74](https://github.com/Victorious93/VictorLinux/pull/74) (discard queued terminal input on finalization; checks running/pending). Read #74's cross-repo compatibility note before merge: ensure Android treats final response state as authoritative despite a close sequence gap.~~
+- [x] **Superseded:** the #70 branch boot-test failure did not recur on `main` (boot-test passed on `b687a43`). The original logs were never recovered (404 BlobNotFound), so the root cause of the branch failure is unknown; treat a future boot-test failure as new evidence, not as this one.
+- [x] ~~Recover exact #70 failure logs and reproduce the failing step; do not infer root cause from a cancelled or failed workflow alone. Keep full diagnostics and avoid competing/cancelled ISO jobs. Do not weaken gates.~~
+- [x] #72 merged as `1272a5a`, #73 as `72f009f` (see `fleet/docs/REMAINING_WORK.md` and root `FLEET_REMAINING_WORK.md`).
+- [x] ~~Preserve separate cross-repository handoff PRs [#72](https://github.com/Victorious93/VictorLinux/pull/72) (shell/coordinator lifecycle) and [#73](https://github.com/Victorious93/VictorLinux/pull/73) (companion bootstrap/scheduled-review integration). Reconcile their statuses with actual merges when those documents land. This file does not replace them.~~
 - [ ] Audit Linux worker journal limits, cleanup/retention, stale ACK/receipt handling, cancellation and lease fencing under failure. Never silently replay a side-effecting job. Test both coordinator and worker crash/restart, pin mismatch, revocation, duplicate identities, lost media, interrupted network and storage-full errors. Preserve existing protocol compatibility.
+
+Security audit status (see [SECURITY_AUDIT.md](SECURITY_AUDIT.md)): F-12 (#79), F-14 (#78) and F-15 (#77) merged after this snapshot; F-16 pack pinning implemented on branch `ccr-0af90892-kpivx7`. F-10, F-12 and F-14 are unit-tested but **not booted**; F-14's Arch firewall has not yet been built into an Arch ISO.
 
 ## P1 — distributed Linux and AI execution (can be developed before physical PC access)
 

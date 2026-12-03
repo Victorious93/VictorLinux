@@ -10,10 +10,10 @@ Snapshot: 2026-11-30. Scope: scheduled reviews, companion apps and coordinator s
 
 ## P0 — unblock VictorLinux
 
-- [ ] [PR #70](https://github.com/Victorious93/VictorLinux/pull/70), branch `feature/fleet-shell-e2e-verifier`, head `0756e246323138e27bb6c7f0b64e2f634be7b617`: open, draft, mergeable at snapshot. Implements approval-gated `victor-fleet verify-shell DEVICE_ID`.
-- [ ] Recover actual failure logs from [Build ISO run](https://github.com/Victorious93/VictorLinux/actions/runs/46490226260), [retry boot-test job](https://github.com/Victorious93/VictorLinux/actions/runs/46490226260/job/142185312608). Previous monitoring reported Validate and Pi image passed, ISO compilation/upload passed, boot-test failed twice; logs returned 404 BlobNotFound and no step details. These historical CI observations were not independently refreshed for this documentation commit.
-- [ ] Inspect workflow and recover logs or reproduce boot-test in a suitable runner. Preserve diagnostic output. Apply only evidence-based fixes on the existing PR branch; do not overwrite unrelated work.
-- [ ] Recheck exact current head and require completed success for Validate, VictorLinux Pi image and Build ISO. Only when mergeable=true and all required checks pass, mark ready and squash-merge with expected head SHA. Verify actual merge commit. Do not bypass checks.
+- [x] [PR #70](https://github.com/Victorious93/VictorLinux/pull/70): approval-gated `victor-fleet verify-shell DEVICE_ID`. **Merged** 2026-12-01 as `09f3929` (rechecked 2026-12-03).
+- [x] **Superseded 2026-12-03:** Build ISO run 46731255427 on `main` `b687a43` (includes #70) passed `build` and `boot-test`. The earlier branch failure logs were never recovered, so its cause is unknown. Original entry: ~~Recover actual failure logs from [Build ISO run](https://github.com/Victorious93/VictorLinux/actions/runs/46490226260), [retry boot-test job](https://github.com/Victorious93/VictorLinux/actions/runs/46490226260/job/142185312608). Previous monitoring reported Validate and Pi image passed, ISO compilation/upload passed, boot-test failed twice; logs returned 404 BlobNotFound and no step details. These historical CI observations were not independently refreshed for this documentation commit.~~
+- [x] ~~Inspect workflow and recover logs or reproduce boot-test in a suitable runner. Preserve diagnostic output. Apply only evidence-based fixes on the existing PR branch; do not overwrite unrelated work.~~
+- [x] ~~Recheck exact current head and require completed success for Validate, VictorLinux Pi image and Build ISO. Only when mergeable=true and all required checks pass, mark ready and squash-merge with expected head SHA. Verify actual merge commit. Do not bypass checks.~~
 - [ ] Once all three tracked PRs are verified merged, disable only the dedicated Complete Fleet Automation PRs automation.
 
 ## P1 — owner bootstrap and release integration
