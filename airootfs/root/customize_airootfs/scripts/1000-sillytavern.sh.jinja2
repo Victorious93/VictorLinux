@@ -1,6 +1,16 @@
 #!/bin/sh
 set -eu
 {% if "sillytavern" in packs %}
-# EXPERIMENTAL pack: global npm install of the published package
-npm install --global sillytavern
+# EXPERIMENTAL pack: pinned npm release, verified against the sha512 in .ci/options.ini before install (F-16).
+st_dir=$(mktemp -d)
+npm pack --silent --pack-destination "$st_dir" "sillytavern@{{ revisions.sillytavern }}" >/dev/null
+st_tgz="$st_dir/sillytavern-{{ revisions.sillytavern }}.tgz"
+[ -f "$st_tgz" ] || { echo "ERROR: npm pack did not produce $st_tgz" >&2; exit 1; }
+st_got="sha512-$(python3 -c 'import base64,hashlib,sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1],"rb").read()).digest()).decode())' "$st_tgz")"
+if [ "$st_got" != "{{ revisions.sillytavern_integrity }}" ]; then
+  echo "ERROR: sillytavern {{ revisions.sillytavern }} tarball is $st_got, .ci/options.ini pins {{ revisions.sillytavern_integrity }}. Refusing to install." >&2
+  rm -rf "$st_dir"; exit 1
+fi
+npm install --global "$st_tgz"
+rm -rf "$st_dir"
 {% endif %}
