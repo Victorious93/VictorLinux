@@ -9,6 +9,9 @@ from .store import Store, sha256_hex
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
                   "max_artifact_bytes": 256 << 20, "artifact_quota_bytes": 2 << 30, "plan_approval": True,
                   "share_plan_with_phones": False, "max_devices": 4, "long_poll_max_s": 25}
+# Per-request socket timeout for reading headers and the body (F-15). Long-poll waits are
+# time.sleep loops, not socket reads, so they are not cut short by this value.
+REQUEST_READ_TIMEOUT = 15
 ARTIFACT_LOCK = threading.Lock()
 
 
@@ -188,7 +191,7 @@ def tls_per_connection(server, ctx, handshake_timeout=15):
         except (OSError, ValueError):          # ssl.SSLError and socket.timeout are OSErrors; scanners are routine
             return
         try:
-            tls.settimeout(None)               # handler classes set their own read timeout in setup()
+            tls.settimeout(None)               # handler.setup() then applies REQUEST_READ_TIMEOUT
             orig_finish(tls, client_address)
         finally:
             try:
@@ -232,6 +235,15 @@ class ThreadedUnix(socketserver.ThreadingMixIn, UnixHTTP):
 class Base(http.server.BaseHTTPRequestHandler):
     service = None
     protocol_version = "HTTP/1.1"
+    timeout = REQUEST_READ_TIMEOUT
+
+    def setup(self):
+        super().setup()
+        try:
+            self.connection.settimeout(self.timeout)
+        except OSError:
+            pass
+
     def log_message(self, *a): pass
 
     def _json(self, code, obj):
