@@ -211,3 +211,37 @@ def test_victormic_handshake_is_not_done_in_the_accept_loop():
     loop = src[src.index("conn, _ = ls.accept()"):]
     assert "def serve_tls" in loop and loop.index("def serve_tls") < loop.index("ctx.wrap_socket(conn, server_side=True)")
     assert "threading.Thread(target=serve_tls" in loop
+
+
+def test_fleet_https_request_read_timeout(tmp_path, monkeypatch):
+    """A client that completes the TLS handshake but dribbles headers/body is cut off (F-15).
+    Long-poll waits are sleeps after the body is read, so they are not covered by this timeout."""
+    sys.path.insert(0, str(ROOT / "fleet"))
+    from victorfleet import server as fleet_server
+    monkeypatch.setattr(fleet_server, "REQUEST_READ_TIMEOUT", 1)
+    monkeypatch.setattr(fleet_server.Base, "timeout", 1)
+    svc = fleet_server.FleetService(str(tmp_path), {"port": 0, "plan_approval": False}).start()
+    ctx = ssl._create_unverified_context()
+    try:
+        c = http.client.HTTPSConnection("127.0.0.1", svc.port, timeout=5, context=ctx)
+        c.request("POST", "/v1/enroll", body=b"{}", headers={"Content-Type": "application/json"})
+        assert c.getresponse().status in (200, 400)
+        c.close()
+        raw = socket.create_connection(("127.0.0.1", svc.port), timeout=5)
+        tls = ctx.wrap_socket(raw, server_hostname="127.0.0.1")
+        tls.settimeout(5)
+        tls.sendall(b"POST /v1/enroll HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n")
+        t0 = time.time()
+        try:
+            data = tls.recv(64)
+        except socket.timeout as e:
+            raise AssertionError("server did not close a slow request") from e
+        elapsed = time.time() - t0
+        assert data == b"", data
+        assert elapsed < 4, elapsed
+        c2 = http.client.HTTPSConnection("127.0.0.1", svc.port, timeout=5, context=ctx)
+        c2.request("POST", "/v1/enroll", body=b"{}", headers={"Content-Type": "application/json"})
+        assert c2.getresponse().status in (200, 400)
+        c2.close()
+    finally:
+        svc.stop()
