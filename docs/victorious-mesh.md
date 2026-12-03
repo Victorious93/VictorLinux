@@ -34,9 +34,12 @@ What happens [Certain]:
   command line, in settings, logs or the Control Center status, and an error message that echoes it is masked.
 - Flags used: `--login-server=<your URL> --advertise-tags=tag:victorlinux` (or `tag:victorlinux-pi` when
   `/etc/os-release` says `VARIANT_ID=pi`), `--operator=victor --accept-dns=false --accept-routes=false --ssh=false --reset`.
-- The node identity (`tailscaled.state`) is kept on persistent storage: Arch `victorlinux/security/mesh/`, Debian/Pi
-  `secrets/mesh/` on VICTORDATA. After a reboot, **Connect** (`victor-mesh up`) rejoins without a new key. In a
-  temporary session it lives in RAM, so you must join again after power-off.
+- The node identity (`tailscaled.state`) is held in a root-owned live directory (`/var/lib/victorlinux/mesh/`, mode 0700,
+  file 0600) and copied with the `safefs` helpers to a root-owned `tailscaled/` folder on persistent storage: Arch
+  `victorlinux/security/mesh/tailscaled/`, Debian/Pi `secrets/mesh/tailscaled/` on VICTORDATA. After a reboot,
+  **Connect** (`victor-mesh up`) restores the copy and rejoins without a new key. In a temporary session it lives in RAM,
+  so you must join again after power-off. A pre-F-12 `tailscaled.state` sitting in the `victor`-owned mesh folder is
+  migrated once, only if it is a regular file owned by root.
 - `tailscaled` is started for this boot only (a drop-in in `/run/systemd`). It is not enabled at boot by default. The experimental [explicit boot reconnect](pc-node.md#optional-network-only-boot-reconnect-experimental) can start it only when the operator selects the kernel option and valid persistent enrollment exists.
 
 `victor-mesh status`, `up` (connect), `down` (disconnect, keeps identity) and `leave` (log out, delete identity and

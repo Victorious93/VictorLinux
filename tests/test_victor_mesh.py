@@ -84,8 +84,12 @@ def test_up_args_flags_and_keyfile():
 
 
 def test_dropins():
-    d = vm.tailscaled_dropin("/data/secrets/mesh/tailscaled.state", "/usr/sbin/tailscaled")
-    assert "ExecStart=\n" in d and "--state=/data/secrets/mesh/tailscaled.state" in d
+    d = vm.tailscaled_dropin("/var/lib/victorlinux/mesh/tailscaled.state", "/usr/sbin/tailscaled")
+    assert "ExecStart=\n" in d and "--state=/var/lib/victorlinux/mesh/tailscaled.state" in d
+    assert "persist-state" not in d
+    d2 = vm.tailscaled_dropin("/var/lib/victorlinux/mesh/tailscaled.state", "/usr/sbin/tailscaled",
+                              "/usr/local/lib/victorlinux/victor-mesh-priv")
+    assert "ExecStop=-/usr/local/lib/victorlinux/victor-mesh-priv persist-state" in d2
     ssh = vm.sshd_dropin("100.64.0.7")
     assert "ListenAddress 100.64.0.7" in ssh and "PasswordAuthentication no" in ssh and "AuthenticationMethods publickey" in ssh
 
@@ -150,7 +154,11 @@ def test_join_passes_key_once_by_file_and_never_stores_it(priv, monkeypatch, cap
     assert s["control_url"] == "https://hs.example.com" and not any(s[t] for t in vm.TOGGLES)
     assert ["systemctl", "start", "tailscaled.service"] in calls
     assert not any(c[:2] == ["systemctl", "enable"] for c in calls)
-    assert "--state=" + str(tmp / "state/tailscaled.state") in (tmp / "dropin/victor.conf").read_text()
+    dropin = (tmp / "dropin/victor.conf").read_text()
+    assert "--state=" + str(tmp / "state/live/tailscaled.state") in dropin
+    assert "persist-state" in dropin
+    # identity is not left in the victor-owned mesh folder
+    assert not (tmp / "state/tailscaled.state").exists()
 
 
 def test_join_refuses_bad_key_before_touching_anything(priv, monkeypatch):
