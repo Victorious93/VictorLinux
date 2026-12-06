@@ -1,0 +1,115 @@
+# Universal agent gateway — stage 1 (proposal-only)
+
+The gateway is a local stdio MCP adapter for the existing VictorLinux coordinator.
+It is provider-neutral: any compatible MCP host may use the same tools. This is
+not a coding-agent executor, a second scheduler, an A2A server, or proof of
+interoperability with any particular agent. The coordinator remains the sole
+authority for jobs, leases, retries and approvals; DroidCommand retains device
+permission checks. See [CLIENT_API.md](CLIENT_API.md).
+
+## Owner setup (opt-in)
+
+On the existing running coordinator, create a **separate** scoped client for
+each agent/project pair. Example using a currently supported operation:
+
+```sh
+victor-fleet clients create codex-project-a project-a --op hash_files
+```
+
+Use distinct identities for Claude Code, Codex, Gemini, OpenCode, or another MCP
+host. Only grant operations already supported and appropriate to the project.
+The coordinator prints the client credential once; transfer it through a trusted
+local channel to the gateway's dedicated account. Do not paste it into an agent
+prompt or commit it. On the gateway host:
+
+```sh
+install -d -m 700 "$HOME/.config/victor-agent"
+umask 077
+read -rsp 'Proposal credential: ' TOKEN; printf '\n'
+printf '%s\n' "$TOKEN" > "$HOME/.config/victor-agent/project-a.token"
+unset TOKEN
+```
+
+Keep the token file on an owner-controlled account. A gateway and coding agent
+running as the same OS user are not an isolation boundary; for untrusted code use
+a separate account/sandbox with no access to the token or coordinator admin socket.
+
+From a trusted checkout of VictorLinux on a Python 3.11+ host:
+
+```sh
+python3 -m venv .venv-agent
+.venv-agent/bin/python -m pip install -r fleet/agent-gateway-requirements.txt
+```
+
+The SDK is optional and is not installed in the base OS or fleet scheduler.
+The direct dependency is pinned; transitive dependencies are not hash-locked yet.
+Review them before deployment.
+
+Configure your MCP host to launch this stdio command using absolute paths:
+
+```json
+{
+  "command": "/absolute/VictorLinux/.venv-agent/bin/python",
+  "args": ["-m", "victorfleet.agent_gateway"],
+  "env": {
+    "PYTHONPATH": "/absolute/VictorLinux/fleet",
+    "VICTOR_AGENT_URL": "https://127.0.0.1:8443",
+    "VICTOR_AGENT_CERT_SHA256": "REPLACE_WITH_OWNER_VERIFIED_CERTIFICATE_FINGERPRINT",
+    "VICTOR_AGENT_PROJECT": "project-a",
+    "VICTOR_AGENT_CREDENTIAL_FILE": "/absolute/private/project-a.token"
+  }
+}
+```
+
+This is a generic stdio configuration example, not a tested per-host config.
+Use the actual coordinator port and a separately verified SHA-256 **DER
+certificate** fingerprint (the same value the existing Linux worker uses);
+do not trust a fingerprint obtained solely from the untrusted connection.
+Private IPs only; no DNS, arbitrary URL, public listener or redirect. Certificate
+pin is checked before sending headers or payload. On pin change, stop and verify
+with the owner. Do not weaken TLS or open the coordinator to the public internet.
+
+## Exposed tools
+
+| Tool | Semantics |
+|---|---|
+| submit_proposal(request_id, spec) | Propose a bounded DAG using the existing client API; never approve or run it directly. |
+| get_proposal_status(plan_id) | Read only this client's plan state and job metadata. |
+| withdraw_proposal(plan_id) | Withdraw an unapproved proposal owned by this client. |
+
+Example spec: {"title":"Hash workflow","jobs":[{"key":"hash","op":"hash_files"}]}.
+This tests proposal submission only; execution of hash_files requires an
+authorized input artifact, which this API does not stage. Save request_id and
+the complete spec before sending; repeat the identical request after uncertain
+outcomes, never generate a new ID for an uncertain submission. A successful
+submission is **proposed**, not executed. Review/approve locally using
+`victor-fleet review PLAN_ID` and `victor-fleet approve PLAN_ID`.
+Revoke with `victor-fleet clients revoke CLIENT_ID`. No model can grant itself
+permissions, approve work, invoke arbitrary shell or GitHub mutations.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s fleet/tests -p 'test_agent_gateway.py' -v
+VICTOR_TEST_MCP=1 .venv-agent/bin/python -m unittest discover -s fleet/tests -p 'test_agent_gateway.py' -v
+```
+
+Real local HTTPS/SQLite integration tests and optional SDK tool tests are added.
+CI must pass before merge; physical-host and real third-party agent tests are
+not yet established.
+
+## Remaining stages (not implemented here)
+
+1. Define typed development operations and dedicated Linux worker executor:
+   isolated worktrees, trusted repository allowlists, no root, resource limits,
+   credential isolation, explicit network policy, timeouts and cancellation.
+2. Add provider-neutral worker adapter contract with capability/version probing,
+   native session IDs, bounded logs/results and test doubles; implement Codex,
+   Claude Code, Gemini CLI, OpenCode and additional approved adapters individually.
+3. Add project-scoped shared context and agent handoff/review, with provenance
+   and access controls. Use the coordinator's existing dependency and attempt
+   fencing rather than separate queues.
+4. Connect VictorBots and DroidCommand clients to the scoped coordinator API;
+   integrate GitHub PR/check operations under separately scoped credentials.
+5. Validate CI-gated merges, interrupted jobs, cross-agent conflicts, live
+   stdio compatibility, and optional A2A/ACP adapters. Keep NexaFlow out of scope.

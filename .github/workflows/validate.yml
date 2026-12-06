@@ -48,6 +48,11 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p "test_shell_verify.py"
       - name: Fleet client API regression (TLS and SQLite)
         run: python3 -m unittest discover -s fleet/tests -p 'test_client_api.py' -v
+      - name: Agent gateway regression and MCP SDK smoke
+        run: |
+          python3 -m venv "$RUNNER_TEMP/victor-agent-venv"
+          "$RUNNER_TEMP/victor-agent-venv/bin/python" -m pip install -r fleet/agent-gateway-requirements.txt
+          VICTOR_TEST_MCP=1 "$RUNNER_TEMP/victor-agent-venv/bin/python" -m unittest discover -s fleet/tests -p 'test_agent_gateway.py' -v
       - name: Portable node and installer preflight tests
         run: |
           python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
