@@ -17,7 +17,7 @@ Works on its own; fleet integration (droidcommand-AI) is optional
 
 </div>
 
-VictorLinux boots a PC from a USB drive, or from an ISO exposed by [Victorious Flash](https://github.com/Victorious93/victorious-flash) on a supported rooted Android phone.
+VictorLinux is designed to boot a PC from a USB drive, or from an ISO exposed by [Victorious Flash](https://github.com/Victorious93/victorious-flash) on a supported rooted Android phone. See the [hardware boot checklist](docs/BOOT_CHECKLIST.md) for what is not yet verified.
 Inference runs on the **PC's** hardware, with no telemetry, no automatic downloads and no cloud fallback.
 
 [Storage](#use-the-storage-you-already-own) · [Install](#install--download) · [Build](#build-from-source) · [Editions](#choose-an-edition) · [Boot media](#boot-media) · [Capacity & filesystems](#capacity-and-filesystems) · [Troubleshooting](#troubleshooting) · [Manual](docs/MANUAL.md) · [Docs](#documentation) · [Status](#status-and-testing)
@@ -133,7 +133,7 @@ FAT32 refuses single files of 4 GiB or more *before* a copy starts. Details, beh
 | Method | Status |
 |---|---|
 | **USB stick, raw hybrid image + `VICTORDATA`** (`make-usb.sh`, default) | UEFI + BIOS; layout planner and GPT path tested on loop devices and in QEMU with a generic test image; the VictorLinux ISO on real hardware is **not** verified |
-| **USB stick written by [Victorious Flash](https://github.com/Victorious93/victorious-flash)** (desktop or Android OTG) | Works for ordinary media; Flash has **not** been updated for drives above 2 TiB ([what is needed](docs/flash-companion-changes.md)) |
+| **USB stick written by [Victorious Flash](https://github.com/Victorious93/victorious-flash)** (desktop or Android OTG) | Raw ISO write only; Flash does **not** create `VICTORDATA` and does not support targets above 2 TiB. Use the native VictorLinux media tool for persistent boot media ([comparison](docs/BOOT_CHECKLIST.md#victorious-flash-writing-a-stick-or-booting-from-a-phone)). |
 | **Phone as read-only boot medium** (rooted Android, USB gadget) | Unchanged. Persistence comes from a **separate** writable drive; any ext4/btrfs/xfs volume can be the state drive |
 | Ventoy (`--layout ventoy`) | Optional. An earlier UEFI boot failure with this ISO is **unresolved** |
 | Flash's no-root HTTP/EFI path | Ubuntu/casper only; **not supported** for VictorLinux |
