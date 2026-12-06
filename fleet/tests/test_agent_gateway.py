@@ -86,7 +86,7 @@ class GatewayIntegration(unittest.TestCase):
         with self.assertRaises(GatewayError):
             ProposalClient("https://8.8.8.8:443", self.pin, "p1", "x" * 32)
         with patch.object(one, "_request") as request:
-            for path in ("../approve", "abc/withdraw", "", "%2F"):
+            for path in ("../approve", "abc/withdraw", "", "%2F", "a" * 32, "plan-" + "a" * 12 + "/withdraw"):
                 with self.assertRaises(GatewayError):
                     one.status(path)
             with self.assertRaises(GatewayError):
@@ -121,6 +121,13 @@ class GatewayIntegration(unittest.TestCase):
             result = await server.call_tool("submit_proposal", {"request_id": "sdk-id", "spec": self.spec})
             self.assertFalse(result.is_error)
             self.assertEqual(result.structured_content["state"], "proposed")
+            plan_id = result.structured_content["plan"]
+            status = await server.call_tool("get_proposal_status", {"plan_id": plan_id})
+            self.assertFalse(status.is_error)
+            self.assertEqual(status.structured_content["plan"], plan_id)
+            withdrawn = await server.call_tool("withdraw_proposal", {"plan_id": plan_id})
+            self.assertFalse(withdrawn.is_error)
+            self.assertEqual(withdrawn.structured_content["state"], "cancelled")
         asyncio.run(check())
 
 
