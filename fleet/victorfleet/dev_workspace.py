@@ -76,9 +76,11 @@ def prepare(root, source, commit, task):
     source = Path(source).expanduser().resolve(strict=True)
     if not source.is_dir() or source == Path("/") or source == Path.home().resolve():
         raise WorkspaceError("Choose a trusted dedicated local Git repository")
-    root = _private_root(Path(root).expanduser())
-    if root == source or root in source.parents or source in root.parents:
+    root_path = Path(root).expanduser()
+    resolved = root_path.resolve()
+    if resolved == source or resolved in source.parents or source in resolved.parents:
         raise WorkspaceError("Source repository and workspace root must be separate")
+    root = _private_root(root_path)
     # Unique directory per attempt, never overwrite or reuse a previous checkout.
     job = Path(tempfile.mkdtemp(prefix=task + "-", dir=root))
     checkout, home, template = job / "checkout", job / "home", job / "empty-template"
