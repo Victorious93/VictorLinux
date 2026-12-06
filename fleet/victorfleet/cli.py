@@ -225,7 +225,66 @@ def cmd_mic(a):
     return show({k: r[k] for k in ("id", "device_id", "provider", "state")})
 
 
+
+_DRAFT_READINESS = {
+    "ready": "Owner review is still required on the phone.",
+    "offline": "Open DroidCommand-AI on the phone and check its connection.",
+    "disabled": "Enable the phone in the fleet list.",
+    "paused": "Resume the phone in the fleet list.",
+    "revoked": "Pair the phone again only if it should be trusted.",
+    "permission_needed": "Review the Drafts grant in VictorSMS Connected apps.",
+    "owner_interaction_required": "Open VictorSMS and complete the owner action.",
+    "not_installed": "Install VictorSMS and pair it with DroidCommand-AI.",
+    "untrusted": "Verify the app certificate before re-pairing.",
+    "version_outdated": "Check for compatible DroidCommand-AI and VictorSMS builds.",
+    "not_supported": "Check that DroidCommand-AI reports the messaging worker capability.",
+    "unavailable": "Review the phone's companion status.",
+    "unknown": "No recognized messaging readiness was reported.",
+}
+_DRAFT_STATES = ("pending", "received", "declined", "submitted", "failed", "unknown")
+
+
+def message_doctor(device, channel, api=call, output=print):
+    """Report draft handoff readiness without creating, retrying, or sending a draft."""
+    rows = api("GET", "/status")["devices"]
+    selected = [d for d in rows if (d["id"] == device if device else d.get("state") == "paired")]
+    if not selected:
+        output("No matching paired phone. Run victor-fleet devices to check pairing.")
+        return 2
+
+    # The admin list is bounded to the latest 50 rows. Never print the remote
+    # detail field, content hash, recipient counts, identifiers, or other raw rows.
+    drafts = api("GET", "/drafts")
+    channels = (channel,) if channel else ("sms", "email")
+    ready = True
+    for dev in selected:
+        output(dev["id"])
+        for ch in channels:
+            feat = (dev.get("features") or {}).get("messaging_" + ch) or {}
+            state = feat.get("state")
+            if dev.get("state") != "paired":
+                state = "revoked"
+            elif not dev.get("enabled"):
+                state = "disabled"
+            elif dev.get("paused"):
+                state = "paused"
+            elif not dev.get("connected"):
+                state = "offline"
+            if state not in _DRAFT_READINESS:
+                state = "unknown"
+            ready = ready and state == "ready"
+            output(f"  {ch}: {state} — {_DRAFT_READINESS[state]}")
+            counts = {k: 0 for k in _DRAFT_STATES}
+            for row in drafts:
+                if row.get("device_id") == dev["id"] and row.get("channel") == ch:
+                    counts[row["state"] if row.get("state") in counts else "unknown"] += 1
+            output("    Recent draft states: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+    output("Counts use the latest 50 drafts fleet-wide. Submitted is not delivery confirmation.")
+    return 0 if ready else 3
+
+
 def cmd_message(a):
+    if a.mcmd == "doctor": return message_doctor(a.device, a.channel)
     import base64, mimetypes
     if a.mcmd == "list": return show(call("GET", "/drafts"))
     if a.mcmd == "status": return show(call("GET", f"/drafts/{a.draft}"))
@@ -301,6 +360,9 @@ def main(argv=None):
         if ch == "email":
             d.add_argument("--cc", action="append", default=[]); d.add_argument("--bcc", action="append", default=[]); d.add_argument("--subject", default="")
             d.add_argument("--account", help="sending account hint; the phone's owner picks the identity"); d.add_argument("--attach", action="append", default=[])
+    md = msp.add_parser("doctor", help="check pairing, live draft handoff grants, and recent review states without sending")
+    md.add_argument("--device", help="check one device ID; defaults to paired phones")
+    md.add_argument("--channel", choices=("sms", "email"), help="check one channel; defaults to both")
     mst = msp.add_parser("status"); mst.add_argument("draft"); msp.add_parser("list"); mre = msp.add_parser("retry"); mre.add_argument("draft")
     a = ap.parse_args(argv)
 
@@ -332,7 +394,7 @@ def main(argv=None):
     elif a.cmd == "terminal": sys.exit(cmd_terminal(a))
     elif a.cmd == "exec": sys.exit(cmd_exec(a))
     elif a.cmd == "verify-shell": return cmd_verify_shell(a)
-    elif a.cmd == "message": cmd_message(a)
+    elif a.cmd == "message": return cmd_message(a)
     elif a.cmd == "mic": return cmd_mic(a)
     elif a.cmd in ("pause", "resume", "enable", "disable", "revoke", "unpair"): show(call("POST", f"/devices/{a.device}/{a.cmd}"))
     elif a.cmd == "config":
