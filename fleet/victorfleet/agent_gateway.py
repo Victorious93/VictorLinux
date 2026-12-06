@@ -13,7 +13,8 @@ from .protocol import ID_RE
 
 MAX_REQUEST = 128 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
-PLAN_ID = re.compile(r"[0-9a-f]{32}")
+# Match the coordinator-generated ID, not the underlying UUID.
+PLAN_ID = re.compile(r"plan-[0-9a-f]{12}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{16,256}")
 
 
@@ -142,19 +143,19 @@ def build_server(client):
     from mcp.server import MCPServer
     server = MCPServer("VictorLinux Agent Gateway", version="0.1.0")
 
-    @server.tool()
-    def submit_proposal(request_id: str, spec: dict) -> dict:
+    @server.tool(structured_output=True)
+    def submit_proposal(request_id: str, spec: dict) -> dict[str, object]:
         """Propose a scoped job DAG. Owner review is mandatory. Persist request_id before
         calling; after uncertainty retry only the exact same request. Never implies execution."""
         return client.submit(request_id, spec)
 
-    @server.tool()
-    def get_proposal_status(plan_id: str) -> dict:
+    @server.tool(structured_output=True)
+    def get_proposal_status(plan_id: str) -> dict[str, object]:
         """Read the state of a proposal belonging to this client only."""
         return client.status(plan_id)
 
-    @server.tool()
-    def withdraw_proposal(plan_id: str) -> dict:
+    @server.tool(structured_output=True)
+    def withdraw_proposal(plan_id: str) -> dict[str, object]:
         """Withdraw your own still-proposed plan. Cannot cancel approved work."""
         return client.withdraw(plan_id)
 
