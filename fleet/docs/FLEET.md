@@ -211,6 +211,15 @@ outcome in time). A retry re-offers the *same* draft id and hash; the phone de-d
 Bodies, subjects, recipients and attachments live in memory until an outcome is known and are never stored or logged
 (only id, device, channel, recipient count, hash, state).
 
+Before preparing any draft, run `victor-fleet message doctor --device DEVICE_ID`. Add
+`--channel sms` or `--channel email` to check just that grant. It reports whether the paired
+DroidCommand-AI worker currently exposes the VictorSMS draft handoff, plus counts by review state
+from the last 50 drafts fleet-wide. It never creates, retries, or sends a draft. Exit **0** means
+all selected channels are ready for handoff, **2** means no matching device, and **3** means
+at least one channel is not ready. **Ready** does not prove carrier delivery, and **submitted**
+is not proof of delivery. VictorBots remains an Android-side participant; this coordinator
+check does not exercise bot behavior or verify actual Android app installation.
+
 VERIFIED (this repo, `fleet/tests/test_terminal_messaging.py`, simulated phone with a real pty/subprocess): relay in/out/resize/Ctrl-C/exit,
 denial, binding mismatch, input-before-approval dropped, revocation mid-session, disconnect without replay, duplicate-chunk de-dup,
 non-redelivery, expiry, contents absent from DB and events, one-shot output/exit status from the *selected* host, drafts
