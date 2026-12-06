@@ -88,14 +88,26 @@ class DraftHub:
             self.store.event("draft_delivery_offered", device_id=r["device_id"], detail=did, db=db)
 
     def retry(self, did):
-        """Re-offer the same draft (same id, same hash). Allowed only while nothing is known to have happened on the phone."""
-        r = self._row(did)
-        if r["state"] not in ("pending", "unknown"):
-            raise ProtocolError("bad_request", f"draft is {r['state']}; nothing to retry")
-        with self.store.tx() as db:
-            db.execute("UPDATE drafts SET state='pending', detail='re-offered', updated_ms=? WHERE id=?", (self._ms(), did))
-        self._deliver(did)
-        return self.public(self._row(did))
+        """Re-offer the same id and hash only while payload and current phone permission still exist."""
+        with self.lock:
+            r = self._row(did)
+            if r["state"] not in ("pending", "unknown"):
+                raise ProtocolError("bad_request", f"draft is {r['state']}; nothing to retry")
+            if did not in self.content:
+                raise ProtocolError("bad_request", "draft content is no longer held; create a new draft")
+            dev = self.store.one("SELECT * FROM devices WHERE id=?", (r["device_id"],))
+            if not dev or dev["state"] != "paired":
+                raise ProtocolError("unknown_job", "target is not a paired device")
+            feat = self.coord.features(dev)["messaging_" + r["channel"]]
+            if feat["state"] != "ready":
+                raise ProtocolError("capability_missing", f"{feat['state']}: {feat['detail']}")
+            with self.store.tx() as db:
+                changed = db.execute("UPDATE drafts SET state='pending', detail='re-offered', updated_ms=? "
+                                     "WHERE id=? AND state IN ('pending','unknown')", (self._ms(), did))
+                if changed.rowcount != 1:
+                    raise ProtocolError("bad_request", "draft state changed; nothing to retry")
+            self._deliver(did)
+            return self.public(self._row(did))
 
     def on_status(self, dev, p):
         r = self._row(p["draft_id"])
