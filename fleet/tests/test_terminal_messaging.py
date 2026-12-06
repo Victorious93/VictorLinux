@@ -420,6 +420,39 @@ class TestCli(TermBase):
         self.wait(lambda: json.loads(self.run_cli("message", "status", did).stdout)["state"] == "received")
         self.assertEqual(w.submitted, [])
 
+    def test_message_doctor_is_read_only_and_sanitizes_draft_state(self):
+        from victorfleet.cli import message_doctor
+        calls, output = [], []
+        def api(method, path):
+            calls.append((method, path))
+            if path == "/status":
+                features = {"messaging_sms": {"state": "ready"},
+                            "messaging_email": {"state": "not_installed", "detail": "secret-details"}}
+                return {"devices": [
+                    dict(id="dev-a", state="paired", enabled=True, connected=True, features=features),
+                    dict(id="dev-b", state="paired", enabled=True, connected=False, features=features)]}
+            return [dict(device_id="dev-a", channel="sms", state="received", id="secret-draft",
+                         recipients=1, content_hash="secret-hash"),
+                    dict(device_id="dev-b", channel="sms", state="submitted")]
+        self.assertEqual(message_doctor("dev-a", "sms", api, output.append), 0)
+        self.assertEqual(calls, [("GET", "/status"), ("GET", "/drafts")])
+        self.assertIn("received=1", "\n".join(output))
+        self.assertNotIn("secret-", "\n".join(output))
+        self.assertNotIn("dev-b", "\n".join(output))
+        self.assertIn("submitted=0", "\n".join(output))
+        self.assertEqual(message_doctor("dev-b", "sms", api, output.append), 3)
+        self.assertIn("sms: offline", "\n".join(output))
+        self.assertEqual(message_doctor("dev-missing", "sms", api, output.append), 2)
+
+    def test_message_doctor_real_coordinator_with_simulated_phone(self):
+        w = self.phone()
+        r = self.run_cli("message", "doctor", "--device", w.device_id, "--channel", "email")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("email: ready", r.stdout)
+        self.assertIn("received=0", r.stdout)
+        self.assertEqual(w.submitted, [])
+        self.assertEqual(self.coord.drafts.list(), [])
+
     def test_cli_devices_show_features(self):
         w = self.phone()
         st = json.loads(self.run_cli("devices").stdout)
