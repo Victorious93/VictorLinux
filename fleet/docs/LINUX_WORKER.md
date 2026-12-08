@@ -24,8 +24,9 @@ Replace the example IP, port and fingerprint with the primary PC's actual values
 | `linux.hardware` | `{}` | CPU/RAM/GPU PCI IDs and root filesystem inventory |
 | `linux.hash_text` | `{"text":"example"}` (max 16 KiB UTF-8) | SHA-256 and byte count |
 | `linux.hash_file` | `{"path":"relative/file.txt"}` | SHA-256 and byte count (optional workspace, 16 MiB maximum, no symlink or hardlink traversal) |
+| `inference.linux_chat` | see [Local model inference](#local-model-inference-opt-in) | Generated text, finish reason, token usage, elapsed time, SHA-256 of the text (opt-in only) |
 
-All operations are read-only. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload, model inference or development builds are supported by this worker yet. GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
+All operations are read-only. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload or development builds are supported by this worker yet. Model inference is available only when the owner turns it on (below). GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
 
 Example plan to submit on the coordinator:
 
@@ -38,12 +39,53 @@ Example plan to submit on the coordinator:
 
 Save to a file, then use `victor-fleet submit FILE`, review and approve the returned plan, and inspect the report. Multiple enrolled Linux peers can be selected by the existing least-loaded scheduler or explicit device pin. No additional coordinator or queue is introduced.
 
+## Local model inference (opt-in)
+
+Off by default. The owner turns it on for one local llama.cpp server and one model when starting the worker:
+
+```sh
+victor-linux-worker run --inference-endpoint http://127.0.0.1:18081 --inference-model YOUR_MODEL_ID \
+    [--inference-max-tokens 512] [--inference-timeout 120] [--inference-key-file ~/.config/victor/llama.key]
+```
+
+- **Endpoint:** plain HTTP on a loopback IP with an explicit port only (`127.0.0.1` or `[::1]`). On the Arch edition the Control Center's llama.cpp upstream listens on `127.0.0.1:18081`; on Debian/Pi use the port from the AI settings (default 8080). Remote hosts, host names and TLS endpoints are refused, so a job can never make the worker reach another machine.
+- **Model:** use the id exactly as `curl http://127.0.0.1:PORT/v1/models` lists it. The worker refuses to start if the server does not list it, re-checks every 30 s, and only advertises `inference.linux_chat` while the model is listed. Jobs cannot pick another model, and the worker never downloads or loads models.
+- **Key file:** only if the server was started with `--api-key-file`. It must be a regular file you own with mode 0600.
+- **Limits:** `--inference-max-tokens` (1..8192, default 512) caps every job; `--inference-timeout` (5..900 s, default 120) is the wall-clock limit per job, shortened further by the job's own deadline. Output is cut at 64 KiB of text (`truncated: true`, `finish_reason: "output_cap"`).
+
+Job arguments (anything else is refused before the model is called):
+
+| Key | Required | Meaning |
+|---|---|---|
+| `messages` | yes | 1..32 `{"role": "system"\|"user"\|"assistant", "content": "text"}`, at least one non-empty user message, 48 KiB total |
+| `max_tokens` | no | 1..the worker's cap (default: 256 or the cap, whichever is lower) |
+| `temperature` | no | 0..2 |
+| `seed` | no | 0..2^31-1 |
+| `model` | no | must equal the owner-selected model |
+| `estimated_bytes`, `min_ai_budget_bytes` | no | scheduler hints (see [VICTORIOUSOS_RESOURCES.md](VICTORIOUSOS_RESOURCES.md)); never sent to the model |
+
+No tools, function calling, grammars, URLs, images or MCP options are accepted or forwarded. Example plan:
+
+```json
+{"title":"Summarise","jobs":[{"key":"ask","op":"inference.linux_chat","idempotent":true,
+  "args":{"messages":[{"role":"user","content":"Summarise: ..."}],"max_tokens":200,"temperature":0.2}}]}
+```
+
+Behaviour:
+
+- Generation runs on a background thread and is streamed, so the worker keeps heartbeating (the coordinator lease stays alive) and a coordinator **cancel** closes the stream at once. `llama-server` is expected to stop generating when the client disconnects; the optional `RealLlamaServerTests` (set `VICTOR_LLAMA_SERVER` and `VICTOR_LLAMA_MODEL`) checks this against a real server.
+- Revocation, a certificate-pin change, Ctrl-C or any fatal worker error also stops the generation.
+- A worker that stops mid-generation does **not** rerun it on restart: it reports `internal` with `side_effects: "none"`, and the coordinator's normal retry policy decides.
+- Failures are reported as `executor_unavailable` (server down or model gone), `deadline_exceeded` (time limit) or `permission_denied` (arguments outside policy). Server error bodies are not forwarded, so prompts are not echoed into error messages.
+- One job at a time (`max_concurrent` stays 1). The Linux worker does not yet report `vos_resources`, so the coordinator places its inference jobs by the legacy checks only; a GPU or RAM size is not proof the model fits.
+- **Privacy:** prompts and generated text are stored in the worker's private journal and the coordinator database like any job arguments and results. Don't send secrets.
+
 ## Recovery and limits
 
 The worker persists incoming assignment records and outgoing messages in its own SQLite WAL journal, waits for the coordinator ACK receipt before executing, and commits a result before sending it. Completed attempts aren't rerun; a crash before the local result commit can repeat a bounded read. No exactly-once execution is claimed. Cancellation received before execution prevents it; synchronous short reads cannot be interrupted by a new network message until the read returns. Pending messages survive a restart; stale/expired attempts fail rather than execute. Network outages retry with bounded polling; authorization or pin failures stop the worker. Ctrl-C stops polling. The coordinator may see a stopped worker as online until its existing timeout expires. Revoke the device from the primary PC when retiring a USB or if the media is lost. Do not erase its journal and reuse the identity. An authorized owner can stop the process and revoke before provisioning a replacement.
 
-Local journals retain assignment and result records; do not put sensitive prompts or secrets in jobs. A retention/rotation workflow is still needed for long-running use. This implementation is foreground-only. Next steps: bounded local model inference with explicit model/endpoint selection, cancellable build jobs in an isolated workspace, authenticated artifacts, per-platform UI indicators, and hardware acceptance on the actual private fleet.
+Local journals retain assignment and result records; do not put sensitive prompts or secrets in jobs. A retention/rotation workflow is still needed for long-running use. This implementation is foreground-only. Next steps: `vos_resources` telemetry for the Linux worker, cancellable build jobs in an isolated workspace, authenticated artifacts, per-platform UI indicators, and hardware acceptance on the actual private fleet.
 
 ## Verification
 
-CI runs unit tests plus a real TLS/SQLite coordinator integration with two independent Linux worker identities, approval, execution, durable result recovery, pin refusal, cancellation and revocation. These tests run on the CI runner; they do not demonstrate physical multi-PC networking, automatic worker startup or real inference/build jobs. Do not claim a production distributed AI fleet until the remaining integrations and hardware acceptance gates pass.
+CI runs unit tests plus a real TLS/SQLite coordinator integration with two independent Linux worker identities, approval, execution, durable result recovery, pin refusal, cancellation and revocation. `test_linux_inference.py` adds the inference policy, a fake streaming llama.cpp server (chunked SSE, as llama-server sends it), cancellation, deadlines, output caps, restart without replay and revocation against the real coordinator. These tests run on the CI runner; they do not demonstrate physical multi-PC networking, automatic worker startup, real GPU inference or build jobs. Do not claim a production distributed AI fleet until the remaining integrations and hardware acceptance gates pass.
