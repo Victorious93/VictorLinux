@@ -1,4 +1,4 @@
-"""Unprivileged Linux fleet worker: fixed, opt-in read-only operations."""
+"""Unprivileged Linux fleet worker: fixed, opt-in read-only operations and optional local-model inference."""
 import argparse
 import base64
 import fcntl
@@ -21,6 +21,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 from . import node, persistence
+from . import linux_inference as li
 from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
@@ -142,10 +143,12 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
-def capabilities(workspace=None):
+def capabilities(workspace=None, inference_ready=False):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
     if workspace is not None:
         ops[OPS[2]] = {"available": True, "granted": True}
+    if inference_ready:     # only while the owner-selected local model is actually listed by its server
+        ops[li.OP] = {"available": True, "granted": True}
     return {"operations": ops, "root": {"available": False, "granted": False},
             "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
             "platform": "linux"}
@@ -228,15 +231,69 @@ def enroll(j, url, pin, name, secret):
     j.put({"url": url, "fingerprint": transport.pin, "device_id": p["device_id"], "credential": p["credential"]})
     return p["device_id"]
 
+INFERENCE_PROBE_S = 30
+FAIL_CODES = {li.InferenceDeadline: "deadline_exceeded", li.InferenceUnavailable: "executor_unavailable"}
+
 class Worker:
-    def __init__(self, j, transport, device, workspace=None):
+    def __init__(self, j, transport, device, workspace=None, inference=None):
         self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
+        self.inference = inference          # li.Policy chosen by the owner, or None (default: no inference)
+        self.inference_ready = False
+        self.next_probe = 0.0
+        self.active = None                  # the one background inference run, if any
         self.revoked = False
         self.started = False
+        self.recovered = False
+
+    def caps(self):
+        return capabilities(self.workspace, self.inference_ready)
 
     def running(self):
         return [{"job_id": r["job"], "attempt": r["n"]} for r in
-                self.j.db.execute("SELECT job,n FROM attempts WHERE status IN ('pending','ready','result')")]
+                self.j.db.execute("SELECT job,n FROM attempts WHERE status IN ('pending','ready','running','result')")]
+
+    def _recover(self):
+        """An inference that was running when the worker stopped is reported failed, never silently rerun.
+        It had no side effects, so the coordinator may retry it on its own terms."""
+        with self.j.db:
+            for r in self.j.db.execute("SELECT job,n FROM attempts WHERE status='running'").fetchall():
+                self.j.queue(self.device, "fail", {"job_id": r["job"], "attempt": r["n"], "side_effects": "none",
+                    "error": {"code": "internal", "message": "Worker stopped during inference; not rerun locally"}})
+                self.j.db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=?", (r["job"], r["n"]))
+        self.recovered = True
+
+    def _probe(self):
+        if self.inference is None or self.active is not None or time.monotonic() < self.next_probe:
+            return
+        self.next_probe = time.monotonic() + INFERENCE_PROBE_S
+        ready = li.model_available(self.inference)
+        if ready != self.inference_ready:
+            self.inference_ready = ready
+            self.started = False            # re-send hello so the coordinator sees the live capability
+
+    def _finish_active(self):
+        a = self.active
+        if a is None or not a["run"].done():
+            return
+        self.active = None
+        run, (kind, value) = a["run"], a["run"].outcome
+        base = {"job_id": a["job"], "attempt": a["n"]}
+        db = self.j.db
+        with db:
+            if run.cancelled() and kind != "ok":
+                self.j.queue(self.device, "cancel_ack", dict(base, state="stopped"))
+                db.execute("UPDATE attempts SET status='cancelled' WHERE job=? AND n=? AND status='running'", (a["job"], a["n"]))
+                return
+            if kind == "ok":
+                self.j.queue(self.device, "complete", dict(base, result=value))
+                if run.cancelled():
+                    self.j.queue(self.device, "cancel_ack", dict(base, state="completed_before_cancel"))
+            else:
+                known = isinstance(value, li.InferenceError)
+                self.j.queue(self.device, "fail", dict(base, side_effects="none", error={
+                    "code": FAIL_CODES.get(type(value), "internal"),
+                    "message": str(value)[:200] if known else "Inference failed"}))
+            db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=? AND status='running'", (a["job"], a["n"]))
 
     def receive(self, msg):
         validate_envelope(msg, expect_sender="coordinator")
@@ -264,6 +321,10 @@ class Worker:
                 elif row["status"] in ("pending","ready"):
                     db.execute("UPDATE attempts SET status='cancelled' WHERE job=? AND n=?", (job,n))
                     self.j.queue(self.device,"cancel_ack",dict(base,state="stopped"))
+                elif row["status"] == "running":
+                    # Stop the stream; the cancel_ack (or a complete that won the race) is sent when the run ends.
+                    if self.active is not None and (self.active["job"], self.active["n"]) == (job, n):
+                        self.active["run"].abort()
                 elif row["status"] in ("result","done"):
                     self.j.queue(self.device,"cancel_ack",dict(base,state="completed_before_cancel"))
             elif row and row["assignment"] is not None and json.loads(row["assignment"]) != p:
@@ -272,18 +333,34 @@ class Worker:
         db.execute("INSERT INTO incoming VALUES(?)", (msg["msg_id"],))
 
     def cycle(self):
+        try:
+            self._cycle()
+        except ConnectionLost:
+            raise                           # transient: a running generation continues and reports later
+        except BaseException:
+            if self.active is not None:     # revoked, pin change, Ctrl-C or a bug: stop the local generation too
+                self.active["run"].abort()
+            raise
+
+    def _cycle(self):
         db = self.j.db
         if self.revoked or self.j.identity().get("revoked"):
+            if self.active is not None:
+                self.active["run"].abort()
             raise WorkerError("Device was revoked")
+        if not self.recovered:
+            self._recover()
+        self._finish_active()
+        self._probe()
         if not self.started:
             with db:
-                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace),
+                self.j.queue(self.device, "hello", {"capabilities": self.caps(),
                     "app_version": "victor-linux-worker-1", "running": self.running()})
             self.started = True
         with db:
             # Keep one heartbeat in flight when disconnected.
             if not any(json.loads(r["body"])["type"] == "heartbeat" for r in db.execute("SELECT body FROM outgoing")):
-                self.j.queue(self.device, "heartbeat", {"device_state": capabilities(self.workspace)["device_state"]})
+                self.j.queue(self.device, "heartbeat", {"device_state": self.caps()["device_state"]})
         rows = db.execute("SELECT id,body FROM outgoing ORDER BY rowid LIMIT 32").fetchall()
         messages = [json.loads(r["body"]) for r in rows]
         sent = {m["msg_id"]: m for m in messages}
@@ -316,10 +393,13 @@ class Worker:
             for msg in reply["messages"]:
                 self.receive(msg)
         if self.revoked:
+            if self.active is not None:
+                self.active["run"].abort()
             raise WorkerError("Device was revoked")
         # Execute only after the coordinator has accepted the attempt ACK. All operations
         # are bounded read-only; a crash before committing a result may repeat a read.
-        row = db.execute("SELECT * FROM attempts WHERE status='ready' ORDER BY rowid LIMIT 1").fetchone()
+        # One job at a time (max_concurrent=1): nothing new starts while an inference runs.
+        row = None if self.active else db.execute("SELECT * FROM attempts WHERE status='ready' ORDER BY rowid LIMIT 1").fetchone()
         if row:
             p = json.loads(row["assignment"])
             result = {"job_id": row["job"], "attempt": row["n"]}
@@ -329,9 +409,12 @@ class Worker:
                         or p.get("deadline_ms") is not None and p["deadline_ms"] <= now
                         or p.get("fence") != row["n"]):
                     raise WorkerError("Attempt lease, deadline or fence invalid")
+                if p.get("op") == li.OP:
+                    self._start_inference(row, p, now)
+                    return
                 result["result"] = execute(p, self.workspace)
                 typ = "complete"
-            except (WorkerError, OSError, UnicodeError, ValueError, TypeError):
+            except (WorkerError, li.InferenceError, OSError, UnicodeError, ValueError, TypeError):
                 result.update(error={"code": "permission_denied", "message": "Read-only worker refused or could not complete operation"},
                               side_effects="none")
                 typ = "fail"
@@ -339,12 +422,45 @@ class Worker:
                 self.j.queue(self.device, typ, result)
                 db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=?", (row["job"], row["n"]))
 
+    def _start_inference(self, row, p, now_ms):
+        if (self.inference is None or not self.inference_ready or p.get("requires_root")
+                or p.get("ui_exclusive") or p.get("inputs")):
+            raise WorkerError("Inference is not enabled on this worker")
+        body = li.validate_args(p.get("args"), self.inference)
+        seconds = self.inference.timeout_s
+        if p.get("deadline_ms") is not None:
+            seconds = min(seconds, (p["deadline_ms"] - now_ms) / 1000)
+        with self.j.db:
+            self.j.db.execute("UPDATE attempts SET status='running' WHERE job=? AND n=? AND status='ready'", (row["job"], row["n"]))
+        run = li.Run(self.inference, body, time.monotonic() + seconds)
+        self.active = {"job": row["job"], "n": row["n"], "run": run}
+        run.start()
+
+def inference_policy(a):
+    if not a.inference_endpoint and not a.inference_model:
+        return None
+    if not (a.inference_endpoint and a.inference_model):
+        raise WorkerError("Inference needs both --inference-endpoint and --inference-model")
+    key = li.load_key(a.inference_key_file) if a.inference_key_file else None
+    policy = li.Policy(a.inference_endpoint, a.inference_model, key, a.inference_max_tokens, a.inference_timeout)
+    models = li.list_models(policy)
+    if a.inference_model not in models:
+        raise WorkerError("Model not served by the local endpoint. Available: " + ", ".join(models[:10]))
+    return policy
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="action", required=True)
     e = sub.add_parser("enroll")
     e.add_argument("--url", required=True); e.add_argument("--fingerprint", required=True); e.add_argument("--name", required=True)
     r = sub.add_parser("run"); r.add_argument("--workspace", type=Path)
+    r.add_argument("--inference-endpoint", help="opt-in: local llama.cpp server, e.g. http://127.0.0.1:18081 (loopback only)")
+    r.add_argument("--inference-model", help="the one model id (as listed by /v1/models) jobs may use")
+    r.add_argument("--inference-key-file", help="private file with the server's API key, if it requires one")
+    r.add_argument("--inference-max-tokens", type=int, default=li.DEFAULT_MAX_TOKENS * 2,
+                   help=f"per-job generation cap (1..{li.HARD_MAX_TOKENS}, default %(default)s)")
+    r.add_argument("--inference-timeout", type=int, default=li.DEFAULT_TIMEOUT_S,
+                   help=f"per-job wall-clock limit in seconds (5..{li.HARD_TIMEOUT_S}, default %(default)s)")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     j = None
@@ -372,8 +488,12 @@ def main(argv=None):
                 workspace = a.workspace.resolve(strict=True)
                 if not workspace.is_dir() or workspace == Path("/") or workspace == Path.home().resolve():
                     raise WorkerError("Choose a dedicated workspace, not the whole filesystem or home")
-            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace)
+            policy = inference_policy(a)
+            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, policy)
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
+            if policy:
+                print(f"Local inference enabled: model {policy.model}, at most {policy.max_tokens} tokens and "
+                      f"{policy.timeout_s}s per job. Prompts and outputs are stored in the worker journal.", flush=True)
             while True:
                 try:
                     w.cycle()
@@ -382,7 +502,7 @@ def main(argv=None):
         return 0
     except KeyboardInterrupt:
         return 0
-    except (WorkerError, OSError, ValueError, ProtocolError, sqlite3.Error, subprocess.SubprocessError) as e:
+    except (WorkerError, li.InferenceError, OSError, ValueError, ProtocolError, sqlite3.Error, subprocess.SubprocessError) as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 2
     finally:
