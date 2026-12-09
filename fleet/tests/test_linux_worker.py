@@ -48,6 +48,42 @@ class LinuxPolicyTests(unittest.TestCase):
             with self.assertRaises(lw.WorkerError):
                 lw.hash_workspace(p, "big")
 
+class LinuxJournalTests(unittest.TestCase):
+    def setUp(self):
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.j = lw.Journal(Path(tmp.name) / "journal")
+        self.addCleanup(self.j.close)
+
+    def add(self, job, status, lease):
+        body = None if lease is None else json.dumps({"lease_expires_ms": lease})
+        with self.j.db:
+            self.j.db.execute("INSERT INTO attempts VALUES(?,?,?,?)", (job, 1, status, body))
+
+    def test_prune_removes_only_old_finished_attempts(self):
+        now = 10 * lw.RETAIN_MS
+        for status in ("done", "abandoned", "cancelled"):
+            self.add("old-" + status, status, 1)
+        for status in ("pending", "ready", "result"):
+            self.add("open-" + status, status, 1)
+        self.add("recent", "done", now - lw.RETAIN_MS)
+        self.add("marker", "cancelled", None)
+        self.assertEqual(self.j.prune(now), 3)
+        left = {r["job"] for r in self.j.db.execute("SELECT job FROM attempts")}
+        self.assertEqual(left, {"open-pending", "open-ready", "open-result", "recent", "marker"})
+
+    def test_cancel_of_finished_without_result_is_answered(self):
+        worker = lw.Worker(self.j, None, "dev-1")
+        for status in ("cancelled", "abandoned"):
+            self.add("job-" + status, status, 1)
+            with self.j.db:
+                worker.receive(envelope("cancel", "coordinator", "dev-1",
+                                        {"job_id": "job-" + status, "attempt": 1, "reason": "test"}))
+        sent = [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
+        self.assertEqual([(m["type"], m["payload"]["state"]) for m in sent], [("cancel_ack", "not_running")] * 2)
+
 class LinuxIntegration(unittest.TestCase):
     def setUp(self):
         self.old_umask = os.umask(0o077)
