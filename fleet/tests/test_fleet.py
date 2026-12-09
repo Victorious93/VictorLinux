@@ -251,6 +251,43 @@ class TestRecovery(Base):
         self.assertEqual(self.job(pid, "d")["state"], "queued")
         self.assertEqual(denied.exchange()[1]["messages"], [])
 
+    def test_four_synthetic_phones_keep_independent_plans_running_after_revocation(self):
+        revoked, running, *remaining = [self.worker(name) for name in ("revoked", "running", "third", "fourth")]
+        self.coord.cfg["plan_approval"] = True
+
+        def approved_hash_plan(worker):
+            plan = self.plan([{"key": "hash", "op": "hash_files", "device": worker.device_id}])
+            self.coord.approve_plan(plan)
+            return plan
+
+        revoked_plan, running_plan = [approved_hash_plan(worker) for worker in (revoked, running)]
+        self.tick()
+        self._start(revoked, revoked_plan, "hash")
+        existing = self._start(running, running_plan, "hash")
+        self.coord.revoke_device(revoked.device_id)
+        self.assertEqual(revoked.exchange()[0], 401)
+        self.assertEqual(self.job(revoked_plan, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(revoked_plan, "hash")["result_json"])
+        self.assertEqual(self.job(running_plan, "hash")["state"], "running")
+
+        def finish(worker, plan, assignment, fixture):
+            digest = hashlib.sha256(fixture).hexdigest()
+            status, body = worker.exchange([worker.msg("complete", {
+                "job_id": assignment["job_id"], "attempt": assignment["attempt"],
+                "result": {"sha256": digest},
+            })])
+            self.assertEqual(status, 200, body)
+            self.assertTrue(body["results"][0]["ok"], body)
+            self.assertEqual(json.loads(self.job(plan, "hash")["result_json"]), {"sha256": digest})
+
+        finish(running, running_plan, existing, b"existing independent work")
+        for worker, fixture in zip(remaining, (b"third fixture", b"fourth fixture")):
+            plan = approved_hash_plan(worker)
+            self.tick()
+            finish(worker, plan, self._start(worker, plan, "hash"), fixture)
+        self.assertEqual(self.job(revoked_plan, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(revoked_plan, "hash")["result_json"])
+
     def test_lease_expiry_requeues_idempotent_and_fences_stale_worker(self):
         w1, w2 = self.worker("w1"), self.worker("w2")
         pid = self.plan([{"key": "a", "op": "hash_files", "idempotent": True, "max_attempts": 3, "device": w1.device_id}], )
