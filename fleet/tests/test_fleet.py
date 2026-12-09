@@ -197,6 +197,60 @@ class TestRecovery(Base):
         w.exchange(); a = w.take("assignment")[0]["payload"]
         w.exchange([w.msg("ack", {"job_id": a["job_id"], "attempt": a["attempt"]})]); return a
 
+    def test_four_synthetic_phones_keep_permissions_and_receipts_separate(self):
+        self.coord.cfg["plan_approval"] = True
+        a, b, c = [self.worker(name) for name in ("reconnect", "cancel", "finish")]
+        denied = self.worker("ungranted", ops={"hash_files": {"available": True, "granted": False}})
+        self.assertEqual(len({w.device_id for w in (a, b, c, denied)}), 4)
+        pid = self.plan([
+            {"key": "a", "op": "hash_files", "device": a.device_id, "idempotent": True, "max_attempts": 2},
+            {"key": "b", "op": "hash_files", "device": b.device_id},
+            {"key": "c", "op": "hash_files", "device": c.device_id},
+            {"key": "d", "op": "hash_files", "device": denied.device_id},
+        ])
+        self.tick()
+        self.assertEqual([self.job(pid, k)["state"] for k in "abcd"], ["queued"] * 4)
+        self.coord.approve_plan(pid)
+        self.tick()
+        self.assertEqual([self.job(pid, k)["state"] for k in "abcd"], ["assigned"] * 3 + ["queued"])
+        self.assertEqual(denied.exchange()[1]["messages"], [])
+
+        originals = [self._start(w, pid, k) for w, k in zip((a, b, c), "abc")]
+        self.assertEqual([x["job_id"] for x in originals], [f"{pid}.{k}" for k in "abc"])
+        self.assertEqual([self.job(pid, k)["state"] for k in "abc"], ["running"] * 3)
+        self.assertEqual(self.coord.cancel_job(f"{pid}.b"), "cancelling")
+        b.exchange()
+        stop = b.take("cancel")
+        self.assertEqual([(m["payload"]["job_id"], m["payload"]["attempt"]) for m in stop],
+                         [(f"{pid}.b", 1)])
+        b.exchange([b.msg("cancel_ack", {"job_id": f"{pid}.b", "attempt": 1, "state": "stopped"})])
+        self.assertEqual(self.job(pid, "b")["state"], "cancelled")
+        self.assertIsNone(self.job(pid, "b")["result_json"])
+
+        def complete(w, key, attempt, content):
+            digest = hashlib.sha256(content).hexdigest()
+            status, body = w.exchange([w.msg("complete", {"job_id": f"{pid}.{key}", "attempt": attempt,
+                                                         "result": {"sha256": digest}})])
+            self.assertEqual(status, 200, body)
+            return body["results"][0], digest
+
+        accepted, digest_c = complete(c, "c", 1, b"synthetic-c")
+        self.assertTrue(accepted["ok"])
+        a.hello(running=[])  # The paired simulator reconnected with no running task.
+        self.assertEqual((self.job(pid, "a")["state"], self.job(pid, "a")["attempts"]), ("assigned", 2))
+        stale, _ = complete(a, "a", 1, b"stale-attempt-must-not-replace-result")
+        self.assertEqual(stale["error"]["code"], "stale_attempt")
+        retry = next(m["payload"] for m in a.take("assignment") if m["payload"]["attempt"] == 2)
+        self.assertEqual(retry["job_id"], f"{pid}.a")
+        a.exchange([a.msg("ack", {"job_id": retry["job_id"], "attempt": 2})])
+        accepted, digest_a = complete(a, "a", 2, b"synthetic-a")
+        self.assertTrue(accepted["ok"])
+        self.assertEqual(json.loads(self.job(pid, "a")["result_json"]), {"sha256": digest_a})
+        self.assertEqual(json.loads(self.job(pid, "c")["result_json"]), {"sha256": digest_c})
+        self.assertEqual(self.job(pid, "b")["state"], "cancelled")
+        self.assertEqual(self.job(pid, "d")["state"], "queued")
+        self.assertEqual(denied.exchange()[1]["messages"], [])
+
     def test_lease_expiry_requeues_idempotent_and_fences_stale_worker(self):
         w1, w2 = self.worker("w1"), self.worker("w2")
         pid = self.plan([{"key": "a", "op": "hash_files", "idempotent": True, "max_attempts": 3, "device": w1.device_id}], )
