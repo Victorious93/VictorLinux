@@ -330,6 +330,45 @@ class TestRecovery(Base):
         r1 = w.exchange([m])[1]["results"][0]; r2 = w.exchange([m])[1]["results"][0]
         self.assertTrue(r1["ok"]); self.assertTrue(r2.get("duplicate"))
 
+    def test_four_synthetic_phones_preserve_revocation_after_restart(self):
+        revoked, allowed, *remaining = [self.worker(name) for name in ("revoked", "allowed", "third", "fourth")]
+        self.coord.cfg["plan_approval"] = True
+        first = self.plan([{"key": "hash", "op": "hash_files", "device": revoked.device_id}])
+        self.coord.approve_plan(first)
+        self.tick()
+        self._start(revoked, first, "hash")
+        self.coord.revoke_device(revoked.device_id)
+
+        fingerprint = self.svc.fingerprint
+        self.svc.stop()
+        self.svc = FleetService(self.dir, {"port": 0, "plan_approval": True}, clock=self.clock).start()
+        self.coord = self.svc.coord
+        self.assertEqual(self.svc.fingerprint, fingerprint)
+        for worker in (revoked, allowed, *remaining):
+            worker.port = self.svc.port
+
+        status, reply = revoked.hello()
+        self.assertEqual((status, reply["error"]["code"]), (401, "revoked"))
+        self.assertEqual(self.job(first, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(first, "hash")["result_json"])
+
+        for worker in (allowed, *remaining):
+            self.assertEqual(worker.hello()[0], 200)
+        second = self.plan([{"key": "hash", "op": "hash_files", "device": allowed.device_id}])
+        self.coord.approve_plan(second)
+        self.tick()
+        assignment = self._start(allowed, second, "hash")
+        expected = hashlib.sha256(b"synthetic fixture after restart").hexdigest()
+        status, reply = allowed.exchange([allowed.msg("complete", {
+            "job_id": assignment["job_id"], "attempt": assignment["attempt"],
+            "result": {"sha256": expected},
+        })])
+        self.assertEqual(status, 200, reply)
+        self.assertTrue(reply["results"][0]["ok"], reply)
+        self.assertEqual(json.loads(self.job(second, "hash")["result_json"]), {"sha256": expected})
+        self.assertEqual(self.job(first, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(first, "hash")["result_json"])
+
     def test_coordinator_restart_preserves_state(self):
         w = self.worker(); pid = self.plan([{"key": "a", "op": "hash_files"}, {"key": "b", "op": "hash_files", "deps": ["a"]}]); self.tick()
         self.svc.stop()
