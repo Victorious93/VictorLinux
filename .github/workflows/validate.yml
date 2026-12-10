@@ -64,6 +64,7 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p 'test_pc_dashboard.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_inference.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_linux_artifacts.py' -v
           python3 -m py_compile debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-control
           dest=$(mktemp -d)
           bash fleet/install.sh "$dest"
