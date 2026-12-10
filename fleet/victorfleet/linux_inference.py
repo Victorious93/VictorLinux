@@ -17,6 +17,8 @@ import threading
 import time
 import urllib.parse
 
+from .vos_resources import validate_vos_resources, ProtocolError as VosError
+
 OP = "inference.linux_chat"
 ROLES = ("system", "user", "assistant")
 MAX_MESSAGES = 32
@@ -32,6 +34,7 @@ MODEL_ID_MAX = 256
 # Scheduler hints the coordinator reads (vos_resources); accepted, never forwarded to the model server.
 SCHEDULER_KEYS = ("estimated_bytes", "min_ai_budget_bytes")
 ARG_KEYS = {"messages", "max_tokens", "temperature", "seed", "model"} | set(SCHEDULER_KEYS)
+DEFAULT_RESERVE_BYTES = 1024 * 1024 * 1024
 
 
 class InferenceError(RuntimeError):
@@ -78,7 +81,8 @@ def load_key(path):
 
 
 class Policy:
-    def __init__(self, url, model, key=None, max_tokens=DEFAULT_MAX_TOKENS * 2, timeout_s=DEFAULT_TIMEOUT_S):
+    def __init__(self, url, model, key=None, max_tokens=DEFAULT_MAX_TOKENS * 2, timeout_s=DEFAULT_TIMEOUT_S,
+                 reserve_bytes=DEFAULT_RESERVE_BYTES):
         self.host, self.port = parse_endpoint(url)
         if not isinstance(model, str) or not 1 <= len(model) <= MODEL_ID_MAX or any(ord(c) < 32 for c in model):
             raise InferenceError("Choose the model id exactly as the local server lists it")
@@ -86,7 +90,10 @@ class Policy:
             raise InferenceError(f"--inference-max-tokens must be 1..{HARD_MAX_TOKENS}")
         if type(timeout_s) is not int or not 5 <= timeout_s <= HARD_TIMEOUT_S:
             raise InferenceError(f"--inference-timeout must be 5..{HARD_TIMEOUT_S} seconds")
+        if type(reserve_bytes) is not int or not 0 <= reserve_bytes <= 1 << 50:
+            raise InferenceError("--inference-reserve-mb must be a non-negative number of MiB")
         self.model, self.key, self.max_tokens, self.timeout_s = model, key, max_tokens, timeout_s
+        self.reserve_bytes = reserve_bytes
 
     def headers(self):
         h = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
@@ -275,3 +282,61 @@ class Run:
         if usage:
             result["usage"] = usage
         return result
+
+
+def _meminfo(path):
+    out = {}
+    with open(path) as f:
+        for line in f:
+            k, _, rest = line.partition(":")
+            parts = rest.split()
+            if parts and parts[0].isdigit():
+                out[k] = int(parts[0]) * (1024 if parts[1:2] == ["kB"] else 1)
+    return out
+
+
+def _psi(path):
+    vals = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                kind, *fields = line.split()
+                for fld in fields:
+                    k, _, v = fld.partition("=")
+                    if k == "avg10":
+                        vals[kind] = min(100.0, max(0.0, float(v)))
+    except (OSError, ValueError):
+        pass
+    return vals
+
+
+def resources(policy, ready, running, meminfo="/proc/meminfo", pressure="/proc/pressure/memory"):
+    """The optional `vos_resources` v1 block (docs/VICTORIOUSOS_RESOURCES.md) for this Linux worker, or None.
+
+    ai_budget_bytes is MemAvailable minus the owner's reserve. Thermal is "unknown": Linux has no portable
+    severity scale, and the coordinator does not block "unknown". None means "could not measure"; the caller
+    then omits the block and the coordinator stops placing inference here until a fresh report arrives.
+    """
+    try:
+        m = _meminfo(meminfo)
+        total, avail = m["MemTotal"], min(m["MemAvailable"], m["MemTotal"])
+    except (OSError, KeyError, ValueError):
+        return None
+    v = {"schema": 1, "profile": "balanced", "thermal": "unknown", "inference_ready": bool(ready),
+         "ram_total_bytes": total, "ram_available_bytes": avail,
+         "ai_budget_bytes": max(0, avail - policy.reserve_bytes), "headroom_bytes": policy.reserve_bytes,
+         "backends": ["llama.cpp"], "tasks_running": int(running), "gpu_memory": "unknown"}
+    if "SwapTotal" in m and "SwapFree" in m:
+        v["swap_total_bytes"] = m["SwapTotal"]
+        v["swap_used_bytes"] = max(0, m["SwapTotal"] - m["SwapFree"])
+    psi = _psi(pressure)
+    if "some" in psi:
+        v["psi_some_avg10"] = psi["some"]
+    if "full" in psi:
+        v["psi_full_avg10"] = psi["full"]
+    if len(policy.model) <= 128:
+        v["models"] = [{"id": policy.model}]
+    try:
+        return validate_vos_resources(v)
+    except VosError:
+        return None
