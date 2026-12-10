@@ -4,7 +4,7 @@ This is the ONLY place that decides which phone runs what. Workers never schedul
 claim: delivery is at-least-once, results are fenced by (job_id, attempt), and uncertain external outcomes are
 parked in `needs_review` instead of being replayed.
 """
-import json, threading, time
+import json, sqlite3, threading, time
 from .vos_resources import inference_eligible, is_inference_op, placement_key
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
@@ -533,7 +533,21 @@ class Coordinator:
         fn = getattr(self, "_on_" + t, None)
         if not fn:
             raise ProtocolError("unknown_type", f"{t} not accepted from workers")
-        return fn(dev, env, p) or {}
+        try:
+            return fn(dev, env, p) or {}
+        except sqlite3.Error:
+            # The dedup marker was committed before the handler ran. If storage failed (for example
+            # "database or disk is full"), the handler's effect was rolled back, so forget the marker:
+            # otherwise the worker's retry would be answered "duplicate" and the message lost.
+            self._forget_seen(dev, env)
+            raise
+
+    def _forget_seen(self, dev, env):
+        try:
+            with self.s.tx() as db:
+                db.execute("DELETE FROM seen WHERE sender=? AND msg_id=?", (dev["id"], env["msg_id"]))
+        except sqlite3.Error:
+            pass    # best effort; the caller still reports the original storage error
 
     def _attempt_for(self, dev, p):
         """Fencing: result is accepted only from the current attempt of the job on the same device."""
