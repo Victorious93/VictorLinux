@@ -314,7 +314,7 @@ class TestDrafts(TermBase):
     def test_failed_and_unknown_are_distinct(self):
         w = self.phone(); w.decide_draft = "failed"
         r = self.mk(w, "email"); self.wait(lambda: self.state(r["id"]) == "failed", "failed")
-        self.assertEqual(self.coord.drafts.get(r["id"])["detail"], "SMTP refused")
+        self.assertEqual(self.coord.drafts.get(r["id"])["detail"], "the phone reported a draft failure")
         w.paused = True
         r2 = self.mk(w)
         self.clock.off += 200; self.coord.tick()
