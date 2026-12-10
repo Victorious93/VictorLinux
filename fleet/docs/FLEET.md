@@ -208,8 +208,8 @@ never retried. Privileged (`--privileged`) needs the phone's separate `terminal.
 **Message drafts (`victor-fleet message draft-sms|draft-email DEVICE …`).** The coordinator hands a draft to VictorSMS; it never sends
 and holds no mail credentials. States `pending → received → declined | submitted | failed`, or `unknown` (never acknowledged / no
 outcome in time). A retry re-offers the *same* draft id and hash; the phone de-duplicates by id, so a retry can only re-show a draft.
-Bodies, subjects, recipients and attachments live in memory until an outcome is known and are never stored or logged
-(only id, device, channel, recipient count, hash, state and coordinator-authored diagnostic text).
+Bodies, subjects, recipients and attachments are never stored or logged. The coordinator's retry cache drops them when an outcome is known or when the original review window ends (24 hours by default, measured from draft creation), whichever is first. A retry does not extend the review window. The saved status may remain unknown if the phone never reports an outcome.
+The database keeps only id, device, channel, recipient count, hash, state and coordinator-authored diagnostic text.
 The coordinator discards phone-supplied status text and does not return it from older records. A failed draft has a generic
 status; check VictorSMS on the phone for details. This does not migrate or erase historical database rows.
 
