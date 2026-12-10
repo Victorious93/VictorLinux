@@ -7,7 +7,7 @@ Rules (protocol 1.1):
 * Delivery is ephemeral (`Coordinator.enqueue_ephemeral`): at most one delivery attempt per `deliver`, never redelivered from a
   durable queue. A retry re-offers the SAME draft_id and content hash; the phone de-duplicates by draft_id, so a retry can
   only ever re-show a draft, never submit it or create a second one.
-* Message bodies, subjects, recipients and attachments live in memory only (until a final state or expiry) and are never
+* Message bodies, subjects, recipients and attachments live in memory only (until a final state or the original expiry) and are never
   written to the database, events or logs. The database keeps metadata: id, device, channel, recipient count, hash, state.
 * States: pending (created, not yet confirmed received) -> received -> declined | submitted | failed. `unknown` means the
   coordinator cannot tell (never acknowledged, or no outcome in the allowed time); the owner checks the phone.
@@ -46,6 +46,17 @@ class DraftHub:
 
     def _ms(self):
         return int(self.clock() * 1000)
+
+    def _expires_ms(self, row):
+        return row["created_ms"] + self.cfg["decision_ttl_s"] * 1000
+
+    def _require_unexpired(self, row):
+        expires_ms = self._expires_ms(row)
+        if self._ms() >= expires_ms:
+            with self.lock:
+                self.content.pop(row["id"], None)
+            raise ProtocolError("bad_request", "draft content expired; create a new draft")
+        return expires_ms
 
     def _row(self, did):
         r = self.store.one("SELECT * FROM drafts WHERE id=?", (did,))
@@ -91,10 +102,11 @@ class DraftHub:
             ch = self.content.get(did)
         if not ch:
             raise ProtocolError("bad_request", "draft content is no longer held; create a new draft")
+        expires_ms = self._require_unexpired(r)
         channel, fields, origin = ch
         env = envelope("draft_deliver", "coordinator", r["device_id"], {
             "draft_id": did, "channel": channel, "draft": fields, "content_hash": r["content_hash"], "origin": origin,
-            "expires_ms": self._ms() + self.cfg["decision_ttl_s"] * 1000})
+            "expires_ms": expires_ms})
         self.coord.enqueue_ephemeral(r["device_id"], env, ttl_s=self.cfg["ack_timeout_s"])
         with self.store.tx() as db:
             db.execute("UPDATE drafts SET delivered_ms=?, deliveries=deliveries+1, updated_ms=? WHERE id=?", (self._ms(), self._ms(), did))
@@ -108,6 +120,7 @@ class DraftHub:
                 raise ProtocolError("bad_request", f"draft is {r['state']}; nothing to retry")
             if did not in self.content:
                 raise ProtocolError("bad_request", "draft content is no longer held; create a new draft")
+            self._require_unexpired(r)
             dev = self.store.one("SELECT * FROM devices WHERE id=?", (r["device_id"],))
             if not dev or dev["state"] != "paired":
                 raise ProtocolError("unknown_job", "target is not a paired device")
@@ -153,9 +166,13 @@ class DraftHub:
             db.execute("UPDATE drafts SET state='unknown', detail='the phone never confirmed receipt', updated_ms=? "
                        "WHERE state='pending' AND delivered_ms IS NOT NULL AND delivered_ms<?", (now, now - self.cfg["ack_timeout_s"] * 1000))
             db.execute("UPDATE drafts SET state='unknown', detail='no decision reported within the allowed time', updated_ms=? "
-                       "WHERE state='received' AND updated_ms<?", (now, now - self.cfg["decision_ttl_s"] * 1000))
+                       "WHERE state IN ('pending','received') AND created_ms<=?",
+                       (now, now - self.cfg["decision_ttl_s"] * 1000))
         with self.lock:
-            live = {r["id"] for r in self.store.q("SELECT id FROM drafts WHERE state IN ('pending','received','unknown')")}
+            live = {r["id"] for r in self.store.q(
+                "SELECT id FROM drafts WHERE state IN ('pending','received','unknown') AND created_ms>?",
+                (now - self.cfg["decision_ttl_s"] * 1000,),
+            )}
             for k in [k for k in self.content if k not in live]:
                 self.content.pop(k, None)
 
