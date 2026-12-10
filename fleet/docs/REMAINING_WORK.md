@@ -1,6 +1,6 @@
 # VictorLinux fleet coordinator — remaining work
 
-**Snapshot:** 2026-11-30. Cross-repository master tracker: [DroidCommand-AI FLEET_REMAINING_WORK.md](https://github.com/Victorious93/droidcommand-AI/blob/main/docs/FLEET_REMAINING_WORK.md).
+**Snapshot:** 2026-11-30; coordinator simulation evidence updated 2026-12-09. Cross-repository master tracker: [DroidCommand-AI FLEET_REMAINING_WORK.md](https://github.com/Victorious93/droidcommand-AI/blob/main/docs/FLEET_REMAINING_WORK.md).
 
 ## Merged functionality
 
@@ -10,6 +10,18 @@
 - [x] Phone-side read-only VictorSuite connection diagnostics exist in DroidCommand ([#387](https://github.com/Victorious93/droidcommand-AI/pull/387)).
 
 **Merged is not physical-device verified.** Simulation tests cannot prove that Binder permissions, Android approvals, a particular LAN, USB boot, persistence or an actual phone shell behave correctly.
+
+## Coordinator simulation evidence (2026-12-09)
+
+[Main Validate](https://github.com/Victorious93/VictorLinux/actions/runs/48425583975) ran all three four-phone cases on `126cf4f65f97738b947b7a27b77848ba5e78c0b2`. These are synthetic peers exercising the coordinator over loopback TLS, not Android runtimes.
+
+| Verified in CI | Scope |
+|---|---|
+| [Approval, cancellation and reconnect](https://github.com/Victorious93/VictorLinux/pull/89) | Four simulated phones keep tasks and receipts separate; an old attempt is fenced on reconnect. |
+| [One revoked worker is isolated](https://github.com/Victorious93/VictorLinux/pull/90) | Revoked work has no accepted result; independently approved work on the other workers can finish. |
+| [Revocation persists across restart](https://github.com/Victorious93/VictorLinux/pull/91) | The revoked pairing stays refused after restarting on the same state; the other three pairings reconnect, and one completes a new approved synthetic hash task. |
+
+None of the physical rows below are closed by these results. The [separate three-app no-send checklist](https://github.com/Victorious93/VictorBots/blob/main/docs/FLEET_NO_SEND_SMOKE.md) also remains unverified on a device.
 
 ## P0: real device end-to-end acceptance (VERIFY)
 
