@@ -79,25 +79,33 @@ class DraftHub:
 
     def create(self, device_id, channel, fields, origin):
         validate_draft(channel, fields)
-        dev = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
-        if not dev or dev["state"] != "paired":
-            raise ProtocolError("unknown_job", "target is not a paired device")
-        feat = self.coord.features(dev)["messaging_" + channel]
-        if feat["state"] != "ready":
-            raise ProtocolError("capability_missing", f"{feat['state']}: {feat['detail']}")
         did = "draft-" + new_id()[:16]
         h = draft_content_hash(channel, fields)
         recipients = len(fields.get("to", [])) + len(fields.get("cc", [])) + len(fields.get("bcc", []))
+        # Serialize creation with pairing cleanup so revocation cannot
+        # miss a cached payload whose metadata is still being inserted.
         with self.lock:
+            dev = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
+            if not dev or dev["state"] != "paired":
+                raise ProtocolError("unknown_job", "target is not a paired device")
+            feat = self.coord.features(dev)["messaging_" + channel]
+            if feat["state"] != "ready":
+                raise ProtocolError("capability_missing", f"{feat['state']}: {feat['detail']}")
             if sum(1 for r in self.store.q("SELECT id FROM drafts WHERE state IN ('pending','received')")) >= self.cfg["max_open"]:
                 raise ProtocolError("quota_exceeded", "too many drafts awaiting review on phones")
+            with self.store.tx() as db:
+                db.execute("INSERT INTO drafts(id,device_id,channel,content_hash,recipients,state,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?)",
+                           (did, device_id, channel, h, recipients, "pending", self._ms(), self._ms()))
+                self.store.event("draft_created", device_id=device_id, detail=f"{did} {channel} recipients={recipients}", db=db)
             self.content[did] = (channel, fields, origin)
-        with self.store.tx() as db:
-            db.execute("INSERT INTO drafts(id,device_id,channel,content_hash,recipients,state,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?)",
-                       (did, device_id, channel, h, recipients, "pending", self._ms(), self._ms()))
-            self.store.event("draft_created", device_id=device_id, detail=f"{did} {channel} recipients={recipients}", db=db)
-        self._deliver(did)
-        return self.public(self._row(did))
+            self._deliver(did)
+            return self.public(self._row(did))
+
+    def discard_for_device(self, device_id):
+        """Forget cached draft bodies for a revoked pairing without altering receipts."""
+        with self.lock:
+            for row in self.store.q("SELECT id FROM drafts WHERE device_id=?", (device_id,)):
+                self.content.pop(row["id"], None)
 
     def _deliver(self, did):
         r = self._row(did)

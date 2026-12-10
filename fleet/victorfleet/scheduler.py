@@ -703,6 +703,7 @@ class Coordinator:
             self.s.event("device_revoked", "warn", device_id=device_id, detail=reason, db=db)
         for a in self._active_attempts(device_id):
             self._lose_attempt(a, "device revoked", device_revoked=True)
+        self.drafts.discard_for_device(device_id)
         with self._ephemeral_lock:
             self.ephemeral.pop(device_id, None)
         self.terminals.close_for_device(device_id, "device revoked by the owner")     # revocation ends a live shell at once
