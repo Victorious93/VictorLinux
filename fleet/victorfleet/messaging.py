@@ -66,6 +66,9 @@ class DraftHub:
 
     def public(self, r):
         d = dict(r)
+        # The phone protocol binds offers and receipts with this digest.
+        # Desktop status does not need it.
+        d.pop("content_hash", None)
         # Historical rows may contain phone-provided text. Do not expose it.
         if d["state"] == "failed":
             d["detail"] = PHONE_FAILURE_DETAIL
