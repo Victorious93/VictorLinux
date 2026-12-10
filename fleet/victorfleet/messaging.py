@@ -17,6 +17,14 @@ from .protocol import (ProtocolError, envelope, new_id, validate_draft, draft_co
 
 DEFAULTS = {"ack_timeout_s": 90, "decision_ttl_s": 24 * 3600, "max_open": 20}
 
+PHONE_FAILURE_DETAIL = "the phone reported a draft failure"
+LOCAL_DETAILS = frozenset((
+    "coordinator restarted; check the phone",
+    "re-offered",
+    "the phone never confirmed receipt",
+    "no decision reported within the allowed time",
+))
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS drafts(
   id TEXT PRIMARY KEY, device_id TEXT NOT NULL, channel TEXT NOT NULL, content_hash TEXT NOT NULL, recipients INTEGER NOT NULL,
@@ -47,6 +55,11 @@ class DraftHub:
 
     def public(self, r):
         d = dict(r)
+        # Historical rows may contain phone-provided text. Do not expose it.
+        if d["state"] == "failed":
+            d["detail"] = PHONE_FAILURE_DETAIL
+        elif d["detail"] not in LOCAL_DETAILS:
+            d["detail"] = None
         d["can_retry"] = d["state"] in ("pending", "unknown") and d["id"] in self.content
         return d
 
@@ -124,8 +137,11 @@ class DraftHub:
             pass
         elif new not in ("received",) and cur == "pending":
             pass                                       # phone may report a final state straight away
+        # Wire detail remains accepted for compatibility but may contain private
+        # phone content. Persist only an allowlisted coordinator diagnostic.
+        detail = PHONE_FAILURE_DETAIL if new == "failed" else None
         with self.store.tx() as db:
-            db.execute("UPDATE drafts SET state=?, detail=?, updated_ms=? WHERE id=?", (new, (p.get("detail") or "")[:200] or None, self._ms(), r["id"]))
+            db.execute("UPDATE drafts SET state=?, detail=?, updated_ms=? WHERE id=?", (new, detail, self._ms(), r["id"]))
             self.store.event("draft_" + new, device_id=dev["id"], detail=r["id"], db=db)
         if new in DRAFT_FINAL:
             with self.lock:
