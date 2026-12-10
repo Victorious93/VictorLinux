@@ -33,7 +33,8 @@ MAX_LINE_BYTES = 64 * 1024
 MODEL_ID_MAX = 256
 # Scheduler hints the coordinator reads (vos_resources); accepted, never forwarded to the model server.
 SCHEDULER_KEYS = ("estimated_bytes", "min_ai_budget_bytes")
-ARG_KEYS = {"messages", "max_tokens", "temperature", "seed", "model"} | set(SCHEDULER_KEYS)
+ARG_KEYS = {"messages", "max_tokens", "temperature", "seed", "model", "input", "save_output"} | set(SCHEDULER_KEYS)
+DOCUMENT_PREFIX = "Input document:\n"
 DEFAULT_RESERVE_BYTES = 1024 * 1024 * 1024
 
 
@@ -102,10 +103,18 @@ class Policy:
         return h
 
 
-def validate_args(args, policy):
-    """Return the exact request body sent to the local server. Anything not listed here is refused."""
+def validate_args(args, policy, document=None):
+    """Return the exact request body sent to the local server. Anything not listed here is refused.
+
+    `document` is the UTF-8 text of the job's `input` artifact, read by the worker from its private staging
+    directory; it is sent as a user message placed just before the last message.
+    """
     if not isinstance(args, dict) or not set(args) <= ARG_KEYS or "messages" not in args:
-        raise InferenceError("Only messages, max_tokens, temperature, seed and model are accepted")
+        raise InferenceError("Only messages, max_tokens, temperature, seed, model, input and save_output are accepted")
+    if "save_output" in args and type(args["save_output"]) is not bool:
+        raise InferenceError("save_output must be true or false")
+    if ("input" in args) != (document is not None):
+        raise InferenceError("input must name one of this job's input artifacts")
     msgs = args["messages"]
     if not isinstance(msgs, list) or not 1 <= len(msgs) <= MAX_MESSAGES:
         raise InferenceError(f"messages must be a list of 1..{MAX_MESSAGES} entries")
@@ -117,6 +126,11 @@ def validate_args(args, policy):
             raise InferenceError("Each message needs exactly role (system/user/assistant) and text content")
         total += len(m["content"].encode("utf-8"))
         clean.append({"role": m["role"], "content": m["content"]})
+    if document is not None:
+        if not isinstance(document, str):
+            raise InferenceError("Input document must be text")
+        clean.insert(len(clean) - 1, {"role": "user", "content": DOCUMENT_PREFIX + document})
+        total += len((DOCUMENT_PREFIX + document).encode("utf-8"))
     if total > MAX_PROMPT_BYTES or not any(m["role"] == "user" and m["content"].strip() for m in clean):
         raise InferenceError("Prompt is empty or larger than 48 KiB")
     if "model" in args and args["model"] != policy.model:

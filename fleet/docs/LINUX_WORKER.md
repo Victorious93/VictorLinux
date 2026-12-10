@@ -24,9 +24,10 @@ Replace the example IP, port and fingerprint with the primary PC's actual values
 | `linux.hardware` | `{}` | CPU/RAM/GPU PCI IDs and root filesystem inventory |
 | `linux.hash_text` | `{"text":"example"}` (max 16 KiB UTF-8) | SHA-256 and byte count |
 | `linux.hash_file` | `{"path":"relative/file.txt"}` | SHA-256 and byte count (optional workspace, 16 MiB maximum, no symlink or hardlink traversal) |
+| `linux.hash_input` | `{"name":"output"}` plus a job `inputs` entry | SHA-256, byte count and name of an input artifact as received (see [Artifacts](#input-and-result-artifacts)) |
 | `inference.linux_chat` | see [Local model inference](#local-model-inference-opt-in) | Generated text, finish reason, token usage, elapsed time, SHA-256 of the text (opt-in only) |
 
-All operations are read-only. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload or development builds are supported by this worker yet. Model inference is available only when the owner turns it on (below). GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
+All operations are read-only on the worker machine. No arbitrary code, root, remote shell, Android UI operations or development builds are supported by this worker yet. Artifacts are limited to the two operations described below. Model inference is available only when the owner turns it on (below). GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
 
 Example plan to submit on the coordinator:
 
@@ -63,6 +64,8 @@ Job arguments (anything else is refused before the model is called):
 | `temperature` | no | 0..2 |
 | `seed` | no | 0..2^31-1 |
 | `model` | no | must equal the owner-selected model |
+| `input` | no | name of one of the job's input artifacts (UTF-8 text); sent as a user message `Input document:\n…` just before the last message, counted in the 48 KiB |
+| `save_output` | no | `true` uploads the generated text as the result artifact `output`, for later jobs |
 | `estimated_bytes`, `min_ai_budget_bytes` | no | scheduler hints (see [VICTORIOUSOS_RESOURCES.md](VICTORIOUSOS_RESOURCES.md)); never sent to the model |
 
 No tools, function calling, grammars, URLs, images or MCP options are accepted or forwarded. Example plan:
@@ -82,12 +85,28 @@ Behaviour:
 - **Memory telemetry:** with inference on, every hello and heartbeat carries a [`vos_resources`](VICTORIOUSOS_RESOURCES.md) block: RAM total and `MemAvailable` from `/proc/meminfo`, swap, memory pressure (PSI `avg10`) when the kernel exposes it, the model id (if at most 128 characters), `tasks_running`, and `ai_budget_bytes` = `MemAvailable` − reserve (never negative). The coordinator then skips this worker for an inference job whose `estimated_bytes` exceeds that budget and prefers workers with more budget. If memory cannot be read, the block is left out and the coordinator stops placing inference here until a fresh report arrives. `thermal` is always `unknown` (Linux has no portable severity scale; the coordinator does not block `unknown`), and `gpu_memory` is `unknown`: GPU/VRAM is not measured. The model's weights and context are already loaded by `llama-server`, so `estimated_bytes` should describe extra memory a job needs, which for llama.cpp is usually small; the budget mainly keeps jobs off machines under memory pressure.
 - **Privacy:** prompts and generated text are stored in the worker's private journal and the coordinator database like any job arguments and results. Don't send secrets.
 
+## Input and result artifacts
+
+Artifacts use the coordinator's existing endpoints and checks: an upload is accepted only for the worker's current attempt (size and SHA-256 re-verified, per-file limit and store quota), and a download only by the producer or a device holding an active assignment that lists the artifact as an input. Nothing moves directly between workers.
+
+- **Inputs** are accepted only by `linux.hash_input` and `inference.linux_chat`; any other operation with `inputs` fails without downloading. At most 8 inputs, 16 MiB each, 64 MiB per job; names are plain file names. Before the job runs, each input is downloaded over the pinned TLS connection into a private per-attempt directory (`linux-worker/staging/`, mode 0700), created without following symlinks, and kept only if its size and SHA-256 match the assignment (and the coordinator's headers). A failed check discards the file and fails the job with `bad_request`; a network interruption discards the partial download and retries on the next cycle. Staged files are deleted when the attempt ends, and all staging is cleared when the worker starts.
+- **Result:** `inference.linux_chat` with `save_output: true` uploads the generated text as `output` before reporting completion. If the coordinator is unreachable, the finished text is kept in memory and the upload retried; if the worker stops first, the attempt is reported as interrupted (not rerun). If the coordinator refuses the upload, the job fails with `executor_unavailable`.
+
+Example: a phone job produces `output`; a Linux PC summarises it and stores the summary for a later step:
+
+```json
+{"title":"Summarise phone output","jobs":[
+  {"key":"collect","op":"YOUR_PHONE_OP","args":{}},
+  {"key":"summary","op":"inference.linux_chat","deps":["collect"],"inputs":[{"job":"collect","name":"output"}],
+   "args":{"input":"output","save_output":true,"messages":[{"role":"user","content":"Summarise the document."}]}}]}
+```
+
 ## Recovery and limits
 
 The worker persists incoming assignment records and outgoing messages in its own SQLite WAL journal, waits for the coordinator ACK receipt before executing, and commits a result before sending it. Completed attempts aren't rerun; a crash before the local result commit can repeat a bounded read. No exactly-once execution is claimed. Cancellation received before execution prevents it; synchronous short reads cannot be interrupted by a new network message until the read returns. Pending messages survive a restart; stale/expired attempts fail rather than execute. Network outages retry with bounded polling; authorization or pin failures stop the worker. Ctrl-C stops polling. The coordinator may see a stopped worker as online until its existing timeout expires. Revoke the device from the primary PC when retiring a USB or if the media is lost. Do not erase its journal and reuse the identity. An authorized owner can stop the process and revoke before provisioning a replacement.
 
-Local journals retain assignment and result records (including inference prompts and outputs); do not put sensitive prompts or secrets in jobs. When the worker starts, it deletes finished (done, abandoned or cancelled) attempts whose original lease expired more than 7 days earlier; a replay of one is refused by the lease check. Unfinished attempts and cancel markers received without an assignment are kept. Deleted rows are not securely erased from disk, and a worker left running continuously prunes only at its next start. This implementation is foreground-only. Next steps: GPU/VRAM and temperature telemetry, cancellable build jobs in an isolated workspace, authenticated artifacts, per-platform UI indicators, and hardware acceptance on the actual private fleet.
+Local journals retain assignment and result records (including inference prompts and outputs); do not put sensitive prompts or secrets in jobs. When the worker starts, it deletes finished (done, abandoned or cancelled) attempts whose original lease expired more than 7 days earlier; a replay of one is refused by the lease check. Unfinished attempts and cancel markers received without an assignment are kept. Deleted rows are not securely erased from disk, and a worker left running continuously prunes only at its next start. This implementation is foreground-only. Next steps: GPU/VRAM and temperature telemetry, cancellable build jobs in an isolated workspace, per-platform UI indicators, and hardware acceptance on the actual private fleet.
 
 ## Verification
 
-CI runs unit tests plus a real TLS/SQLite coordinator integration with two independent Linux worker identities, approval, execution, durable result recovery, pin refusal, cancellation and revocation. `test_linux_inference.py` adds the inference policy, a fake streaming llama.cpp server (chunked SSE, as llama-server sends it), cancellation, deadlines, output caps, restart without replay and revocation against the real coordinator. These tests run on the CI runner; they do not demonstrate physical multi-PC networking, automatic worker startup, real GPU inference or build jobs. Do not claim a production distributed AI fleet until the remaining integrations and hardware acceptance gates pass.
+CI runs unit tests plus a real TLS/SQLite coordinator integration with two independent Linux worker identities, approval, execution, durable result recovery, pin refusal, cancellation and revocation. `test_linux_artifacts.py` covers input/result artifacts with the real coordinator and a simulated phone (tests/simworker.py, the real wire protocol, not Android) in both directions, unauthorized and mismatched downloads, interrupted transfers, symlinks and hardlinks. `test_linux_inference.py` adds the inference policy, a fake streaming llama.cpp server (chunked SSE, as llama-server sends it), cancellation, deadlines, output caps, restart without replay and revocation against the real coordinator. These tests run on the CI runner; they do not demonstrate physical multi-PC networking, automatic worker startup, real GPU inference or build jobs. Do not claim a production distributed AI fleet until the remaining integrations and hardware acceptance gates pass.

@@ -22,9 +22,13 @@ import uuid
 from pathlib import Path
 from . import node, persistence
 from . import linux_inference as li
+from . import linux_artifacts as la
 from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
+HASH_INPUT = "linux.hash_input"                 # re-verifies an input artifact delivered through the coordinator
+INPUT_OPS = (HASH_INPUT, li.OP)                 # the only operations that accept input artifacts
+OUTPUT_ARTIFACT = "output"
 MAX_FILE = 16 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 # Finished attempts are kept this long past their lease; a replay after that is refused by the lease check.
@@ -58,29 +62,46 @@ class Transport:
         self.pin = fingerprint.lower()
         self.credential = credential
 
-    def request(self, path, body):
+    def _connect(self, timeout=20):
         # A pinned self-signed peer is checked BEFORE any secret, header or payload is sent.
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        c = http.client.HTTPSConnection(self.host, self.port, context=ctx, timeout=20)
+        c = http.client.HTTPSConnection(self.host, self.port, context=ctx, timeout=timeout)
         try:
             c.connect()
             got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
-            if not hmac.compare_digest(got, self.pin):
-                raise WorkerError("Coordinator certificate fingerprint changed; stop and verify independently")
-            headers = {"Content-Type": "application/json"}
-            if self.credential:
-                headers["Authorization"] = "Bearer " + self.credential
-            c.request("POST", path, json.dumps(body, allow_nan=False).encode(), headers)
+        except (OSError, http.client.HTTPException) as e:
+            c.close()
+            raise ConnectionLost("Coordinator connection interrupted") from e
+        if not hmac.compare_digest(got, self.pin):
+            c.close()
+            raise WorkerError("Coordinator certificate fingerprint changed; stop and verify independently")
+        return c
+
+    def _headers(self, content_type):
+        h = {"Content-Type": content_type}
+        if self.credential:
+            h["Authorization"] = "Bearer " + self.credential
+        return h
+
+    @staticmethod
+    def _status(response):
+        if response.status in (401, 403):
+            raise WorkerError("Coordinator rejected enrollment or device credential; stop")
+        if response.status >= 500:
+            raise ConnectionLost("Coordinator unavailable")
+        if response.status != 200:
+            response.read(4096)
+            raise WorkerError("Coordinator rejected request: HTTP " + str(response.status))
+
+    def request(self, path, body):
+        c = self._connect()
+        try:
+            c.request("POST", path, json.dumps(body, allow_nan=False).encode(), self._headers("application/json"))
             response = c.getresponse()
-            if response.status in (401, 403):
-                raise WorkerError("Coordinator rejected enrollment or device credential; stop")
-            if response.status >= 500:
-                raise ConnectionLost("Coordinator unavailable")
-            if response.status != 200:
-                raise WorkerError("Coordinator rejected request: HTTP " + str(response.status))
+            self._status(response)
             raw = response.read(MAX_RESPONSE + 1)
             if len(raw) > MAX_RESPONSE:
                 raise WorkerError("Coordinator response too large")
@@ -90,6 +111,53 @@ class Transport:
             return result
         except (OSError, http.client.HTTPException) as e:
             raise ConnectionLost("Coordinator connection interrupted") from e
+        finally:
+            c.close()
+
+    def upload(self, job, n, name, data):
+        """PUT a result artifact for the current attempt; the coordinator re-checks size and SHA-256."""
+        ref = la.output_ref(name, data)
+        c = self._connect(timeout=60)
+        try:
+            path = "/v1/artifacts/%s/%d/%s?sha256=%s" % (urllib.parse.quote(job, safe=""), n, name, ref["sha256"])
+            c.request("PUT", path, data, self._headers("application/octet-stream"))
+            response = c.getresponse()
+            self._status(response)
+            got = json.loads(response.read(MAX_RESPONSE))
+            if not isinstance(got, dict) or got.get("sha256") != ref["sha256"] or got.get("size") != ref["size"]:
+                raise WorkerError("Coordinator did not confirm the uploaded artifact")
+            return ref
+        except (OSError, http.client.HTTPException) as e:
+            raise ConnectionLost("Artifact upload interrupted") from e
+        finally:
+            c.close()
+
+    def download(self, ref, directory):
+        """GET one input artifact into `directory`, kept only if size and SHA-256 match the assignment."""
+        c = self._connect(timeout=60)
+        try:
+            try:
+                c.request("GET", "/v1/artifacts/" + ref["artifact_id"], headers=self._headers("application/octet-stream"))
+                response = c.getresponse()
+            except (OSError, http.client.HTTPException) as e:
+                raise ConnectionLost("Artifact download interrupted") from e
+            self._status(response)
+            if (response.getheader("Content-Length") != str(ref["size"])
+                    or response.getheader("X-Artifact-SHA256") != ref["sha256"]):
+                raise la.ArtifactError("Coordinator artifact does not match the assignment")
+
+            def chunks():
+                left = ref["size"]
+                while left:
+                    try:
+                        chunk = response.read(min(1 << 20, left))
+                    except (OSError, http.client.HTTPException) as e:
+                        raise ConnectionLost("Artifact download interrupted") from e
+                    if not chunk:
+                        raise ConnectionLost("Artifact download ended early")
+                    left -= len(chunk)
+                    yield chunk
+            la.write_verified(directory, ref["name"], chunks(), ref["size"], ref["sha256"])
         finally:
             c.close()
 
@@ -160,7 +228,7 @@ class Journal:
         return m
 
 def capabilities(workspace=None, inference_ready=False, vos=None):
-    ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
+    ops = {k: {"available": True, "granted": True} for k in OPS[:2] + (HASH_INPUT,)}
     if workspace is not None:
         ops[OPS[2]] = {"available": True, "granted": True}
     if inference_ready:     # only while the owner-selected local model is actually listed by its server
@@ -204,10 +272,14 @@ def hash_workspace(root, relative):
     finally:
         os.close(fd)
 
-def execute(p, workspace=None):
+def execute(p, workspace=None, staged=None):
     op, args = p.get("op"), p.get("args")
-    if p.get("requires_root") or p.get("ui_exclusive") or p.get("inputs") or not isinstance(args, dict):
-        raise WorkerError("Root, UI jobs, and artifact inputs are not supported")
+    if p.get("requires_root") or p.get("ui_exclusive") or not isinstance(args, dict) or bool(p.get("inputs")) != (staged is not None):
+        raise WorkerError("Root, UI jobs, and unstaged artifact inputs are not supported")
+    if op == HASH_INPUT and staged is not None and set(args) == {"name"}:
+        if not isinstance(args["name"], str) or not la.NAME_RE.fullmatch(args["name"]):
+            raise WorkerError("Expected the name of one of this job's input artifacts")
+        return dict(hash_workspace(staged, args["name"]), name=args["name"])
     if op == "linux.hardware" and not args:
         return node.local_hardware()
     if op == "linux.hash_text" and set(args) == {"text"} and isinstance(args["text"], str):
@@ -282,6 +354,7 @@ class Worker:
                 self.j.queue(self.device, "fail", {"job_id": r["job"], "attempt": r["n"], "side_effects": "none",
                     "error": {"code": "internal", "message": "Worker stopped during inference; not rerun locally"}})
                 self.j.db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=?", (r["job"], r["n"]))
+        la.discard_all(self.j.path)         # staged inputs of interrupted attempts are refetched, never trusted
         self.recovered = True
 
     def _probe(self):
@@ -297,25 +370,36 @@ class Worker:
         a = self.active
         if a is None or not a["run"].done():
             return
-        self.active = None
         run, (kind, value) = a["run"], a["run"].outcome
         base = {"job_id": a["job"], "attempt": a["n"]}
+        done = dict(base, result=value) if kind == "ok" else None
+        if done is not None and a.get("save_output"):
+            # Network call outside any journal transaction. On a lost connection the finished result stays in
+            # memory and the upload is retried next cycle; a worker stop then reports the attempt as interrupted.
+            try:
+                done["artifacts"] = [self.transport.upload(a["job"], a["n"], OUTPUT_ARTIFACT, value["text"].encode("utf-8"))]
+            except ConnectionLost:
+                return
+            except (WorkerError, la.ArtifactError):
+                kind, value, done = "error", li.InferenceUnavailable("Generated text could not be stored as an artifact"), None
+        self.active = None
         db = self.j.db
         with db:
             if run.cancelled() and kind != "ok":
                 self.j.queue(self.device, "cancel_ack", dict(base, state="stopped"))
                 db.execute("UPDATE attempts SET status='cancelled' WHERE job=? AND n=? AND status='running'", (a["job"], a["n"]))
-                return
-            if kind == "ok":
-                self.j.queue(self.device, "complete", dict(base, result=value))
-                if run.cancelled():
-                    self.j.queue(self.device, "cancel_ack", dict(base, state="completed_before_cancel"))
             else:
-                known = isinstance(value, li.InferenceError)
-                self.j.queue(self.device, "fail", dict(base, side_effects="none", error={
-                    "code": FAIL_CODES.get(type(value), "internal"),
-                    "message": str(value)[:200] if known else "Inference failed"}))
-            db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=? AND status='running'", (a["job"], a["n"]))
+                if done is not None:
+                    self.j.queue(self.device, "complete", done)
+                    if run.cancelled():
+                        self.j.queue(self.device, "cancel_ack", dict(base, state="completed_before_cancel"))
+                else:
+                    known = isinstance(value, li.InferenceError)
+                    self.j.queue(self.device, "fail", dict(base, side_effects="none", error={
+                        "code": FAIL_CODES.get(type(value), "internal"),
+                        "message": str(value)[:200] if known else "Inference failed"}))
+                db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=? AND status='running'", (a["job"], a["n"]))
+        la.discard(la.attempt_dir(self.j.path, a["job"], a["n"]))
 
     def receive(self, msg):
         validate_envelope(msg, expect_sender="coordinator")
@@ -437,11 +521,17 @@ class Worker:
                         or p.get("deadline_ms") is not None and p["deadline_ms"] <= now
                         or p.get("fence") != row["n"]):
                     raise WorkerError("Attempt lease, deadline or fence invalid")
+                staged = self._stage(row, p) if p.get("inputs") else None
                 if p.get("op") == li.OP:
-                    self._start_inference(row, p, now)
+                    self._start_inference(row, p, now, staged)
                     return
-                result["result"] = execute(p, self.workspace)
+                result["result"] = execute(p, self.workspace, staged)
                 typ = "complete"
+            except ConnectionLost:
+                raise                           # attempt stays ready; staging restarts from scratch next cycle
+            except la.ArtifactError as e:
+                result.update(error={"code": "bad_request", "message": str(e)[:200]}, side_effects="none")
+                typ = "fail"
             except (WorkerError, li.InferenceError, OSError, UnicodeError, ValueError, TypeError):
                 result.update(error={"code": "permission_denied", "message": "Read-only worker refused or could not complete operation"},
                               side_effects="none")
@@ -449,19 +539,39 @@ class Worker:
             with db:
                 self.j.queue(self.device, typ, result)
                 db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=?", (row["job"], row["n"]))
+            la.discard(la.attempt_dir(self.j.path, row["job"], row["n"]))
 
-    def _start_inference(self, row, p, now_ms):
+    def _stage(self, row, p):
+        if p.get("op") not in INPUT_OPS:
+            raise WorkerError("This operation does not accept input artifacts")
+        refs = la.check_refs(p["inputs"])
+        directory = la.fresh_attempt_dir(self.j.path, row["job"], row["n"])
+        try:
+            for ref in refs:
+                self.transport.download(ref, directory)
+        except BaseException:
+            la.discard(directory)
+            raise
+        return directory
+
+    def _start_inference(self, row, p, now_ms, staged=None):
         if (self.inference is None or not self.inference_ready or p.get("requires_root")
-                or p.get("ui_exclusive") or p.get("inputs")):
+                or p.get("ui_exclusive")):
             raise WorkerError("Inference is not enabled on this worker")
-        body = li.validate_args(p.get("args"), self.inference)
+        args = p.get("args")
+        document = None
+        if isinstance(args, dict) and "input" in args:
+            if staged is None:
+                raise WorkerError("input names an artifact this job was not given")
+            document = la.read_staged(staged, args["input"], li.MAX_PROMPT_BYTES).decode("utf-8")
+        body = li.validate_args(args, self.inference, document)
         seconds = self.inference.timeout_s
         if p.get("deadline_ms") is not None:
             seconds = min(seconds, (p["deadline_ms"] - now_ms) / 1000)
         with self.j.db:
             self.j.db.execute("UPDATE attempts SET status='running' WHERE job=? AND n=? AND status='ready'", (row["job"], row["n"]))
         run = li.Run(self.inference, body, time.monotonic() + seconds)
-        self.active = {"job": row["job"], "n": row["n"], "run": run}
+        self.active = {"job": row["job"], "n": row["n"], "run": run, "save_output": bool(args.get("save_output"))}
         run.start()
 
 def inference_policy(a):
