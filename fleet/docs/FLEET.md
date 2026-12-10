@@ -210,6 +210,7 @@ and holds no mail credentials. States `pending → received → declined | submi
 outcome in time). A retry re-offers the *same* draft id and hash; the phone de-duplicates by id, so a retry can only re-show a draft.
 Bodies, subjects, recipients and attachments are never stored or logged. The coordinator's retry cache drops them when an outcome is known or when the original review window ends (24 hours by default, measured from draft creation), whichever is first. A retry does not extend the review window. The saved status may remain unknown if the phone never reports an outcome.
 The database keeps only id, device, channel, recipient count, hash, state and coordinator-authored diagnostic text.
+The internal content digest binds the offer to its phone receipt. Desktop draft status does not expose that digest.
 The coordinator discards phone-supplied status text and does not return it from older records. A failed draft has a generic
 status; check VictorSMS on the phone for details. This does not migrate or erase historical database rows.
 

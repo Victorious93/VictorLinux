@@ -89,3 +89,11 @@ class DraftStatusPrivacyTest(unittest.TestCase):
         self.assertEqual(first["draft_id"], second["draft_id"])
         self.assertEqual(first["content_hash"], second["content_hash"])
         self.assertEqual([first["expires_ms"], second["expires_ms"]], [110000, 110000])
+
+    def test_status_omits_digest_without_removing_it_from_internal_storage(self):
+        did = "draft-fixture"
+        stored = self.store.one("SELECT content_hash FROM drafts WHERE id=?", (did,))
+        self.assertEqual(stored["content_hash"], "0" * 64)
+        for status in (self.hub.get(did), self.hub.list()[0]):
+            self.assertNotIn("content_hash", status)
+            self.assertEqual(status["state"], "pending")
