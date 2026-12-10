@@ -1,8 +1,10 @@
 """Phone review status exposes only coordinator-authored diagnostics."""
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fleet"))
 from victorfleet.messaging import DraftHub
@@ -97,3 +99,29 @@ class DraftStatusPrivacyTest(unittest.TestCase):
         for status in (self.hub.get(did), self.hub.list()[0]):
             self.assertNotIn("content_hash", status)
             self.assertEqual(status["state"], "pending")
+
+    def test_committed_decline_survives_a_competing_receipt(self):
+        did = "draft-fixture"
+        phone = {"id": "phone-fixture"}
+        begin = self.store.tx
+        declined = False
+
+        @contextmanager
+        def decline_before_transaction_starts():
+            nonlocal declined
+            if not declined:
+                declined = True
+                self.hub.on_status(phone, {"draft_id": did, "state": "declined"})
+            with begin() as db:
+                yield db
+
+        # Force the owner decline to commit before the delayed receipt's
+        # write transaction; no threads, network or carrier are involved.
+        with patch.object(self.store, "tx", decline_before_transaction_starts):
+            self.hub.on_status(phone, {"draft_id": did, "state": "received"})
+
+        self.assertEqual(self.hub.get(did)["state"], "declined")
+        kinds = [row["kind"] for row in self.store.q("SELECT kind FROM events")]
+        self.assertEqual(kinds.count("draft_declined"), 1)
+        self.assertNotIn("draft_received", kinds)
+        self.assertIn("draft_conflicting_status_ignored", kinds)

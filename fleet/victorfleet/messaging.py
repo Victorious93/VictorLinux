@@ -139,24 +139,26 @@ class DraftHub:
             return self.public(self._row(did))
 
     def on_status(self, dev, p):
-        r = self._row(p["draft_id"])
-        if r["device_id"] != dev["id"]:
-            raise ProtocolError("unauthorized", "that draft belongs to another device")
-        if p.get("content_hash") and not hmac.compare_digest(str(p["content_hash"]).encode(), str(r["content_hash"]).encode()):
-            raise ProtocolError("bad_request", "content hash mismatch: the phone is reporting on different content")
-        cur, new = r["state"], p["state"]
-        if cur in DRAFT_FINAL:
-            if new != cur:
-                self.store.event("draft_conflicting_status_ignored", "warn", device_id=dev["id"], detail=f"{r['id']} {cur}->{new}")
-            return
-        if new == "received" and cur in ("pending", "unknown", "received"):
-            pass
-        elif new not in ("received",) and cur == "pending":
-            pass                                       # phone may report a final state straight away
-        # Wire detail remains accepted for compatibility but may contain private
-        # phone content. Persist only an allowlisted coordinator diagnostic.
-        detail = PHONE_FAILURE_DETAIL if new == "failed" else None
+        new = p["state"]
+        # Read the current state and record the transition in the same
+        # transaction so a competing receipt cannot overwrite a final decision.
         with self.store.tx() as db:
+            r = db.execute("SELECT * FROM drafts WHERE id=?", (p["draft_id"],)).fetchone()
+            if not r:
+                raise ProtocolError("unknown_job", "no such draft")
+            if r["device_id"] != dev["id"]:
+                raise ProtocolError("unauthorized", "that draft belongs to another device")
+            if p.get("content_hash") and not hmac.compare_digest(str(p["content_hash"]).encode(), str(r["content_hash"]).encode()):
+                raise ProtocolError("bad_request", "content hash mismatch: the phone is reporting on different content")
+            cur = r["state"]
+            if cur in DRAFT_FINAL:
+                if new != cur:
+                    self.store.event("draft_conflicting_status_ignored", "warn", device_id=dev["id"],
+                                     detail=f"{r['id']} {cur}->{new}", db=db)
+                return
+            # Wire detail remains accepted for compatibility but may contain
+            # private phone content. Keep only a coordinator diagnostic.
+            detail = PHONE_FAILURE_DETAIL if new == "failed" else None
             db.execute("UPDATE drafts SET state=?, detail=?, updated_ms=? WHERE id=?", (new, detail, self._ms(), r["id"]))
             self.store.event("draft_" + new, device_id=dev["id"], detail=r["id"], db=db)
         if new in DRAFT_FINAL:
