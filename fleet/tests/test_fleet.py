@@ -197,6 +197,97 @@ class TestRecovery(Base):
         w.exchange(); a = w.take("assignment")[0]["payload"]
         w.exchange([w.msg("ack", {"job_id": a["job_id"], "attempt": a["attempt"]})]); return a
 
+    def test_four_synthetic_phones_keep_permissions_and_receipts_separate(self):
+        self.coord.cfg["plan_approval"] = True
+        a, b, c = [self.worker(name) for name in ("reconnect", "cancel", "finish")]
+        denied = self.worker("ungranted", ops={"hash_files": {"available": True, "granted": False}})
+        self.assertEqual(len({w.device_id for w in (a, b, c, denied)}), 4)
+        pid = self.plan([
+            {"key": "a", "op": "hash_files", "device": a.device_id, "idempotent": True, "max_attempts": 2},
+            {"key": "b", "op": "hash_files", "device": b.device_id},
+            {"key": "c", "op": "hash_files", "device": c.device_id},
+            {"key": "d", "op": "hash_files", "device": denied.device_id},
+        ])
+        self.tick()
+        self.assertEqual([self.job(pid, k)["state"] for k in "abcd"], ["queued"] * 4)
+        self.coord.approve_plan(pid)
+        self.tick()
+        self.assertEqual([self.job(pid, k)["state"] for k in "abcd"], ["assigned"] * 3 + ["queued"])
+        self.assertEqual(denied.exchange()[1]["messages"], [])
+
+        originals = [self._start(w, pid, k) for w, k in zip((a, b, c), "abc")]
+        self.assertEqual([x["job_id"] for x in originals], [f"{pid}.{k}" for k in "abc"])
+        self.assertEqual([self.job(pid, k)["state"] for k in "abc"], ["running"] * 3)
+        self.assertEqual(self.coord.cancel_job(f"{pid}.b"), "cancelling")
+        b.exchange()
+        stop = b.take("cancel")
+        self.assertEqual([(m["payload"]["job_id"], m["payload"]["attempt"]) for m in stop],
+                         [(f"{pid}.b", 1)])
+        b.exchange([b.msg("cancel_ack", {"job_id": f"{pid}.b", "attempt": 1, "state": "stopped"})])
+        self.assertEqual(self.job(pid, "b")["state"], "cancelled")
+        self.assertIsNone(self.job(pid, "b")["result_json"])
+
+        def complete(w, key, attempt, content):
+            digest = hashlib.sha256(content).hexdigest()
+            status, body = w.exchange([w.msg("complete", {"job_id": f"{pid}.{key}", "attempt": attempt,
+                                                         "result": {"sha256": digest}})])
+            self.assertEqual(status, 200, body)
+            return body["results"][0], digest
+
+        accepted, digest_c = complete(c, "c", 1, b"synthetic-c")
+        self.assertTrue(accepted["ok"])
+        a.hello(running=[])  # The paired simulator reconnected with no running task.
+        self.assertEqual((self.job(pid, "a")["state"], self.job(pid, "a")["attempts"]), ("assigned", 2))
+        stale, _ = complete(a, "a", 1, b"stale-attempt-must-not-replace-result")
+        self.assertEqual(stale["error"]["code"], "stale_attempt")
+        retry = next(m["payload"] for m in a.take("assignment") if m["payload"]["attempt"] == 2)
+        self.assertEqual(retry["job_id"], f"{pid}.a")
+        a.exchange([a.msg("ack", {"job_id": retry["job_id"], "attempt": 2})])
+        accepted, digest_a = complete(a, "a", 2, b"synthetic-a")
+        self.assertTrue(accepted["ok"])
+        self.assertEqual(json.loads(self.job(pid, "a")["result_json"]), {"sha256": digest_a})
+        self.assertEqual(json.loads(self.job(pid, "c")["result_json"]), {"sha256": digest_c})
+        self.assertEqual(self.job(pid, "b")["state"], "cancelled")
+        self.assertEqual(self.job(pid, "d")["state"], "queued")
+        self.assertEqual(denied.exchange()[1]["messages"], [])
+
+    def test_four_synthetic_phones_keep_independent_plans_running_after_revocation(self):
+        revoked, running, *remaining = [self.worker(name) for name in ("revoked", "running", "third", "fourth")]
+        self.coord.cfg["plan_approval"] = True
+
+        def approved_hash_plan(worker):
+            plan = self.plan([{"key": "hash", "op": "hash_files", "device": worker.device_id}])
+            self.coord.approve_plan(plan)
+            return plan
+
+        revoked_plan, running_plan = [approved_hash_plan(worker) for worker in (revoked, running)]
+        self.tick()
+        self._start(revoked, revoked_plan, "hash")
+        existing = self._start(running, running_plan, "hash")
+        self.coord.revoke_device(revoked.device_id)
+        self.assertEqual(revoked.exchange()[0], 401)
+        self.assertEqual(self.job(revoked_plan, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(revoked_plan, "hash")["result_json"])
+        self.assertEqual(self.job(running_plan, "hash")["state"], "running")
+
+        def finish(worker, plan, assignment, fixture):
+            digest = hashlib.sha256(fixture).hexdigest()
+            status, body = worker.exchange([worker.msg("complete", {
+                "job_id": assignment["job_id"], "attempt": assignment["attempt"],
+                "result": {"sha256": digest},
+            })])
+            self.assertEqual(status, 200, body)
+            self.assertTrue(body["results"][0]["ok"], body)
+            self.assertEqual(json.loads(self.job(plan, "hash")["result_json"]), {"sha256": digest})
+
+        finish(running, running_plan, existing, b"existing independent work")
+        for worker, fixture in zip(remaining, (b"third fixture", b"fourth fixture")):
+            plan = approved_hash_plan(worker)
+            self.tick()
+            finish(worker, plan, self._start(worker, plan, "hash"), fixture)
+        self.assertEqual(self.job(revoked_plan, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(revoked_plan, "hash")["result_json"])
+
     def test_lease_expiry_requeues_idempotent_and_fences_stale_worker(self):
         w1, w2 = self.worker("w1"), self.worker("w2")
         pid = self.plan([{"key": "a", "op": "hash_files", "idempotent": True, "max_attempts": 3, "device": w1.device_id}], )
@@ -238,6 +329,45 @@ class TestRecovery(Base):
         m = w.msg("ack", {"job_id": a["job_id"], "attempt": a["attempt"]})
         r1 = w.exchange([m])[1]["results"][0]; r2 = w.exchange([m])[1]["results"][0]
         self.assertTrue(r1["ok"]); self.assertTrue(r2.get("duplicate"))
+
+    def test_four_synthetic_phones_preserve_revocation_after_restart(self):
+        revoked, allowed, *remaining = [self.worker(name) for name in ("revoked", "allowed", "third", "fourth")]
+        self.coord.cfg["plan_approval"] = True
+        first = self.plan([{"key": "hash", "op": "hash_files", "device": revoked.device_id}])
+        self.coord.approve_plan(first)
+        self.tick()
+        self._start(revoked, first, "hash")
+        self.coord.revoke_device(revoked.device_id)
+
+        fingerprint = self.svc.fingerprint
+        self.svc.stop()
+        self.svc = FleetService(self.dir, {"port": 0, "plan_approval": True}, clock=self.clock).start()
+        self.coord = self.svc.coord
+        self.assertEqual(self.svc.fingerprint, fingerprint)
+        for worker in (revoked, allowed, *remaining):
+            worker.port = self.svc.port
+
+        status, reply = revoked.hello()
+        self.assertEqual((status, reply["error"]["code"]), (401, "revoked"))
+        self.assertEqual(self.job(first, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(first, "hash")["result_json"])
+
+        for worker in (allowed, *remaining):
+            self.assertEqual(worker.hello()[0], 200)
+        second = self.plan([{"key": "hash", "op": "hash_files", "device": allowed.device_id}])
+        self.coord.approve_plan(second)
+        self.tick()
+        assignment = self._start(allowed, second, "hash")
+        expected = hashlib.sha256(b"synthetic fixture after restart").hexdigest()
+        status, reply = allowed.exchange([allowed.msg("complete", {
+            "job_id": assignment["job_id"], "attempt": assignment["attempt"],
+            "result": {"sha256": expected},
+        })])
+        self.assertEqual(status, 200, reply)
+        self.assertTrue(reply["results"][0]["ok"], reply)
+        self.assertEqual(json.loads(self.job(second, "hash")["result_json"]), {"sha256": expected})
+        self.assertEqual(self.job(first, "hash")["state"], "needs_review")
+        self.assertIsNone(self.job(first, "hash")["result_json"])
 
     def test_coordinator_restart_preserves_state(self):
         w = self.worker(); pid = self.plan([{"key": "a", "op": "hash_files"}, {"key": "b", "op": "hash_files", "deps": ["a"]}]); self.tick()

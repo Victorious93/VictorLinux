@@ -27,6 +27,8 @@ from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
 MAX_FILE = 16 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
+# Finished attempts are kept this long past their lease; a replay after that is refused by the lease check.
+RETAIN_MS = 7 * 24 * 60 * 60 * 1000
 PRIVATE = tuple(ipaddress.ip_network(x) for x in
                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "fc00::/7", "::1/128"))
 
@@ -123,9 +125,23 @@ class Journal:
                 CREATE TABLE IF NOT EXISTS attempts(job TEXT, n INTEGER, status TEXT NOT NULL,
                     assignment TEXT, PRIMARY KEY(job,n));
             """)
+            self.prune(int(time.time() * 1000))
         except BaseException:
             os.close(self.lock)
             raise
+
+    def prune(self, now_ms):
+        """Drop old finished attempts. Unfinished ones and cancel markers without an assignment stay."""
+        with self.db:
+            rows = self.db.execute("SELECT job,n,assignment FROM attempts WHERE assignment IS NOT NULL "
+                                   "AND status IN ('done','abandoned','cancelled')").fetchall()
+            old = []
+            for r in rows:
+                lease = json.loads(r["assignment"]).get("lease_expires_ms")
+                if type(lease) is int and lease < now_ms - RETAIN_MS:
+                    old.append((r["job"], r["n"]))
+            self.db.executemany("DELETE FROM attempts WHERE job=? AND n=?", old)
+        return len(old)
 
     def close(self):
         self.db.close()
@@ -327,6 +343,8 @@ class Worker:
                         self.active["run"].abort()
                 elif row["status"] in ("result","done"):
                     self.j.queue(self.device,"cancel_ack",dict(base,state="completed_before_cancel"))
+                else:  # cancelled or abandoned: still answer, so the coordinator is not left waiting
+                    self.j.queue(self.device,"cancel_ack",dict(base,state="not_running"))
             elif row and row["assignment"] is not None and json.loads(row["assignment"]) != p:
                 raise WorkerError("Conflicting assignment replay")
         # Other coordinator features are unsupported and must not cause execution.
