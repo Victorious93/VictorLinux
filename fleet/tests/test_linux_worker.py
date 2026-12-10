@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from victorfleet import linux_worker as lw
@@ -47,6 +48,42 @@ class LinuxPolicyTests(unittest.TestCase):
                 f.truncate(lw.MAX_FILE + 1)
             with self.assertRaises(lw.WorkerError):
                 lw.hash_workspace(p, "big")
+
+class LinuxJournalTests(unittest.TestCase):
+    def setUp(self):
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.j = lw.Journal(Path(tmp.name) / "journal")
+        self.addCleanup(self.j.close)
+
+    def add(self, job, status, lease):
+        body = None if lease is None else json.dumps({"lease_expires_ms": lease})
+        with self.j.db:
+            self.j.db.execute("INSERT INTO attempts VALUES(?,?,?,?)", (job, 1, status, body))
+
+    def test_prune_removes_only_old_finished_attempts(self):
+        now = 10 * lw.RETAIN_MS
+        for status in ("done", "abandoned", "cancelled"):
+            self.add("old-" + status, status, 1)
+        for status in ("pending", "ready", "result"):
+            self.add("open-" + status, status, 1)
+        self.add("recent", "done", now - lw.RETAIN_MS)
+        self.add("marker", "cancelled", None)
+        self.assertEqual(self.j.prune(now), 3)
+        left = {r["job"] for r in self.j.db.execute("SELECT job FROM attempts")}
+        self.assertEqual(left, {"open-pending", "open-ready", "open-result", "recent", "marker"})
+
+    def test_cancel_of_finished_without_result_is_answered(self):
+        worker = lw.Worker(self.j, None, "dev-1")
+        for status in ("cancelled", "abandoned"):
+            self.add("job-" + status, status, 1)
+            with self.j.db:
+                worker.receive(envelope("cancel", "coordinator", "dev-1",
+                                        {"job_id": "job-" + status, "attempt": 1, "reason": "test"}))
+        sent = [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
+        self.assertEqual([(m["type"], m["payload"]["state"]) for m in sent], [("cancel_ack", "not_running")] * 2)
 
 class LinuxIntegration(unittest.TestCase):
     def setUp(self):
@@ -115,6 +152,69 @@ class LinuxIntegration(unittest.TestCase):
         restarted.cycle()
         self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
         self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_lost_completion_receipt_reconnects_without_reexecuting(self):
+        w = self.worker("lost-receipt")
+        w.cycle()
+        text = "synthetic link-recovery fixture"
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True},
+        ]})
+        self.svc.coord.approve_plan(pid)
+        for _ in range(6):
+            w.cycle()
+            if w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone():
+                break
+        self.assertEqual(self.job(pid, "hash")["state"], "running")
+        transport = w.transport
+        delivered = []
+
+        def lose_receipt(path, body):
+            completion = [m for m in body["messages"] if m["type"] == "complete"]
+            self.assertEqual(len(completion), 1)
+            reply = transport.request(path, body)  # Real TLS coordinator commits the result.
+            self.assertTrue(any(r.get("ok") and r.get("msg_id") == completion[0]["msg_id"]
+                                for r in reply["results"]))
+            delivered.extend(completion)
+            raise lw.ConnectionLost("synthetic response lost after coordinator commit")
+
+        with patch.object(w, "transport") as broken, patch.object(lw, "execute") as execute:
+            broken.request.side_effect = lose_receipt
+            with self.assertRaises(lw.ConnectionLost):
+                w.cycle()
+            execute.assert_not_called()
+        job = self.job(pid, "hash")
+        expected = {"sha256": hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text)}
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"]), expected)
+        row = w.j.db.execute("SELECT body FROM outgoing WHERE id=?", (delivered[0]["msg_id"],)).fetchone()
+        self.assertEqual(json.loads(row["body"]), delivered[0])
+
+        journal_path, device = w.j.path, w.device
+        self.journals.remove(w.j)
+        w.j.close()
+        reopened = lw.Journal(journal_path)
+        self.journals.append(reopened)
+        recovered = lw.Worker(reopened, transport, device)
+        out = []
+        real_request = transport.request
+
+        def record_replay(path, body):
+            out.extend(m for m in body["messages"] if m["type"] == "complete")
+            reply = real_request(path, body)
+            self.assertTrue(any(r.get("ok") and r.get("duplicate") and r.get("msg_id") == delivered[0]["msg_id"]
+                                for r in reply["results"]))
+            return reply
+
+        with patch.object(transport, "request", side_effect=record_replay), patch.object(lw, "execute") as execute:
+            recovered.cycle()
+            execute.assert_not_called()
+        self.assertEqual(out, delivered)
+        self.assertEqual(reopened.db.execute("SELECT status FROM attempts").fetchone()["status"], "done")
+        self.assertIsNone(reopened.db.execute("SELECT 1 FROM outgoing WHERE id=?",
+                                              (delivered[0]["msg_id"],)).fetchone())
+        self.assertEqual(json.loads(self.job(pid, "hash")["result_json"]), expected)
 
     def test_cancelled_attempt_never_executes(self):
         w = self.worker("cancel")
