@@ -216,6 +216,36 @@ class LinuxIntegration(unittest.TestCase):
                                               (delivered[0]["msg_id"],)).fetchone())
         self.assertEqual(json.loads(self.job(pid, "hash")["result_json"]), expected)
 
+    def test_storage_full_while_recording_result_rolls_back_then_recovers(self):
+        import sqlite3
+        w = self.worker("full")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "hash", "op": "linux.hash_text", "args": {"text": "abc"}}]}, auto_approve=True)
+        for _ in range(5):
+            w.cycle()
+            if w.j.db.execute("SELECT 1 FROM attempts WHERE status='pending'").fetchone():
+                break
+        db = w.j.db
+        self.assertIsNotNone(db.execute("SELECT 1 FROM attempts WHERE status='pending'").fetchone())
+        # Simulate a full disk at the moment the result is recorded (the queue insert precedes it).
+        db.execute("CREATE TEMP TRIGGER full BEFORE UPDATE ON attempts WHEN NEW.status='result' "
+                   "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+        with self.assertRaises(sqlite3.Error):
+            w.cycle()
+        # The failed transaction left no half-recorded result: the ack receipt moved it to ready,
+        # but no result row or complete/fail message exists.
+        self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0], "ready")
+        queued = [json.loads(r["body"])["type"] for r in db.execute("SELECT body FROM outgoing")]
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        db.execute("DROP TRIGGER full")
+        for _ in range(5):
+            w.cycle()
+            if self.job(pid, "hash")["state"] == "succeeded":
+                break
+        self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
     def test_cancelled_attempt_never_executes(self):
         w = self.worker("cancel")
         w.cycle()
