@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fleet"))
 from victorfleet.messaging import DraftHub
+from victorfleet.protocol import ProtocolError
 from victorfleet.store import Store
 
 
@@ -44,3 +45,47 @@ class DraftStatusPrivacyTest(unittest.TestCase):
             ("draft-fixture",),
         )
         self.assertEqual(self.hub.get("draft-fixture")["detail"], "coordinator restarted; check the phone")
+
+    def test_unknown_draft_payload_is_dropped_at_the_original_deadline(self):
+        did = "draft-fixture"
+        self.hub.cfg["decision_ttl_s"] = 10
+        self.hub.content[did] = ("sms", {"body": "Synthetic payload"}, "fixture")
+        self.store.db.execute("UPDATE drafts SET state='unknown', updated_ms=109000 WHERE id=?", (did,))
+        self.hub.clock = lambda: 109.999
+        self.assertTrue(self.hub.get(did)["can_retry"])
+        self.hub.clock = lambda: 110
+        self.assertFalse(self.hub.get(did)["can_retry"])
+        self.assertNotIn(did, self.hub.content)
+        self.assertEqual(self.hub.get(did)["state"], "unknown")
+
+    def test_retry_at_deadline_drops_payload_without_contacting_phone(self):
+        did = "draft-fixture"
+        self.hub.cfg["decision_ttl_s"] = 10
+        self.hub.content[did] = ("sms", {"body": "Synthetic payload"}, "fixture")
+        self.hub.clock = lambda: 110
+        with self.assertRaisesRegex(ProtocolError, "draft content expired"):
+            self.hub.retry(did)
+        self.assertNotIn(did, self.hub.content)
+        self.assertEqual(self.hub.get(did)["deliveries"], 0)
+
+
+    def test_offer_of_same_draft_keeps_original_phone_deadline(self):
+        did = "draft-fixture"
+        self.hub.cfg["decision_ttl_s"] = 10
+        self.hub.content[did] = ("sms", {"body": "Synthetic payload"}, "fixture")
+
+        class Wire:
+            def __init__(self):
+                self.offers = []
+
+            def enqueue_ephemeral(self, device_id, envelope, *, ttl_s):
+                self.offers.append(envelope)
+
+        wire = self.hub.coord = Wire()
+        self.hub._deliver(did)
+        self.hub.clock = lambda: 105
+        self.hub._deliver(did)
+        first, second = (offer["payload"] for offer in wire.offers)
+        self.assertEqual(first["draft_id"], second["draft_id"])
+        self.assertEqual(first["content_hash"], second["content_hash"])
+        self.assertEqual([first["expires_ms"], second["expires_ms"]], [110000, 110000])
