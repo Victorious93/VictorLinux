@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fleet"))
 from victorfleet.messaging import DraftHub
 from victorfleet.protocol import ProtocolError
+from victorfleet.scheduler import Coordinator
 from victorfleet.store import Store
 
 
@@ -125,3 +126,31 @@ class DraftStatusPrivacyTest(unittest.TestCase):
         self.assertEqual(kinds.count("draft_declined"), 1)
         self.assertNotIn("draft_received", kinds)
         self.assertIn("draft_conflicting_status_ignored", kinds)
+
+    def test_buffered_offer_cannot_outlive_original_draft_deadline(self):
+        did = "draft-fixture"
+        now = [109.5]
+        coord = Coordinator(self.store, clock=lambda: now[0])
+        hub = coord.drafts
+        hub.cfg["decision_ttl_s"] = 10
+        hub.content[did] = ("sms", {"body": "Synthetic payload"}, "fixture")
+        hub._deliver(did)
+        self.assertIn("phone-fixture", coord.ephemeral)
+        now[0] = 110
+        self.assertEqual(coord.drain("phone-fixture"), [])
+
+    def test_tick_releases_expired_buffer_without_phone_poll(self):
+        did = "draft-fixture"
+        now = [109.5]
+        coord = Coordinator(self.store, clock=lambda: now[0])
+        hub = coord.drafts
+        hub.cfg["decision_ttl_s"] = 10
+        hub.content[did] = ("sms", {"body": "Synthetic payload"}, "fixture")
+        hub._deliver(did)
+        now[0] = 109.999
+        coord.tick()
+        self.assertIn("phone-fixture", coord.ephemeral)
+        now[0] = 110
+        coord.tick()
+        self.assertNotIn("phone-fixture", coord.ephemeral)
+        self.assertNotIn(did, hub.content)
