@@ -4,7 +4,7 @@ This is the ONLY place that decides which phone runs what. Workers never schedul
 claim: delivery is at-least-once, results are fenced by (job_id, attempt), and uncertain external outcomes are
 parked in `needs_review` instead of being replayed.
 """
-import json, time
+import json, threading, time
 from .vos_resources import inference_eligible, is_inference_op, placement_key
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
@@ -35,6 +35,7 @@ class Coordinator:
         self.cfg = dict(DEFAULTS, **(cfg or {}))
         self.clock = clock
         self.local_handlers = {}
+        self._ephemeral_lock = threading.Lock()
         self.ephemeral = {}                 # device_id -> [(expires_s, envelope)]   in memory ONLY: never durable, never redelivered
         from .terminal import TerminalHub
         from .messaging import DraftHub
@@ -246,6 +247,7 @@ class Coordinator:
 
     # ------------------------------------------------------------------- tick
     def tick(self):
+        self._prune_ephemeral()
         self.terminals.tick()
         self.drafts.tick()
         self.mics.tick()
@@ -454,7 +456,24 @@ class Coordinator:
         """Live-only delivery for owner-approved interactive features (terminal_open/close, draft_deliver).
         Held in memory, handed over at most once, dropped at expiry and on coordinator restart. Deliberately NOT in the durable
         outbox, so shell input and message drafts are never retried or replayed after a reconnect."""
-        self.ephemeral.setdefault(device_id, []).append((self.clock() + ttl_s, msg))
+        with self._ephemeral_lock:
+            now = self.clock()
+            expires = now + ttl_s
+            if msg["type"] == "draft_deliver":
+                expires = min(expires, msg["payload"]["expires_ms"] / 1000)
+                if expires <= now:
+                    raise ProtocolError("bad_request", "draft content expired; create a new draft")
+            self.ephemeral.setdefault(device_id, []).append((expires, msg))
+
+    def _prune_ephemeral(self):
+        with self._ephemeral_lock:
+            now = self.clock()
+            for device_id, queue in list(self.ephemeral.items()):
+                live = [(expires, msg) for expires, msg in queue if expires > now]
+                if live:
+                    self.ephemeral[device_id] = live
+                else:
+                    self.ephemeral.pop(device_id, None)
 
     def drain(self, device_id, limit=32):
         """Messages not yet acked are redelivered (at-least-once); worker dedups by msg_id."""
@@ -464,7 +483,8 @@ class Coordinator:
                 for r in rows:
                     db.execute("UPDATE outbox SET delivered_ms=? WHERE seq=?", (self.now(), r["seq"]))
         out = [json.loads(r["body"]) for r in rows]
-        live = self.ephemeral.pop(device_id, [])
+        with self._ephemeral_lock:
+            live = self.ephemeral.pop(device_id, [])
         now = self.clock()
         out.extend(m for exp, m in live if exp > now)       # popped: handed over once, whatever the phone does with it
         return out
@@ -683,7 +703,8 @@ class Coordinator:
             self.s.event("device_revoked", "warn", device_id=device_id, detail=reason, db=db)
         for a in self._active_attempts(device_id):
             self._lose_attempt(a, "device revoked", device_revoked=True)
-        self.ephemeral.pop(device_id, None)
+        with self._ephemeral_lock:
+            self.ephemeral.pop(device_id, None)
         self.terminals.close_for_device(device_id, "device revoked by the owner")     # revocation ends a live shell at once
 
     # ----------------------------------------------------------------- report
