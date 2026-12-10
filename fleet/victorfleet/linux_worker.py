@@ -159,13 +159,14 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
-def capabilities(workspace=None, inference_ready=False):
+def capabilities(workspace=None, inference_ready=False, vos=None):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
     if workspace is not None:
         ops[OPS[2]] = {"available": True, "granted": True}
     if inference_ready:     # only while the owner-selected local model is actually listed by its server
         ops[li.OP] = {"available": True, "granted": True}
-    return {"operations": ops, "root": {"available": False, "granted": False},
+    extra = {"vos_resources": vos} if vos is not None else {}
+    return {**extra, "operations": ops, "root": {"available": False, "granted": False},
             "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
             "platform": "linux"}
 
@@ -261,8 +262,13 @@ class Worker:
         self.started = False
         self.recovered = False
 
+    def vos(self):
+        if self.inference is None:
+            return None
+        return li.resources(self.inference, self.inference_ready, 1 if self.active else 0)
+
     def caps(self):
-        return capabilities(self.workspace, self.inference_ready)
+        return capabilities(self.workspace, self.inference_ready, self.vos())
 
     def running(self):
         return [{"job_id": r["job"], "attempt": r["n"]} for r in
@@ -378,7 +384,11 @@ class Worker:
         with db:
             # Keep one heartbeat in flight when disconnected.
             if not any(json.loads(r["body"])["type"] == "heartbeat" for r in db.execute("SELECT body FROM outgoing")):
-                self.j.queue(self.device, "heartbeat", {"device_state": self.caps()["device_state"]})
+                caps = self.caps()
+                beat = {"device_state": caps["device_state"]}
+                if "vos_resources" in caps:
+                    beat["vos_resources"] = caps["vos_resources"]
+                self.j.queue(self.device, "heartbeat", beat)
         rows = db.execute("SELECT id,body FROM outgoing ORDER BY rowid LIMIT 32").fetchall()
         messages = [json.loads(r["body"]) for r in rows]
         sent = {m["msg_id"]: m for m in messages}
@@ -460,7 +470,10 @@ def inference_policy(a):
     if not (a.inference_endpoint and a.inference_model):
         raise WorkerError("Inference needs both --inference-endpoint and --inference-model")
     key = li.load_key(a.inference_key_file) if a.inference_key_file else None
-    policy = li.Policy(a.inference_endpoint, a.inference_model, key, a.inference_max_tokens, a.inference_timeout)
+    if a.inference_reserve_mb < 0:
+        raise WorkerError("--inference-reserve-mb must be 0 or more")
+    policy = li.Policy(a.inference_endpoint, a.inference_model, key, a.inference_max_tokens, a.inference_timeout,
+                       a.inference_reserve_mb * 1024 * 1024)
     models = li.list_models(policy)
     if a.inference_model not in models:
         raise WorkerError("Model not served by the local endpoint. Available: " + ", ".join(models[:10]))
@@ -479,6 +492,8 @@ def main(argv=None):
                    help=f"per-job generation cap (1..{li.HARD_MAX_TOKENS}, default %(default)s)")
     r.add_argument("--inference-timeout", type=int, default=li.DEFAULT_TIMEOUT_S,
                    help=f"per-job wall-clock limit in seconds (5..{li.HARD_TIMEOUT_S}, default %(default)s)")
+    r.add_argument("--inference-reserve-mb", type=int, default=li.DEFAULT_RESERVE_BYTES // (1024 * 1024),
+                   help="RAM kept out of the AI budget reported to the coordinator (default %(default)s MiB)")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     j = None

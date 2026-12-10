@@ -152,6 +152,44 @@ class PolicyTests(unittest.TestCase):
                 li.load_key(Path(d) / "link")
 
 
+class ResourceTests(unittest.TestCase):
+    def files(self, d, meminfo, psi=None):
+        m = Path(d) / "meminfo"
+        m.write_text(meminfo)
+        p = Path(d) / "pressure"
+        if psi is not None:
+            p.write_text(psi)
+        return str(m), str(p)
+
+    def test_budget_from_meminfo_minus_reserve(self):
+        with tempfile.TemporaryDirectory() as d:
+            m, p = self.files(d, "MemTotal:  16000000 kB\nMemFree: 1 kB\nMemAvailable:  8000000 kB\n"
+                                 "SwapTotal: 2000000 kB\nSwapFree: 1500000 kB\n",
+                              "some avg10=12.50 avg60=0 avg300=0 total=1\nfull avg10=1.25 avg60=0 avg300=0 total=1\n")
+            policy = li.Policy("http://127.0.0.1:1", MODEL, reserve_bytes=1024 * 1024 * 1024)
+            v = li.resources(policy, True, 1, m, p)
+            self.assertEqual(v["ram_total_bytes"], 16000000 * 1024)
+            self.assertEqual(v["ram_available_bytes"], 8000000 * 1024)
+            self.assertEqual(v["ai_budget_bytes"], 8000000 * 1024 - 1024 ** 3)
+            self.assertEqual((v["swap_total_bytes"], v["swap_used_bytes"]), (2000000 * 1024, 500000 * 1024))
+            self.assertEqual((v["psi_some_avg10"], v["psi_full_avg10"]), (12.5, 1.25))
+            self.assertEqual((v["thermal"], v["inference_ready"], v["tasks_running"]), ("unknown", True, 1))
+            self.assertEqual(v["models"], [{"id": MODEL}])
+            huge = li.Policy("http://127.0.0.1:1", "m" * 200, reserve_bytes=1 << 50)
+            v = li.resources(huge, False, 0, m, str(Path(d) / "missing"))
+            self.assertEqual(v["ai_budget_bytes"], 0)                  # never negative
+            self.assertNotIn("models", v)                               # id too long for the v1 schema
+            self.assertNotIn("psi_some_avg10", v)
+
+    def test_unmeasurable_memory_reports_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            m, p = self.files(d, "MemTotal: 100 kB\n")
+            policy = li.Policy("http://127.0.0.1:1", MODEL)
+            self.assertIsNone(li.resources(policy, True, 0, m, p))
+            self.assertIsNone(li.resources(policy, True, 0, str(Path(d) / "nope"), p))
+        self.assertRaises(li.InferenceError, li.Policy, "http://127.0.0.1:1", MODEL, reserve_bytes=-1)
+
+
 class RunTests(unittest.TestCase):
     def run_once(self, url, args=None, timeout=10, key=None, max_tokens=64):
         p = li.Policy(url, MODEL, key=key, max_tokens=max_tokens)
@@ -255,6 +293,32 @@ class WorkerInferenceTests(unittest.TestCase):
         result = json.loads(self.job(pid)["result_json"])
         self.assertEqual(result["text"], "tok0 tok1 tok2 ")
         self.assertNotIn("estimated_bytes", srv.requests[-1]["body"])   # scheduler hint never reaches the model
+
+    def vos(self, w):
+        d = self.svc.store.one("SELECT caps_json FROM devices WHERE id=?", (w.device,))
+        return json.loads(d["caps_json"]).get("vos_resources")
+
+    def test_memory_telemetry_drives_placement(self):
+        srv, url = fake_server(self)
+        plain = self.worker("plain")
+        plain.cycle()
+        self.assertIsNone(self.vos(plain))                       # no inference, no AI telemetry
+        tight = self.worker("tight", li.Policy(url, MODEL, reserve_bytes=1 << 50))
+        roomy = self.worker("roomy", li.Policy(url, MODEL, reserve_bytes=0))
+        tight.cycle(); roomy.cycle()
+        self.assertEqual(self.vos(tight)["ai_budget_bytes"], 0)
+        self.assertTrue(self.vos(roomy)["inference_ready"])
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "ask", "op": li.OP, "args": chat(estimated_bytes=4096)}]},
+                                         auto_approve=True)
+        self.assertTrue(self.until(roomy, lambda: (tight.cycle(), self.job(pid)["state"] == "succeeded")[1]))
+        attempt = self.svc.store.one("SELECT device_id FROM attempts WHERE job_id=?", (f"{pid}.ask",))
+        self.assertEqual(attempt["device_id"], roomy.device)     # the worker with no budget was never chosen
+        pinned = self.submit(tight, chat(estimated_bytes=4096))
+        for _ in range(3):
+            tight.cycle()
+        self.assertEqual(self.job(pinned)["state"], "queued")    # pinned to a worker whose budget is too small
+        w = self.svc.store.one("SELECT caps_json FROM devices WHERE id=?", (tight.device,))
+        self.assertIn("vos_resources", json.loads(w["caps_json"]))
 
     def test_not_advertised_without_opt_in_or_live_model(self):
         plain = self.worker("plain")
