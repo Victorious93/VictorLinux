@@ -246,6 +246,56 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
         self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
 
+    def test_impostor_coordinator_gets_neither_credential_nor_result(self):
+        w = self.worker("pinned")
+        w.cycle()
+        text = "synthetic impostor fixture"
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        real_request = w.transport.request
+        # Run the job but lose the link before the completion is delivered.
+        def drop_complete(path, body):
+            if any(m["type"] == "complete" for m in body["messages"]):
+                raise lw.ConnectionLost("synthetic outage before delivery")
+            return real_request(path, body)
+        with patch.object(w.transport, "request", side_effect=drop_complete):
+            for _ in range(6):
+                try:
+                    w.cycle()
+                except lw.ConnectionLost:
+                    break
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "result")
+        queued = [r["id"] for r in w.j.db.execute("SELECT id FROM outgoing ORDER BY rowid")]
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+
+        # A different coordinator (different certificate) now answers at the worker's address.
+        other = FleetService(str(self.root / "impostor"), {"port": 0, "plan_approval": True}).start()
+        self.addCleanup(other.stop)
+        self.assertNotEqual(other.fingerprint, self.svc.fingerprint)
+        w.transport.port = other.port
+        with patch("http.client.HTTPSConnection.request", side_effect=AssertionError("payload sent")), \
+                patch.object(lw, "execute") as execute:
+            with self.assertRaisesRegex(lw.WorkerError, "fingerprint changed") as caught:
+                w.cycle()
+            execute.assert_not_called()
+        # The mismatch is not a retryable outage, and nothing was lost or consumed.
+        self.assertNotIsInstance(caught.exception, lw.ConnectionLost)
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "result")
+        self.assertEqual([r["id"] for r in w.j.db.execute("SELECT id FROM outgoing ORDER BY rowid")][:len(queued)], queued)
+        self.assertEqual(other.store.one("SELECT COUNT(*) AS n FROM devices")["n"], 0)
+
+        # Back at the genuine coordinator, the same completion is delivered once, without re-execution.
+        w.transport.port = self.svc.port
+        with patch.object(lw, "execute") as execute:
+            w.cycle()
+            execute.assert_not_called()
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "done")
+
     def test_duplicate_identity_is_refused(self):
         w = self.worker("dup")
         before = dict(w.j.identity())
