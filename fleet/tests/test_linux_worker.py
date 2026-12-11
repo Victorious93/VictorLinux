@@ -239,7 +239,7 @@ class LinuxIntegration(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.svc = FleetService(str(self.root / "server"), {"port": 0, "plan_approval": True}).start()
-        self.addCleanup(self.svc.stop)
+        self.addCleanup(lambda: self.svc.stop())  # whichever coordinator is current
         self.url = f"https://127.0.0.1:{self.svc.port}"
         self.journals = []
         self.addCleanup(self.close_journals)
@@ -498,6 +498,70 @@ class LinuxIntegration(unittest.TestCase):
         did = lw.enroll(j, self.url, self.svc.fingerprint, "after", self.svc.pairing_payload()["pairing_secret"])
         self.assertEqual(j.identity()["device_id"], did)
         self.assertEqual(self.devices(), 2)
+
+    def _restart_coordinator(self):
+        """Stop the coordinator and start a new one on the same state directory (new port, same TLS identity)."""
+        old_fp = self.svc.fingerprint
+        self.svc.stop()
+        self.svc = FleetService(str(self.root / "server"), {"port": 0, "plan_approval": True}).start()
+        self.assertEqual(self.svc.fingerprint, old_fp)
+        self.url = f"https://127.0.0.1:{self.svc.port}"
+
+    def test_coordinator_restart_mid_lease_runs_the_job_once(self):
+        w = self.worker("coord-restart")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": "restart me"},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        w.cycle()  # assignment received and journaled; the job is leased to this worker
+        self.assertIn(self.job(pid, "hash")["state"], ("assigned", "running"))
+        self.assertIsNotNone(w.j.db.execute("SELECT 1 FROM attempts").fetchone())
+        self._restart_coordinator()
+        w.transport.port = self.svc.port  # the worker reconnects to the same pinned identity
+        self.assertIn(self.job(pid, "hash")["state"], ("assigned", "running"))
+        runs = []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        with patch.object(lw, "execute", side_effect=counting):
+            for _ in range(8):
+                w.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"restart me").hexdigest())
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_coordinator_restart_after_result_recorded_delivers_it_without_reexecution(self):
+        w = self.worker("coord-restart-result")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": "kept"},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        for _ in range(6):
+            w.cycle()
+            if w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone():
+                break
+        self.assertIsNotNone(w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone())
+        self.assertEqual(self.job(pid, "hash")["state"], "running")
+        self._restart_coordinator()
+        w.transport.port = self.svc.port
+        with patch.object(lw, "execute") as execute:
+            for _ in range(4):
+                w.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+            execute.assert_not_called()
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"kept").hexdigest())
 
     def test_message_for_another_device_creates_no_attempt(self):
         a, b = self.worker("target-a"), self.worker("target-b")
