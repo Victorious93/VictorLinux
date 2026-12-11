@@ -57,6 +57,8 @@ jobs:
           VICTOR_TEST_MCP=1 "$RUNNER_TEMP/victor-agent-venv/bin/python" -m unittest discover -s fleet/tests -p 'test_agent_gateway.py' -v
       - name: Development workspace regression (real local Git)
         run: python3 -m unittest discover -s fleet/tests -p 'test_dev_workspace.py' -v
+      - name: Coordinator SQLite transaction recovery
+        run: python3 -m unittest discover -s fleet/tests -p 'test_fleet_store.py' -v
       - name: Portable node and installer preflight tests
         run: |
           python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
