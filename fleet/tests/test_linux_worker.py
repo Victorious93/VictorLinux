@@ -701,5 +701,48 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
         self.assertIsNone(self.job(pid, "hash")["result_json"])
 
+    def test_lost_cancel_receipt_retries_same_ack_without_running_or_cancelling_twice(self):
+        worker = self.worker("cancel-receipt-lost")
+        worker.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{
+            "key": "hash", "op": "linux.hash_text", "args": {"text": "synthetic"},
+            "device": worker.device, "idempotent": True,
+        }]})
+        self.svc.coord.approve_plan(pid)
+        worker.cycle()
+        self.assertIsNotNone(worker.j.db.execute(
+            "SELECT 1 FROM attempts WHERE status='pending'").fetchone())
+        self.assertEqual(self.svc.coord.cancel_job(f"{pid}.hash"), "cancelling")
+        request = worker.transport.request
+        sent_acks = []
+
+        def lose_first_cancel_receipt(path, body):
+            reply = request(path, body)
+            for msg in body["messages"]:
+                if msg["type"] == "cancel_ack":
+                    sent_acks.append(msg["msg_id"])
+                    if len(sent_acks) == 1:
+                        raise lw.ConnectionLost("synthetic reply lost after cancel acknowledgement")
+            return reply
+
+        with patch.object(worker.transport, "request", side_effect=lose_first_cancel_receipt), \
+                patch.object(lw, "execute") as execute:
+            worker.cycle()  # receive cancel and journal cancel_ack
+            with self.assertRaises(lw.ConnectionLost):
+                worker.cycle()  # coordinator processed the ack; worker missed its receipt
+            self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
+            self.assertIsNotNone(worker.j.db.execute(
+                "SELECT 1 FROM outgoing WHERE id=?", (sent_acks[0],)).fetchone())
+            worker.cycle()  # exact same ack is accepted without applying cancellation again
+            execute.assert_not_called()
+
+        self.assertEqual(sent_acks, [sent_acks[0]] * 2)
+        self.assertIsNone(worker.j.db.execute(
+            "SELECT 1 FROM outgoing WHERE id=?", (sent_acks[0],)).fetchone())
+        self.assertEqual(worker.j.db.execute("SELECT status FROM attempts").fetchone()[0], "cancelled")
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
+        self.assertEqual(len(cancelled), 1)
+
 if __name__ == "__main__":
     unittest.main()
