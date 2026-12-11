@@ -8,12 +8,11 @@ from victorfleet.protocol import ProtocolError
 
 class TestDraftRetrySafety(TermBase):
     def pending_draft(self, worker):
-        worker.paused = True
         return self.coord.drafts.create(worker.device_id, "sms",
                                         {"to": ["+15550100"], "body": "simulation only"}, "victorlinux:test")
 
     def test_retry_without_payload_preserves_unknown_metadata(self):
-        w = self.phone()
+        w = self.phone(start_polling=False)
         r = self.pending_draft(w)
         self.clock.off += 200
         self.coord.tick()
@@ -28,11 +27,13 @@ class TestDraftRetrySafety(TermBase):
         self.assertEqual(w.submitted, [])
 
     def test_retry_does_not_reoffer_to_disabled_or_revoked_phone(self):
-        w = self.phone()
+        w = self.phone(start_polling=False)
         r = self.pending_draft(w)
         hub = self.coord.drafts
         before = hub.get(r["id"])
+        # No background exchange can drain this offer while refusal is checked.
         pending = len(self.coord.ephemeral.get(w.device_id, []))
+        self.assertEqual(pending, 1)
         self.svc.store.db.execute("UPDATE devices SET enabled=0 WHERE id=?", (w.device_id,))
         with self.assertRaisesRegex(ProtocolError, "disabled"):
             hub.retry(r["id"])

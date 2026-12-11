@@ -13,12 +13,13 @@ def b64(s): return base64.b64encode(s if isinstance(s, bytes) else s.encode()).d
 
 
 class TermBase(Base):
-    def phone(self, name="p", **kw):
+    def phone(self, name="p", *, start_polling=True, **kw):
         w = SimPhone("127.0.0.1", self.svc.port, self.svc.fingerprint, name, **kw)
         st, body = w.enroll(self.svc.pairing_payload()["pairing_secret"])
         self.assertEqual(st, 200, body)
         self.assertEqual(w.hello()[0], 200)
-        w.start()
+        if start_polling:
+            w.start()
         self.addCleanup(w.stop)
         return w
 
