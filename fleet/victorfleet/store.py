@@ -134,9 +134,10 @@ class Store:
             db.execute("DELETE FROM seen WHERE at_ms<?", (int(time.time() * 1000) - SEEN_RETENTION_MS,))
 
     def mark_seen(self, sender, msg_id, db):
-        """Return True if this is the first time (persisted dedup)."""
-        try:
-            db.execute("INSERT INTO seen(msg_id,sender,at_ms) VALUES(?,?,?)", (msg_id, sender, int(time.time() * 1000)))
-            return True
-        except sqlite3.IntegrityError:
-            return False
+        """Return False only if this sender/message pair is already recorded."""
+        cur = db.execute(
+            "INSERT INTO seen(msg_id,sender,at_ms) VALUES(?,?,?) "
+            "ON CONFLICT(sender,msg_id) DO NOTHING",
+            (msg_id, sender, int(time.time() * 1000)),
+        )
+        return cur.rowcount == 1

@@ -47,5 +47,22 @@ class StoreTransactionTests(unittest.TestCase):
         self.assertEqual(self.store.meta("next"), "committed")
 
 
+    def test_seen_deduplicates_only_same_sender_and_message(self):
+        with self.store.tx() as db:
+            self.assertTrue(self.store.mark_seen("phone-a", "receipt", db))
+            self.assertFalse(self.store.mark_seen("phone-a", "receipt", db))
+            self.assertTrue(self.store.mark_seen("phone-b", "receipt", db))
+        self.assertEqual(self.store.one("SELECT COUNT(*) FROM seen")[0], 2)
+
+    def test_seen_integrity_error_is_not_reported_as_a_duplicate(self):
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "NOT NULL"):
+            with self.store.tx() as db:
+                self.assertTrue(self.store.mark_seen("phone-a", "receipt", db))
+                self.store.mark_seen("phone-a", None, db)
+        self.assertEqual(self.store.one("SELECT COUNT(*) FROM seen")[0], 0)
+        with self.store.tx() as db:
+            self.assertTrue(self.store.mark_seen("phone-a", "receipt", db))
+
+
 if __name__ == "__main__":
     unittest.main()
