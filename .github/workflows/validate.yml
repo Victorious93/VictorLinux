@@ -61,6 +61,8 @@ jobs:
         run: python3 -m unittest discover -s fleet/tests -p 'test_fleet_store.py' -v
       - name: Verify draft retries preserve permissions and queue state
         run: python3 -m unittest discover -s fleet/tests -p 'test_draft_retry_safety.py' -v
+      - name: Verify queued draft offers do not duplicate
+        run: python3 -m unittest discover -s fleet/tests -p 'test_draft_offers.py' -v
       - name: Portable node and installer preflight tests
         run: |
           python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
