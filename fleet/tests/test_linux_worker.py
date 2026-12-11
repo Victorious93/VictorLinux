@@ -677,6 +677,74 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
 
+    def _ack_loss_fixture(self, name, text):
+        w = self.worker(name)
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        return w, pid
+
+    def _run_with_lost_ack(self, w, pid, text, deliver_first):
+        """Lose the first exchange that carries the attempt ACK. deliver_first=True: the real
+        coordinator processes it and only the reply is lost; False: the request never arrives."""
+        real_request = w.transport.request
+        lost, acks_seen, runs = [], [], []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        def flaky(path, body):
+            ack = [m for m in body["messages"] if m["type"] == "ack"]
+            acks_seen.extend(ack)
+            if ack and not lost:
+                lost.append(ack[0])
+                if deliver_first:
+                    reply = real_request(path, body)
+                    self.assertTrue(any(r.get("ok") and r.get("msg_id") == ack[0]["msg_id"]
+                                        for r in reply["results"]))
+                raise lw.ConnectionLost("synthetic network loss on the attempt ACK exchange")
+            return real_request(path, body)
+
+        with patch.object(w.transport, "request", side_effect=flaky), \
+                patch.object(lw, "execute", side_effect=counting):
+            for _ in range(10):
+                try:
+                    w.cycle()
+                except lw.ConnectionLost:
+                    # The ACK stays queued and the read-only job must not run before it is accepted.
+                    self.assertEqual(runs, [])
+                    self.assertEqual(w.j.db.execute(
+                        "SELECT status FROM attempts").fetchone()["status"], "pending")
+                    self.assertIsNotNone(w.j.db.execute(
+                        "SELECT 1 FROM outgoing WHERE id=?", (lost[0]["msg_id"],)).fetchone())
+                    continue
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        self.assertEqual(len(lost), 1)
+        # The same ACK (same msg_id) was retried, not a new one.
+        self.assertGreaterEqual(len(acks_seen), 2)
+        self.assertEqual({m["msg_id"] for m in acks_seen}, {lost[0]["msg_id"]})
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"]),
+                         {"sha256": hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text)})
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_attempt_ack_reply_lost_after_coordinator_accepted_runs_once(self):
+        text = "synthetic ack-reply-lost fixture"
+        w, pid = self._ack_loss_fixture("ack-reply-lost", text)
+        self._run_with_lost_ack(w, pid, text, deliver_first=True)
+
+    def test_attempt_ack_request_never_delivered_is_retried_and_runs_once(self):
+        text = "synthetic ack-request-lost fixture"
+        w, pid = self._ack_loss_fixture("ack-request-lost", text)
+        self._run_with_lost_ack(w, pid, text, deliver_first=False)
+
     def test_message_for_another_device_creates_no_attempt(self):
         a, b = self.worker("target-a"), self.worker("target-b")
         msg = envelope("assignment", "coordinator", b.device,
