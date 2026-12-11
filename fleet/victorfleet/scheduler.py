@@ -455,7 +455,8 @@ class Coordinator:
     def enqueue_ephemeral(self, device_id, msg, ttl_s=30):
         """Live-only delivery for owner-approved interactive features (terminal_open/close, draft_deliver).
         Held in memory, handed over at most once, dropped at expiry and on coordinator restart. Deliberately NOT in the durable
-        outbox, so shell input and message drafts are never retried or replayed after a reconnect."""
+        outbox, so shell input and message drafts are never retried or replayed after a reconnect.
+        Returns False only when an unexpired offer for the same draft is already queued for this device."""
         with self._ephemeral_lock:
             now = self.clock()
             expires = now + ttl_s
@@ -463,7 +464,13 @@ class Coordinator:
                 expires = min(expires, msg["payload"]["expires_ms"] / 1000)
                 if expires <= now:
                     raise ProtocolError("bad_request", "draft content expired; create a new draft")
+                draft_id = msg["payload"]["draft_id"]
+                if any(exp > now and prior["type"] == "draft_deliver"
+                       and prior["payload"]["draft_id"] == draft_id
+                       for exp, prior in self.ephemeral.get(device_id, ())):
+                    return False  # The original offer, including its deadline, stays intact.
             self.ephemeral.setdefault(device_id, []).append((expires, msg))
+            return True
 
     def _prune_ephemeral(self):
         with self._ephemeral_lock:
