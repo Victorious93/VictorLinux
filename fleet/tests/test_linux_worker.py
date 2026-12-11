@@ -56,7 +56,7 @@ class LinuxJournalTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.j = lw.Journal(Path(tmp.name) / "journal")
-        self.addCleanup(self.j.close)
+        self.addCleanup(lambda: self.j.close())
 
     def add(self, job, status, lease):
         body = None if lease is None else json.dumps({"lease_expires_ms": lease})
@@ -174,6 +174,62 @@ class LinuxJournalTests(unittest.TestCase):
                 w.receive(envelope("assignment", "coordinator", w.device, changed))
         stored = self.j.db.execute("SELECT assignment FROM attempts WHERE job='job-r'").fetchall()
         self.assertEqual([json.loads(r["assignment"]) for r in stored], [first])
+
+    def test_cancel_before_assignment_then_late_assignment_never_runs(self):
+        w = lw.Worker(self.j, None, "dev-early")
+        base = {"job_id": "job-early", "attempt": 1}
+        with self.j.db:
+            w.receive(envelope("cancel", "coordinator", "dev-early", dict(base, reason="test")))
+        late = dict(base, fence=1, lease_expires_ms=10**13, op="linux.hash_text", args={"text": "x"})
+        with self.j.db:
+            w.receive(envelope("assignment", "coordinator", "dev-early", late))
+        rows = self.j.db.execute("SELECT status,assignment FROM attempts WHERE job='job-early'").fetchall()
+        self.assertEqual([(r["status"], r["assignment"]) for r in rows], [("cancelled", None)])
+        sent = [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
+        self.assertEqual([(m["type"], m["payload"].get("state")) for m in sent], [("cancel_ack", "not_running")])
+        self.assertEqual(w.running(), [])
+        self.assertIsNone(self.j.db.execute("SELECT 1 FROM attempts WHERE status IN ('pending','ready')").fetchone())
+
+    def test_cancel_states_are_answered_truthfully(self):
+        w = lw.Worker(self.j, None, "dev-states")
+        expected = {"pending": ("cancelled", "stopped"), "ready": ("cancelled", "stopped"),
+                    "result": ("result", "completed_before_cancel"), "done": ("done", "completed_before_cancel")}
+        for status in expected:
+            self.add("job-" + status, status, 10**13)
+            with self.j.db:
+                w.receive(envelope("cancel", "coordinator", "dev-states",
+                                   {"job_id": "job-" + status, "attempt": 1, "reason": "test"}))
+        for status, (after, state) in expected.items():
+            row = self.j.db.execute("SELECT status FROM attempts WHERE job=?", ("job-" + status,)).fetchone()
+            self.assertEqual(row["status"], after, status)
+        sent = [json.loads(r["body"])["payload"] for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
+        self.assertEqual([(p["job_id"], p["state"]) for p in sent],
+                         [("job-" + k, v[1]) for k, v in expected.items()])
+
+    def test_repeated_message_id_is_applied_once(self):
+        w = lw.Worker(self.j, None, "dev-dup")
+        msg = envelope("cancel", "coordinator", "dev-dup", {"job_id": "job-dup", "attempt": 1, "reason": "test"})
+        for _ in range(3):
+            with self.j.db:
+                w.receive(msg)
+        self.assertEqual(self.j.db.execute("SELECT COUNT(*) c FROM outgoing").fetchone()["c"], 1)
+
+    def test_revocation_is_persisted_and_blocks_a_restarted_worker(self):
+        w = lw.Worker(self.j, Mock(), "dev-revoked")
+        self.add("job-ready", "ready", 10**13)
+        with self.j.db:
+            w.receive(envelope("revoke", "coordinator", "dev-revoked", {"reason": "test"}))
+        self.assertTrue(w.revoked)
+        path = self.j.path
+        self.j.close()
+        self.j = lw.Journal(path)
+        restarted = lw.Worker(self.j, Mock(), "dev-revoked")
+        with patch.object(lw, "execute") as execute:
+            with self.assertRaisesRegex(lw.WorkerError, "revoked"):
+                restarted.cycle()
+            execute.assert_not_called()
+        restarted.transport.request.assert_not_called()
+        self.assertEqual(self.j.db.execute("SELECT status FROM attempts WHERE job='job-ready'").fetchone()["status"], "ready")
 
 class LinuxIntegration(unittest.TestCase):
     def setUp(self):
