@@ -493,7 +493,23 @@ class Coordinator:
         with self._ephemeral_lock:
             live = self.ephemeral.pop(device_id, [])
         now = self.clock()
-        out.extend(m for exp, m in live if exp > now)       # popped: handed over once, whatever the phone does with it
+        ready_channels = None
+        for expires, message in live:
+            if expires <= now:
+                continue
+            if message["type"] == "draft_deliver":
+                if ready_channels is None:
+                    # The queue may outlive a grant or device pause. Read current
+                    # state without holding the ephemeral lock.
+                    dev = self.s.one("SELECT * FROM devices WHERE id=?", (device_id,))
+                    features = self.features(dev) if dev is not None else {}
+                    ready_channels = {
+                        channel for channel in ("sms", "email")
+                        if features.get("messaging_" + channel, {}).get("state") == "ready"
+                    }
+                if message["payload"]["channel"] not in ready_channels:
+                    continue  # Pop and drop, never auto-replay after access returns.
+            out.append(message)
         return out
 
     def ack_outbox(self, device_id, msg_ids):
