@@ -131,6 +131,50 @@ class LinuxJournalTests(unittest.TestCase):
         sent = [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
         self.assertEqual([(m["type"], m["payload"]["state"]) for m in sent], [("cancel_ack", "not_running")] * 2)
 
+    def test_stale_or_misfenced_assignment_fails_without_executing(self):
+        now_ms = 5_000_000
+        base = {"attempt": 1, "fence": 1, "lease_expires_ms": now_ms + 60_000,
+                "op": "linux.hash_text", "args": {"text": "x"}}
+        cases = {"job-deadline": dict(base, deadline_ms=now_ms - 1),
+                 "job-lease": dict(base, lease_expires_ms=now_ms),
+                 "job-fence": dict(base, fence=2)}
+        transport = Mock()
+        w = lw.Worker(self.j, transport, "dev-stale")
+        pending = [envelope("assignment", "coordinator", w.device, dict(a, job_id=job)) for job, a in cases.items()]
+        sent = []
+
+        def exchange(path, body):
+            sent.extend(body["messages"])
+            return {"results": [{"msg_id": m["msg_id"], "ok": True} for m in body["messages"]],
+                    "messages": [pending.pop(0)] if pending else []}
+
+        transport.request.side_effect = exchange
+        with patch.object(lw, "capabilities", return_value={"device_state": {}}), \
+                patch.object(lw.time, "time", return_value=now_ms / 1000), \
+                patch.object(lw, "execute") as run:
+            for _ in range(12):
+                w.cycle()
+        run.assert_not_called()
+        failed = {m["payload"]["job_id"]: m["payload"] for m in sent if m["type"] == "fail"}
+        self.assertEqual(set(failed), set(cases))
+        for payload in failed.values():
+            self.assertEqual(payload["side_effects"], "none")
+            self.assertNotIn("result", payload)
+        self.assertEqual([m for m in sent if m["type"] == "complete"], [])
+
+    def test_conflicting_replay_of_an_attempt_is_refused_and_not_stored(self):
+        w = lw.Worker(self.j, None, "dev-replay")
+        first = {"job_id": "job-r", "attempt": 1, "fence": 1, "lease_expires_ms": 10**13,
+                 "op": "linux.hash_text", "args": {"text": "original"}}
+        with self.j.db:
+            w.receive(envelope("assignment", "coordinator", w.device, first))
+        changed = dict(first, args={"text": "different"})
+        with self.assertRaisesRegex(lw.WorkerError, "Conflicting assignment replay"):
+            with self.j.db:
+                w.receive(envelope("assignment", "coordinator", w.device, changed))
+        stored = self.j.db.execute("SELECT assignment FROM attempts WHERE job='job-r'").fetchall()
+        self.assertEqual([json.loads(r["assignment"]) for r in stored], [first])
+
 class LinuxIntegration(unittest.TestCase):
     def setUp(self):
         self.old_umask = os.umask(0o077)
