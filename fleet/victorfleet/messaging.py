@@ -7,7 +7,8 @@ Rules (protocol 1.1):
 * Delivery is ephemeral (`Coordinator.enqueue_ephemeral`): at most one delivery attempt per `deliver`, never redelivered from a
   durable queue. A retry re-offers the SAME draft_id and content hash; the phone de-duplicates by draft_id, so a retry can
   only ever re-show a draft, never submit it or create a second one. If the original offer is still queued for that phone,
-  retry leaves it untouched rather than adding another offer.
+  retry leaves it untouched rather than adding another offer. Handoff rechecks the device and channel's reported readiness; a blocked
+  offer is dropped, not replayed automatically if permission later returns. The phone still checks its own permission and review.
 * Message bodies, subjects, recipients and attachments live in memory only (until a final state or the original expiry) and are never
   written to the database, events or logs. The database keeps metadata: id, device, channel, recipient count, hash, state.
 * States: pending (created, not yet confirmed received) -> received -> declined | submitted | failed. `unknown` means the

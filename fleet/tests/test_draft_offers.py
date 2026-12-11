@@ -61,6 +61,31 @@ class DraftOfferTests(unittest.TestCase):
         self.assertNotEqual(offers[0]["msg_id"], original["msg_id"])
         self.assertEqual(offers[0]["payload"], original["payload"])
 
+    def test_disabled_phone_does_not_receive_its_buffered_offer(self):
+        blocked = self.make_draft("phone-a")
+        independent = self.make_draft("phone-b")
+        self.store.db.execute("UPDATE devices SET enabled=0 WHERE id=?", ("phone-a",))
+        self.assertEqual(self.coord.drain("phone-a"), [])
+        self.assertEqual([m["payload"]["draft_id"] for m in self.coord.drain("phone-b")],
+                         [independent["id"]])
+        self.store.db.execute("UPDATE devices SET enabled=1 WHERE id=?", ("phone-a",))
+        self.assertEqual(self.coord.drain("phone-a"), [])
+        self.assertEqual(self.drafts.get(blocked["id"])["state"], "pending")
+
+    def test_current_channel_grant_is_checked_independently_at_handoff(self):
+        def capabilities(sms_status):
+            return json.dumps({"operations": {"message.draft.sms": {"status": sms_status},
+                                              "message.draft.email": {"status": "ready"}}})
+        self.store.db.execute("UPDATE devices SET caps_json=? WHERE id=?",
+                              (capabilities("ready"), "phone-a"))
+        self.make_draft("phone-a")
+        mail = self.drafts.create("phone-a", "email", {"to": ["fixture@example.test"], "body": "fixture"},
+                                  "victorlinux:test")
+        self.store.db.execute("UPDATE devices SET caps_json=? WHERE id=?",
+                              (capabilities("permission_needed"), "phone-a"))
+        self.assertEqual([m["payload"]["draft_id"] for m in self.coord.drain("phone-a")],
+                         [mail["id"]])
+
     def test_retry_does_not_remove_other_drafts_or_devices(self):
         first = self.make_draft("phone-a")
         second = self.make_draft("phone-a")
