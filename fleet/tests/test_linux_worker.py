@@ -563,6 +563,72 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(job["state"], "succeeded")
         self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"kept").hexdigest())
 
+    class _Crash(BaseException):
+        """Stands in for a kill -9 between the attempt ACK and the result commit (not caught by the worker)."""
+
+    def _crash_worker_mid_execution(self, name, text):
+        w = self.worker(name)
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        crashed = []
+
+        def die(*a, **k):
+            crashed.append(1)
+            raise self._Crash()
+
+        with patch.object(lw, "execute", side_effect=die):
+            with self.assertRaises(self._Crash):
+                for _ in range(8):
+                    w.cycle()
+        self.assertEqual(len(crashed), 1)
+        # Nothing was committed for the crashed run: the attempt is still ready, no result was queued.
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()[0], "ready")
+        queued = [json.loads(r["body"])["type"] for r in w.j.db.execute("SELECT body FROM outgoing")]
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        path, did, transport = w.j.path, w.device, w.transport
+        self.journals.remove(w.j); w.j.close()
+        j = lw.Journal(path); self.journals.append(j)
+        return pid, j, lw.Worker(j, transport, did)
+
+    def test_worker_crash_mid_execution_repeats_only_the_read_only_job_and_completes_once(self):
+        pid, j, restarted = self._crash_worker_mid_execution("crash-mid", "crash me")
+        runs = []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        with patch.object(lw, "execute", side_effect=counting):
+            for _ in range(8):
+                restarted.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"crash me").hexdigest())
+        # The documented trade-off: a crash before the result is committed may repeat a bounded read.
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_worker_crash_mid_execution_with_lease_expired_while_down_does_not_execute(self):
+        pid, j, restarted = self._crash_worker_mid_execution("crash-expired", "too late")
+        row = j.db.execute("SELECT job,n,assignment FROM attempts").fetchone()
+        a = json.loads(row["assignment"]); a["lease_expires_ms"] = 1
+        with j.db:
+            j.db.execute("UPDATE attempts SET assignment=? WHERE job=? AND n=?", (json.dumps(a), row["job"], row["n"]))
+        with patch.object(lw, "execute") as execute:
+            for _ in range(6):
+                restarted.cycle()
+            execute.assert_not_called()
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status IN ('result','done')").fetchone()[0], 1)
+
     def test_message_for_another_device_creates_no_attempt(self):
         a, b = self.worker("target-a"), self.worker("target-b")
         msg = envelope("assignment", "coordinator", b.device,
