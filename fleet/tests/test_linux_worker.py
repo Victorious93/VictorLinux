@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from victorfleet import linux_worker as lw
@@ -74,6 +74,52 @@ class LinuxJournalTests(unittest.TestCase):
         self.assertEqual(self.j.prune(now), 3)
         left = {r["job"] for r in self.j.db.execute("SELECT job FROM attempts")}
         self.assertEqual(left, {"open-pending", "open-ready", "open-result", "recent", "marker"})
+
+    def test_missing_workspace_records_one_redacted_failure_without_replay(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        workspace = Path(tmp.name) / "synthetic-media"
+        workspace.mkdir()
+        fixture = workspace / "synthetic-private-name.txt"
+        fixture.write_bytes(b"synthetic")
+        j = lw.Journal(Path(tmp.name) / "journal")
+        self.addCleanup(j.close)
+        transport = Mock()
+        w = lw.Worker(j, transport, "dev-media", workspace=workspace)
+        assignment = envelope("assignment", "coordinator", w.device, {
+            "job_id": "media-hash", "attempt": 1, "fence": 1, "lease_expires_ms": 10000,
+            "op": "linux.hash_file", "args": {"path": fixture.name},
+        })
+        terminal = []
+        replies = [[assignment], [], [assignment], []]
+
+        def exchange(path, body):
+            self.assertEqual(path, "/v1/exchange")
+            terminal.extend(m for m in body["messages"] if m["type"] in ("complete", "fail"))
+            return {"results": [{"msg_id": m["msg_id"], "ok": True} for m in body["messages"]],
+                    "messages": replies.pop(0)}
+
+        transport.request.side_effect = exchange
+        with patch.object(lw, "capabilities", return_value={"device_state": {}}), (
+            patch.object(lw.time, "time", return_value=1)
+        ):
+            w.cycle()  # The fixture exists when the assignment is staged.
+            self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "pending")
+            fixture.unlink()
+            workspace.rmdir()  # Simulate the approved location disappearing before execution.
+            w.cycle()  # The coordinator's ACK permits the read, which must fail.
+            self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "result")
+            workspace.mkdir()
+            fixture.write_bytes(b"restored synthetic input")
+            w.cycle()  # Replaying the same assignment must not run it after restoration.
+            w.cycle()
+        self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "done")
+        self.assertEqual([m["type"] for m in terminal], ["fail"])
+        self.assertEqual(terminal[0]["payload"], {
+            "job_id": "media-hash", "attempt": 1, "side_effects": "none",
+            "error": {"code": "permission_denied",
+                      "message": "Read-only worker refused or could not complete operation"},
+        })
 
     def test_cancel_of_finished_without_result_is_answered(self):
         worker = lw.Worker(self.j, None, "dev-1")
