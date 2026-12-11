@@ -6,7 +6,8 @@ Rules (protocol 1.1):
   sending identity, shows recipients, identity and body, and only the owner's Send action there can submit it.
 * Delivery is ephemeral (`Coordinator.enqueue_ephemeral`): at most one delivery attempt per `deliver`, never redelivered from a
   durable queue. A retry re-offers the SAME draft_id and content hash; the phone de-duplicates by draft_id, so a retry can
-  only ever re-show a draft, never submit it or create a second one.
+  only ever re-show a draft, never submit it or create a second one. If the original offer is still queued for that phone,
+  retry leaves it untouched rather than adding another offer.
 * Message bodies, subjects, recipients and attachments live in memory only (until a final state or the original expiry) and are never
   written to the database, events or logs. The database keeps metadata: id, device, channel, recipient count, hash, state.
 * States: pending (created, not yet confirmed received) -> received -> declined | submitted | failed. `unknown` means the
@@ -118,7 +119,8 @@ class DraftHub:
         env = envelope("draft_deliver", "coordinator", r["device_id"], {
             "draft_id": did, "channel": channel, "draft": fields, "content_hash": r["content_hash"], "origin": origin,
             "expires_ms": expires_ms})
-        self.coord.enqueue_ephemeral(r["device_id"], env, ttl_s=self.cfg["ack_timeout_s"])
+        if not self.coord.enqueue_ephemeral(r["device_id"], env, ttl_s=self.cfg["ack_timeout_s"]):
+            return  # Already queued for this phone, so this isn't another delivery.
         with self.store.tx() as db:
             db.execute("UPDATE drafts SET delivered_ms=?, deliveries=deliveries+1, updated_ms=? WHERE id=?", (self._ms(), self._ms(), did))
             self.store.event("draft_delivery_offered", device_id=r["device_id"], detail=did, db=db)
