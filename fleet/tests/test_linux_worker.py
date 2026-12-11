@@ -246,6 +246,31 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
         self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
 
+    def test_duplicate_identity_is_refused(self):
+        w = self.worker("dup")
+        before = dict(w.j.identity())
+        devices = self.svc.store.one("SELECT COUNT(*) AS n FROM devices")["n"]
+        # A second process on the same state directory cannot run beside the first.
+        with self.assertRaises(OSError):
+            lw.Journal(w.j.path)
+        # Re-enrolling over an existing identity is refused locally, before any request is sent.
+        with patch.object(lw, "Transport") as transport:
+            with self.assertRaisesRegex(lw.WorkerError, "already has an identity"):
+                lw.enroll(w.j, self.url, self.svc.fingerprint, "dup2", self.svc.pairing_payload()["pairing_secret"])
+            transport.assert_not_called()
+        self.assertEqual(w.j.identity(), before)
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) AS n FROM devices")["n"], devices)
+
+    def test_message_for_another_device_creates_no_attempt(self):
+        a, b = self.worker("target-a"), self.worker("target-b")
+        msg = envelope("assignment", "coordinator", b.device,
+                       {"job_id": "job-x", "attempt": 1, "lease_expires_ms": 1, "fence": 1,
+                        "op": "linux.hash_text", "args": {"text": "x"}})
+        with self.assertRaisesRegex(lw.WorkerError, "target mismatch"):
+            a.receive(msg)
+        self.assertIsNone(a.j.db.execute("SELECT 1 FROM attempts").fetchone())
+        self.assertIsNone(a.j.db.execute("SELECT 1 FROM incoming").fetchone())
+
     def test_cancelled_attempt_never_executes(self):
         w = self.worker("cancel")
         w.cycle()
