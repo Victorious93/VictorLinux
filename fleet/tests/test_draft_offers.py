@@ -1,0 +1,75 @@
+"""Draft retry buffers: real coordinator/SQLite, synthetic device rows, no network."""
+from pathlib import Path
+import json
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from victorfleet.scheduler import Coordinator
+from victorfleet.store import Store
+
+
+class DraftOfferTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(tmp.name)
+        self.addCleanup(self.store.close)
+        self.now = 1000.0
+        self.coord = Coordinator(self.store, clock=lambda: self.now)
+        self.drafts = self.coord.drafts
+        caps = json.dumps({"operations": {"message.draft.sms": {"status": "ready"}}})
+        for device in ("phone-a", "phone-b"):
+            self.store.db.execute(
+                "INSERT INTO devices(id,name,pubkey_pem,key_fpr,token_hash,"
+                "created_ms,last_seen_ms,caps_json) VALUES(?,?,?,?,?,?,?,?)",
+                (device, device, "test", "test", "test", 1000000, 1000000, caps),
+            )
+
+    def make_draft(self, device):
+        return self.drafts.create(device, "sms", {"to": ["+12025550142"], "body": "fixture"},
+                                  "victorlinux:test")
+
+    def test_retry_keeps_one_waiting_offer_at_the_original_deadline(self):
+        first = self.make_draft("phone-a")
+        draft_id = first["id"]
+        original = self.coord.ephemeral["phone-a"][0]
+        self.now += 1
+        for _ in range(3):
+            retry = self.drafts.retry(draft_id)
+        self.assertEqual(self.coord.ephemeral["phone-a"], [original])
+        self.assertEqual(retry["deliveries"], 1)
+        self.assertEqual(list(self.coord.drain("phone-a")), [original[1]])
+        self.assertEqual(self.coord.drain("phone-a"), [])
+
+        later = self.drafts.retry(draft_id)
+        offered = self.coord.drain("phone-a")
+        self.assertEqual(len(offered), 1)
+        self.assertEqual(offered[0]["payload"], original[1]["payload"])
+        self.assertEqual(later["deliveries"], 2)
+
+    def test_expired_transport_offer_does_not_block_a_valid_retry(self):
+        first = self.make_draft("phone-a")
+        old_expiry, original = self.coord.ephemeral["phone-a"][0]
+        self.now = old_expiry
+        self.store.db.execute("UPDATE devices SET last_seen_ms=? WHERE id=?",
+                              (self.coord.now(), "phone-a"))
+        self.assertEqual(self.drafts.retry(first["id"])["deliveries"], 2)
+        offers = self.coord.drain("phone-a")
+        self.assertEqual(len(offers), 1)
+        self.assertNotEqual(offers[0]["msg_id"], original["msg_id"])
+        self.assertEqual(offers[0]["payload"], original["payload"])
+
+    def test_retry_does_not_remove_other_drafts_or_devices(self):
+        first = self.make_draft("phone-a")
+        second = self.make_draft("phone-a")
+        other = self.make_draft("phone-b")
+        self.drafts.retry(first["id"])
+        ids = lambda device: [m["payload"]["draft_id"] for m in self.coord.drain(device)]
+        self.assertEqual(ids("phone-a"), [first["id"], second["id"]])
+        self.assertEqual(ids("phone-b"), [other["id"]])
+
+
+if __name__ == "__main__":
+    unittest.main()
