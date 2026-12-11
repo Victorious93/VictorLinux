@@ -457,6 +457,48 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(w.j.identity(), before)
         self.assertEqual(self.svc.store.one("SELECT COUNT(*) AS n FROM devices")["n"], devices)
 
+    def devices(self):
+        return self.svc.store.one("SELECT COUNT(*) AS n FROM devices")["n"]
+
+    def test_enrollment_interrupted_before_reaching_coordinator_can_be_retried(self):
+        j = lw.Journal(self.root / "enroll-before")
+        self.journals.append(j)
+        secret = self.svc.pairing_payload()["pairing_secret"]
+        with patch.object(lw.Transport, "request", side_effect=lw.ConnectionLost("down")):
+            with self.assertRaises(lw.ConnectionLost):
+                lw.enroll(j, self.url, self.svc.fingerprint, "before", secret)
+        self.assertEqual(j.identity(), {})
+        self.assertEqual(self.devices(), 0)
+        # Nothing reached the coordinator, so the same pairing secret still works.
+        did = lw.enroll(j, self.url, self.svc.fingerprint, "before", secret)
+        self.assertEqual(j.identity()["device_id"], did)
+        self.assertEqual(self.devices(), 1)
+
+    def test_enrollment_reply_lost_leaves_no_local_identity_and_secret_is_single_use(self):
+        j = lw.Journal(self.root / "enroll-after")
+        self.journals.append(j)
+        secret = self.svc.pairing_payload()["pairing_secret"]
+        real = lw.Transport.request
+
+        def reply_lost(transport, path, body):
+            real(transport, path, body)  # the coordinator processed it
+            raise lw.ConnectionLost("reply lost")
+        with patch.object(lw.Transport, "request", reply_lost):
+            with self.assertRaises(lw.ConnectionLost):
+                lw.enroll(j, self.url, self.svc.fingerprint, "after", secret)
+        # The worker stored no half identity or credential; the coordinator holds one orphan device.
+        self.assertEqual(j.identity(), {})
+        self.assertEqual(self.devices(), 1)
+        # Retrying with the consumed secret is refused and creates no second device.
+        with self.assertRaisesRegex(lw.WorkerError, "rejected enrollment"):
+            lw.enroll(j, self.url, self.svc.fingerprint, "after", secret)
+        self.assertEqual(j.identity(), {})
+        self.assertEqual(self.devices(), 1)
+        # A fresh pairing secret enrolls; the orphan stays for the owner to revoke.
+        did = lw.enroll(j, self.url, self.svc.fingerprint, "after", self.svc.pairing_payload()["pairing_secret"])
+        self.assertEqual(j.identity()["device_id"], did)
+        self.assertEqual(self.devices(), 2)
+
     def test_message_for_another_device_creates_no_attempt(self):
         a, b = self.worker("target-a"), self.worker("target-b")
         msg = envelope("assignment", "coordinator", b.device,
