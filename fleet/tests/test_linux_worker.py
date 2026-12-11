@@ -629,6 +629,54 @@ class LinuxIntegration(unittest.TestCase):
         self.assertIsNone(self.job(pid, "hash")["result_json"])
         self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status IN ('result','done')").fetchone()[0], 1)
 
+    def test_assignment_reply_lost_in_transit_is_redelivered_and_runs_once(self):
+        """The coordinator sends the assignment, the reply never reaches the worker: nothing is
+        journaled, nothing runs, and a later exchange redelivers it so the job runs exactly once."""
+        w = self.worker("assign-reply-lost")
+        w.cycle()
+        text = "synthetic lost-assignment fixture"
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        real_request = w.transport.request
+        lost = []
+
+        def lose_assignment_reply(path, body):
+            reply = real_request(path, body)  # real TLS coordinator answers
+            if not lost and any(m["type"] == "assignment" for m in reply["messages"]):
+                lost.append(1)
+                raise lw.ConnectionLost("synthetic reply lost after the coordinator sent the assignment")
+            return reply
+
+        runs = []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        with patch.object(w.transport, "request", side_effect=lose_assignment_reply), \
+                patch.object(lw, "execute", side_effect=counting):
+            for _ in range(8):
+                try:
+                    w.cycle()
+                except lw.ConnectionLost:
+                    # Nothing from the lost reply may exist locally, and nothing ran.
+                    self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+                    self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM incoming").fetchone()[0], 0)
+                    self.assertEqual(runs, [])
+                    continue
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        self.assertEqual(len(lost), 1)
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"]),
+                         {"sha256": hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text)})
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
     def test_message_for_another_device_creates_no_attempt(self):
         a, b = self.worker("target-a"), self.worker("target-b")
         msg = envelope("assignment", "coordinator", b.device,
