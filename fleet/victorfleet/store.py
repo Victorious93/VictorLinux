@@ -72,11 +72,13 @@ class Store:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 yield self.db
-            except BaseException:
-                self.db.execute("ROLLBACK")
-                raise
-            else:
                 self.db.execute("COMMIT")
+            except BaseException:
+                # A failed COMMIT may leave the transaction open; some
+                # statement errors instead roll it back inside SQLite.
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
 
     def q(self, sql, args=()):
         with self._lock:
