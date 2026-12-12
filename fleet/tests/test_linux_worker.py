@@ -812,5 +812,177 @@ class LinuxIntegration(unittest.TestCase):
         cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
         self.assertEqual(len(cancelled), 1)
 
+class FakeConnection:
+    """Stands in for HTTPSConnection: a fixed peer certificate and one scripted response."""
+    def __init__(self, cert=b"cert", status=200, body=b"{}", fail=None):
+        self.cert, self.status, self.body, self.fail = cert, status, body, fail
+        self.sent = []
+        self.closed = False
+        self.sock = Mock()
+        self.sock.getpeercert.return_value = cert
+
+    def connect(self):
+        if self.fail:
+            raise self.fail
+
+    def request(self, method, path, data, headers):
+        self.sent.append((method, path, data, headers))
+
+    def getresponse(self):
+        response = Mock()
+        response.status = self.status
+        response.read.side_effect = lambda n=-1: self.body if n < 0 else self.body[:n]
+        return response
+
+    def close(self):
+        self.closed = True
+
+class LinuxTransportTests(unittest.TestCase):
+    """Transport.request: the pin is checked before anything is sent, and each HTTP outcome maps to one error type."""
+    URL = "https://192.168.1.5:8443"
+
+    def transport(self, conn, credential="secret-credential", pin=None):
+        pin = pin or hashlib.sha256(b"cert").hexdigest()
+        t = lw.Transport(self.URL, pin, credential)
+        patcher = patch.object(lw.http.client, "HTTPSConnection", return_value=conn)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return t
+
+    def test_success_sends_credential_after_pin_check_and_closes(self):
+        conn = FakeConnection(body=b'{"ok": true}')
+        self.assertEqual(self.transport(conn).request("/x", {"a": 1}), {"ok": True})
+        method, path, data, headers = conn.sent[0]
+        self.assertEqual((method, path, json.loads(data)), ("POST", "/x", {"a": 1}))
+        self.assertEqual(headers["Authorization"], "Bearer secret-credential")
+        self.assertTrue(conn.closed)
+
+    def test_no_credential_sends_no_authorization_header(self):
+        conn = FakeConnection()
+        self.transport(conn, credential=None).request("/x", {})
+        self.assertNotIn("Authorization", conn.sent[0][3])
+
+    def test_pin_mismatch_sends_nothing_and_closes(self):
+        conn = FakeConnection(cert=b"other")
+        with self.assertRaises(lw.WorkerError) as cm:
+            self.transport(conn).request("/x", {"secret": "payload"})
+        self.assertNotIsInstance(cm.exception, lw.ConnectionLost)
+        self.assertEqual(conn.sent, [])
+        self.assertTrue(conn.closed)
+
+    def test_pin_is_case_insensitive(self):
+        conn = FakeConnection(body=b"{}")
+        t = self.transport(conn, pin=hashlib.sha256(b"cert").hexdigest().upper())
+        self.assertEqual(t.request("/x", {}), {})
+
+    def test_rejected_credential_is_fatal_not_retryable(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                with self.assertRaises(lw.WorkerError) as cm:
+                    self.transport(FakeConnection(status=status)).request("/x", {})
+                self.assertNotIsInstance(cm.exception, lw.ConnectionLost)
+
+    def test_server_errors_are_retryable(self):
+        for status in (500, 503):
+            with self.subTest(status=status):
+                with self.assertRaises(lw.ConnectionLost):
+                    self.transport(FakeConnection(status=status)).request("/x", {})
+
+    def test_other_non_200_is_fatal_and_names_the_status(self):
+        for status in (204, 301, 400, 404, 429):
+            with self.subTest(status=status):
+                with self.assertRaises(lw.WorkerError) as cm:
+                    self.transport(FakeConnection(status=status)).request("/x", {})
+                self.assertNotIsInstance(cm.exception, lw.ConnectionLost)
+                self.assertIn(str(status), str(cm.exception))
+
+    def test_response_size_limit_is_exact(self):
+        pad = b" " * (lw.MAX_RESPONSE - 2)
+        self.assertEqual(self.transport(FakeConnection(body=b"{" + pad + b"}")).request("/x", {}), {})
+        with self.assertRaises(lw.WorkerError) as cm:
+            self.transport(FakeConnection(body=b"{" + pad + b" }")).request("/x", {})
+        self.assertIn("too large", str(cm.exception))
+
+    def test_non_object_json_is_refused(self):
+        for body in (b"[]", b'"x"', b"1", b"null"):
+            with self.subTest(body=body):
+                with self.assertRaises(lw.WorkerError):
+                    self.transport(FakeConnection(body=body)).request("/x", {})
+
+    def test_network_failures_become_connection_lost(self):
+        for fail in (ConnectionRefusedError("no"), TimeoutError("slow"), lw.http.client.RemoteDisconnected("gone")):
+            with self.subTest(fail=type(fail).__name__):
+                conn = FakeConnection(fail=fail)
+                with self.assertRaises(lw.ConnectionLost):
+                    self.transport(conn).request("/x", {})
+                self.assertTrue(conn.closed)
+
+    def test_non_finite_numbers_are_never_sent(self):
+        conn = FakeConnection()
+        with self.assertRaises(ValueError):
+            self.transport(conn).request("/x", {"n": float("nan")})
+        self.assertEqual(conn.sent, [])
+
+    def test_bad_fingerprint_is_refused_at_construction(self):
+        for pin in ("", "abc", "g" * 64, "a" * 63, None, 5):
+            with self.subTest(pin=pin):
+                with self.assertRaises(lw.WorkerError):
+                    lw.Transport(self.URL, pin)
+
+class LinuxJournalSafetyTests(unittest.TestCase):
+    """The journal refuses a state directory or file another user could read, replace or redirect."""
+    def setUp(self):
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_second_journal_on_the_same_directory_is_refused_until_closed(self):
+        first = lw.Journal(self.root / "j")
+        with self.assertRaises(OSError):
+            lw.Journal(self.root / "j")
+        first.close()
+        lw.Journal(self.root / "j").close()
+
+    def test_group_or_world_accessible_directory_is_refused(self):
+        d = self.root / "open"
+        d.mkdir(mode=0o700)
+        os.chmod(d, 0o755)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(d)
+
+    def test_symlinked_state_directory_is_refused(self):
+        real = self.root / "real"
+        real.mkdir(mode=0o700)
+        (self.root / "link").symlink_to(real, target_is_directory=True)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(self.root / "link")
+
+    def test_readable_database_file_is_refused_and_lock_released(self):
+        lw.Journal(self.root / "j").close()
+        os.chmod(self.root / "j" / "worker.db", 0o644)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(self.root / "j")
+        os.chmod(self.root / "j" / "worker.db", 0o600)
+        lw.Journal(self.root / "j").close()
+
+    def test_symlinked_database_file_is_refused(self):
+        lw.Journal(self.root / "j").close()
+        db = self.root / "j" / "worker.db"
+        elsewhere = self.root / "elsewhere.db"
+        db.rename(elsewhere)
+        db.symlink_to(elsewhere)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(self.root / "j")
+
+    def test_identity_survives_close_and_reopen(self):
+        j = lw.Journal(self.root / "j")
+        j.put({"device_id": "dev-1", "k2": "v2"})
+        j.close()
+        j = lw.Journal(self.root / "j")
+        self.addCleanup(j.close)
+        self.assertEqual(j.identity(), {"device_id": "dev-1", "k2": "v2"})
+
 if __name__ == "__main__":
     unittest.main()
