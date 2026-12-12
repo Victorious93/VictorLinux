@@ -149,6 +149,13 @@ class DraftHub:
             self._deliver(did)
             return self.public(self._row(did))
 
+    def awaiting_receipt(self, draft_id, device_id):
+        """A buffered offer is useful only until the phone reports receipt or a decision."""
+        return self.store.one(
+            "SELECT 1 FROM drafts WHERE id=? AND device_id=? AND state='pending'",
+            (draft_id, device_id),
+        ) is not None
+
     def on_status(self, dev, p):
         new = p["state"]
         # Read the current state and record the transition in the same

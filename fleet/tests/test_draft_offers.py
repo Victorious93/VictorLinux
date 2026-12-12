@@ -107,6 +107,24 @@ class DraftOfferTests(unittest.TestCase):
         self.assertEqual([m["payload"]["draft_id"] for m in self.coord.drain("phone-a")],
                          [mail["id"]])
 
+    def test_buffered_retry_is_dropped_after_phone_acknowledges_or_declines(self):
+        for status in ("received", "declined"):
+            with self.subTest(status=status):
+                first = self.make_draft("phone-a")
+                [original] = self.coord.drain("phone-a")
+                self.drafts.retry(first["id"])
+                independent = self.make_draft("phone-a")
+                dev = self.store.one("SELECT * FROM devices WHERE id=?", ("phone-a",))
+                self.drafts.on_status(dev, {
+                    "draft_id": first["id"],
+                    "state": status,
+                    "content_hash": original["payload"]["content_hash"],
+                })
+                self.assertEqual(self.drafts.get(first["id"])["state"], status)
+                self.assertEqual([m["payload"]["draft_id"] for m in self.coord.drain("phone-a")],
+                                 [independent["id"]])
+                self.assertEqual(self.coord.drain("phone-a"), [])
+
     def test_retry_does_not_remove_other_drafts_or_devices(self):
         first = self.make_draft("phone-a")
         second = self.make_draft("phone-a")
