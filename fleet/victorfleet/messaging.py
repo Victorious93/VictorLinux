@@ -179,9 +179,13 @@ class DraftHub:
             detail = PHONE_FAILURE_DETAIL if new == "failed" else None
             db.execute("UPDATE drafts SET state=?, detail=?, updated_ms=? WHERE id=?", (new, detail, self._ms(), r["id"]))
             self.store.event("draft_" + new, device_id=dev["id"], detail=r["id"], db=db)
-        if new in DRAFT_FINAL:
+        if new == "received" or new in DRAFT_FINAL:
+            # Run after the receipt commits and serialize with an in-flight retry.
             with self.lock:
-                self.content.pop(r["id"], None)        # content is dropped as soon as the outcome is known
+                if self.coord is not None:  # A store-only DraftHub has no delivery buffer.
+                    self.coord.discard_ephemeral_draft(dev["id"], r["id"])
+                if new in DRAFT_FINAL:
+                    self.content.pop(r["id"], None)
 
     def tick(self):
         now = self._ms()
