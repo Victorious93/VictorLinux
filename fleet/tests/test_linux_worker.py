@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from victorfleet import linux_worker as lw
@@ -56,7 +56,7 @@ class LinuxJournalTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.j = lw.Journal(Path(tmp.name) / "journal")
-        self.addCleanup(self.j.close)
+        self.addCleanup(lambda: self.j.close())
 
     def add(self, job, status, lease):
         body = None if lease is None else json.dumps({"lease_expires_ms": lease})
@@ -75,6 +75,52 @@ class LinuxJournalTests(unittest.TestCase):
         left = {r["job"] for r in self.j.db.execute("SELECT job FROM attempts")}
         self.assertEqual(left, {"open-pending", "open-ready", "open-result", "recent", "marker"})
 
+    def test_missing_workspace_records_one_redacted_failure_without_replay(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        workspace = Path(tmp.name) / "synthetic-media"
+        workspace.mkdir()
+        fixture = workspace / "synthetic-private-name.txt"
+        fixture.write_bytes(b"synthetic")
+        j = lw.Journal(Path(tmp.name) / "journal")
+        self.addCleanup(j.close)
+        transport = Mock()
+        w = lw.Worker(j, transport, "dev-media", workspace=workspace)
+        assignment = envelope("assignment", "coordinator", w.device, {
+            "job_id": "media-hash", "attempt": 1, "fence": 1, "lease_expires_ms": 10000,
+            "op": "linux.hash_file", "args": {"path": fixture.name},
+        })
+        terminal = []
+        replies = [[assignment], [], [assignment], []]
+
+        def exchange(path, body):
+            self.assertEqual(path, "/v1/exchange")
+            terminal.extend(m for m in body["messages"] if m["type"] in ("complete", "fail"))
+            return {"results": [{"msg_id": m["msg_id"], "ok": True} for m in body["messages"]],
+                    "messages": replies.pop(0)}
+
+        transport.request.side_effect = exchange
+        with patch.object(lw, "capabilities", return_value={"device_state": {}}), (
+            patch.object(lw.time, "time", return_value=1)
+        ):
+            w.cycle()  # The fixture exists when the assignment is staged.
+            self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "pending")
+            fixture.unlink()
+            workspace.rmdir()  # Simulate the approved location disappearing before execution.
+            w.cycle()  # The coordinator's ACK permits the read, which must fail.
+            self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "result")
+            workspace.mkdir()
+            fixture.write_bytes(b"restored synthetic input")
+            w.cycle()  # Replaying the same assignment must not run it after restoration.
+            w.cycle()
+        self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "done")
+        self.assertEqual([m["type"] for m in terminal], ["fail"])
+        self.assertEqual(terminal[0]["payload"], {
+            "job_id": "media-hash", "attempt": 1, "side_effects": "none",
+            "error": {"code": "permission_denied",
+                      "message": "Read-only worker refused or could not complete operation"},
+        })
+
     def test_cancel_of_finished_without_result_is_answered(self):
         worker = lw.Worker(self.j, None, "dev-1")
         for status in ("cancelled", "abandoned"):
@@ -85,6 +131,106 @@ class LinuxJournalTests(unittest.TestCase):
         sent = [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
         self.assertEqual([(m["type"], m["payload"]["state"]) for m in sent], [("cancel_ack", "not_running")] * 2)
 
+    def test_stale_or_misfenced_assignment_fails_without_executing(self):
+        now_ms = 5_000_000
+        base = {"attempt": 1, "fence": 1, "lease_expires_ms": now_ms + 60_000,
+                "op": "linux.hash_text", "args": {"text": "x"}}
+        cases = {"job-deadline": dict(base, deadline_ms=now_ms - 1),
+                 "job-lease": dict(base, lease_expires_ms=now_ms),
+                 "job-fence": dict(base, fence=2)}
+        transport = Mock()
+        w = lw.Worker(self.j, transport, "dev-stale")
+        pending = [envelope("assignment", "coordinator", w.device, dict(a, job_id=job)) for job, a in cases.items()]
+        sent = []
+
+        def exchange(path, body):
+            sent.extend(body["messages"])
+            return {"results": [{"msg_id": m["msg_id"], "ok": True} for m in body["messages"]],
+                    "messages": [pending.pop(0)] if pending else []}
+
+        transport.request.side_effect = exchange
+        with patch.object(lw, "capabilities", return_value={"device_state": {}}), \
+                patch.object(lw.time, "time", return_value=now_ms / 1000), \
+                patch.object(lw, "execute") as run:
+            for _ in range(12):
+                w.cycle()
+        run.assert_not_called()
+        failed = {m["payload"]["job_id"]: m["payload"] for m in sent if m["type"] == "fail"}
+        self.assertEqual(set(failed), set(cases))
+        for payload in failed.values():
+            self.assertEqual(payload["side_effects"], "none")
+            self.assertNotIn("result", payload)
+        self.assertEqual([m for m in sent if m["type"] == "complete"], [])
+
+    def test_conflicting_replay_of_an_attempt_is_refused_and_not_stored(self):
+        w = lw.Worker(self.j, None, "dev-replay")
+        first = {"job_id": "job-r", "attempt": 1, "fence": 1, "lease_expires_ms": 10**13,
+                 "op": "linux.hash_text", "args": {"text": "original"}}
+        with self.j.db:
+            w.receive(envelope("assignment", "coordinator", w.device, first))
+        changed = dict(first, args={"text": "different"})
+        with self.assertRaisesRegex(lw.WorkerError, "Conflicting assignment replay"):
+            with self.j.db:
+                w.receive(envelope("assignment", "coordinator", w.device, changed))
+        stored = self.j.db.execute("SELECT assignment FROM attempts WHERE job='job-r'").fetchall()
+        self.assertEqual([json.loads(r["assignment"]) for r in stored], [first])
+
+    def test_cancel_before_assignment_then_late_assignment_never_runs(self):
+        w = lw.Worker(self.j, None, "dev-early")
+        base = {"job_id": "job-early", "attempt": 1}
+        with self.j.db:
+            w.receive(envelope("cancel", "coordinator", "dev-early", dict(base, reason="test")))
+        late = dict(base, fence=1, lease_expires_ms=10**13, op="linux.hash_text", args={"text": "x"})
+        with self.j.db:
+            w.receive(envelope("assignment", "coordinator", "dev-early", late))
+        rows = self.j.db.execute("SELECT status,assignment FROM attempts WHERE job='job-early'").fetchall()
+        self.assertEqual([(r["status"], r["assignment"]) for r in rows], [("cancelled", None)])
+        sent = [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
+        self.assertEqual([(m["type"], m["payload"].get("state")) for m in sent], [("cancel_ack", "not_running")])
+        self.assertEqual(w.running(), [])
+        self.assertIsNone(self.j.db.execute("SELECT 1 FROM attempts WHERE status IN ('pending','ready')").fetchone())
+
+    def test_cancel_states_are_answered_truthfully(self):
+        w = lw.Worker(self.j, None, "dev-states")
+        expected = {"pending": ("cancelled", "stopped"), "ready": ("cancelled", "stopped"),
+                    "result": ("result", "completed_before_cancel"), "done": ("done", "completed_before_cancel")}
+        for status in expected:
+            self.add("job-" + status, status, 10**13)
+            with self.j.db:
+                w.receive(envelope("cancel", "coordinator", "dev-states",
+                                   {"job_id": "job-" + status, "attempt": 1, "reason": "test"}))
+        for status, (after, state) in expected.items():
+            row = self.j.db.execute("SELECT status FROM attempts WHERE job=?", ("job-" + status,)).fetchone()
+            self.assertEqual(row["status"], after, status)
+        sent = [json.loads(r["body"])["payload"] for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
+        self.assertEqual([(p["job_id"], p["state"]) for p in sent],
+                         [("job-" + k, v[1]) for k, v in expected.items()])
+
+    def test_repeated_message_id_is_applied_once(self):
+        w = lw.Worker(self.j, None, "dev-dup")
+        msg = envelope("cancel", "coordinator", "dev-dup", {"job_id": "job-dup", "attempt": 1, "reason": "test"})
+        for _ in range(3):
+            with self.j.db:
+                w.receive(msg)
+        self.assertEqual(self.j.db.execute("SELECT COUNT(*) c FROM outgoing").fetchone()["c"], 1)
+
+    def test_revocation_is_persisted_and_blocks_a_restarted_worker(self):
+        w = lw.Worker(self.j, Mock(), "dev-revoked")
+        self.add("job-ready", "ready", 10**13)
+        with self.j.db:
+            w.receive(envelope("revoke", "coordinator", "dev-revoked", {"reason": "test"}))
+        self.assertTrue(w.revoked)
+        path = self.j.path
+        self.j.close()
+        self.j = lw.Journal(path)
+        restarted = lw.Worker(self.j, Mock(), "dev-revoked")
+        with patch.object(lw, "execute") as execute:
+            with self.assertRaisesRegex(lw.WorkerError, "revoked"):
+                restarted.cycle()
+            execute.assert_not_called()
+        restarted.transport.request.assert_not_called()
+        self.assertEqual(self.j.db.execute("SELECT status FROM attempts WHERE job='job-ready'").fetchone()["status"], "ready")
+
 class LinuxIntegration(unittest.TestCase):
     def setUp(self):
         self.old_umask = os.umask(0o077)
@@ -93,7 +239,7 @@ class LinuxIntegration(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.svc = FleetService(str(self.root / "server"), {"port": 0, "plan_approval": True}).start()
-        self.addCleanup(self.svc.stop)
+        self.addCleanup(lambda: self.svc.stop())  # whichever coordinator is current
         self.url = f"https://127.0.0.1:{self.svc.port}"
         self.journals = []
         self.addCleanup(self.close_journals)
@@ -216,6 +362,399 @@ class LinuxIntegration(unittest.TestCase):
                                               (delivered[0]["msg_id"],)).fetchone())
         self.assertEqual(json.loads(self.job(pid, "hash")["result_json"]), expected)
 
+    def test_storage_full_while_recording_result_rolls_back_then_recovers(self):
+        import sqlite3
+        w = self.worker("full")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "hash", "op": "linux.hash_text", "args": {"text": "abc"}}]}, auto_approve=True)
+        for _ in range(5):
+            w.cycle()
+            if w.j.db.execute("SELECT 1 FROM attempts WHERE status='pending'").fetchone():
+                break
+        db = w.j.db
+        self.assertIsNotNone(db.execute("SELECT 1 FROM attempts WHERE status='pending'").fetchone())
+        # Simulate a full disk at the moment the result is recorded (the queue insert precedes it).
+        db.execute("CREATE TEMP TRIGGER full BEFORE UPDATE ON attempts WHEN NEW.status='result' "
+                   "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+        with self.assertRaises(sqlite3.Error):
+            w.cycle()
+        # The failed transaction left no half-recorded result: the ack receipt moved it to ready,
+        # but no result row or complete/fail message exists.
+        self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0], "ready")
+        queued = [json.loads(r["body"])["type"] for r in db.execute("SELECT body FROM outgoing")]
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        db.execute("DROP TRIGGER full")
+        for _ in range(5):
+            w.cycle()
+            if self.job(pid, "hash")["state"] == "succeeded":
+                break
+        self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_impostor_coordinator_gets_neither_credential_nor_result(self):
+        w = self.worker("pinned")
+        w.cycle()
+        text = "synthetic impostor fixture"
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        real_request = w.transport.request
+        # Run the job but lose the link before the completion is delivered.
+        def drop_complete(path, body):
+            if any(m["type"] == "complete" for m in body["messages"]):
+                raise lw.ConnectionLost("synthetic outage before delivery")
+            return real_request(path, body)
+        with patch.object(w.transport, "request", side_effect=drop_complete):
+            for _ in range(6):
+                try:
+                    w.cycle()
+                except lw.ConnectionLost:
+                    break
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "result")
+        queued = [r["id"] for r in w.j.db.execute("SELECT id FROM outgoing ORDER BY rowid")]
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+
+        # A different coordinator (different certificate) now answers at the worker's address.
+        other = FleetService(str(self.root / "impostor"), {"port": 0, "plan_approval": True}).start()
+        self.addCleanup(other.stop)
+        self.assertNotEqual(other.fingerprint, self.svc.fingerprint)
+        w.transport.port = other.port
+        with patch("http.client.HTTPSConnection.request", side_effect=AssertionError("payload sent")), \
+                patch.object(lw, "execute") as execute:
+            with self.assertRaisesRegex(lw.WorkerError, "fingerprint changed") as caught:
+                w.cycle()
+            execute.assert_not_called()
+        # The mismatch is not a retryable outage, and nothing was lost or consumed.
+        self.assertNotIsInstance(caught.exception, lw.ConnectionLost)
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "result")
+        self.assertEqual([r["id"] for r in w.j.db.execute("SELECT id FROM outgoing ORDER BY rowid")][:len(queued)], queued)
+        self.assertEqual(other.store.one("SELECT COUNT(*) AS n FROM devices")["n"], 0)
+
+        # Back at the genuine coordinator, the same completion is delivered once, without re-execution.
+        w.transport.port = self.svc.port
+        with patch.object(lw, "execute") as execute:
+            w.cycle()
+            execute.assert_not_called()
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "done")
+
+    def test_duplicate_identity_is_refused(self):
+        w = self.worker("dup")
+        before = dict(w.j.identity())
+        devices = self.svc.store.one("SELECT COUNT(*) AS n FROM devices")["n"]
+        # A second process on the same state directory cannot run beside the first.
+        with self.assertRaises(OSError):
+            lw.Journal(w.j.path)
+        # Re-enrolling over an existing identity is refused locally, before any request is sent.
+        with patch.object(lw, "Transport") as transport:
+            with self.assertRaisesRegex(lw.WorkerError, "already has an identity"):
+                lw.enroll(w.j, self.url, self.svc.fingerprint, "dup2", self.svc.pairing_payload()["pairing_secret"])
+            transport.assert_not_called()
+        self.assertEqual(w.j.identity(), before)
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) AS n FROM devices")["n"], devices)
+
+    def devices(self):
+        return self.svc.store.one("SELECT COUNT(*) AS n FROM devices")["n"]
+
+    def test_enrollment_interrupted_before_reaching_coordinator_can_be_retried(self):
+        j = lw.Journal(self.root / "enroll-before")
+        self.journals.append(j)
+        secret = self.svc.pairing_payload()["pairing_secret"]
+        with patch.object(lw.Transport, "request", side_effect=lw.ConnectionLost("down")):
+            with self.assertRaises(lw.ConnectionLost):
+                lw.enroll(j, self.url, self.svc.fingerprint, "before", secret)
+        self.assertEqual(j.identity(), {})
+        self.assertEqual(self.devices(), 0)
+        # Nothing reached the coordinator, so the same pairing secret still works.
+        did = lw.enroll(j, self.url, self.svc.fingerprint, "before", secret)
+        self.assertEqual(j.identity()["device_id"], did)
+        self.assertEqual(self.devices(), 1)
+
+    def test_enrollment_reply_lost_leaves_no_local_identity_and_secret_is_single_use(self):
+        j = lw.Journal(self.root / "enroll-after")
+        self.journals.append(j)
+        secret = self.svc.pairing_payload()["pairing_secret"]
+        real = lw.Transport.request
+
+        def reply_lost(transport, path, body):
+            real(transport, path, body)  # the coordinator processed it
+            raise lw.ConnectionLost("reply lost")
+        with patch.object(lw.Transport, "request", reply_lost):
+            with self.assertRaises(lw.ConnectionLost):
+                lw.enroll(j, self.url, self.svc.fingerprint, "after", secret)
+        # The worker stored no half identity or credential; the coordinator holds one orphan device.
+        self.assertEqual(j.identity(), {})
+        self.assertEqual(self.devices(), 1)
+        # Retrying with the consumed secret is refused and creates no second device.
+        with self.assertRaisesRegex(lw.WorkerError, "rejected enrollment"):
+            lw.enroll(j, self.url, self.svc.fingerprint, "after", secret)
+        self.assertEqual(j.identity(), {})
+        self.assertEqual(self.devices(), 1)
+        # A fresh pairing secret enrolls; the orphan stays for the owner to revoke.
+        did = lw.enroll(j, self.url, self.svc.fingerprint, "after", self.svc.pairing_payload()["pairing_secret"])
+        self.assertEqual(j.identity()["device_id"], did)
+        self.assertEqual(self.devices(), 2)
+
+    def _restart_coordinator(self):
+        """Stop the coordinator and start a new one on the same state directory (new port, same TLS identity)."""
+        old_fp = self.svc.fingerprint
+        self.svc.stop()
+        self.svc = FleetService(str(self.root / "server"), {"port": 0, "plan_approval": True}).start()
+        self.assertEqual(self.svc.fingerprint, old_fp)
+        self.url = f"https://127.0.0.1:{self.svc.port}"
+
+    def test_coordinator_restart_mid_lease_runs_the_job_once(self):
+        w = self.worker("coord-restart")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": "restart me"},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        w.cycle()  # assignment received and journaled; the job is leased to this worker
+        self.assertIn(self.job(pid, "hash")["state"], ("assigned", "running"))
+        self.assertIsNotNone(w.j.db.execute("SELECT 1 FROM attempts").fetchone())
+        self._restart_coordinator()
+        w.transport.port = self.svc.port  # the worker reconnects to the same pinned identity
+        self.assertIn(self.job(pid, "hash")["state"], ("assigned", "running"))
+        runs = []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        with patch.object(lw, "execute", side_effect=counting):
+            for _ in range(8):
+                w.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"restart me").hexdigest())
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_coordinator_restart_after_result_recorded_delivers_it_without_reexecution(self):
+        w = self.worker("coord-restart-result")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": "kept"},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        for _ in range(6):
+            w.cycle()
+            if w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone():
+                break
+        self.assertIsNotNone(w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone())
+        self.assertEqual(self.job(pid, "hash")["state"], "running")
+        self._restart_coordinator()
+        w.transport.port = self.svc.port
+        with patch.object(lw, "execute") as execute:
+            for _ in range(4):
+                w.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+            execute.assert_not_called()
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"kept").hexdigest())
+
+    class _Crash(BaseException):
+        """Stands in for a kill -9 between the attempt ACK and the result commit (not caught by the worker)."""
+
+    def _crash_worker_mid_execution(self, name, text):
+        w = self.worker(name)
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        crashed = []
+
+        def die(*a, **k):
+            crashed.append(1)
+            raise self._Crash()
+
+        with patch.object(lw, "execute", side_effect=die):
+            with self.assertRaises(self._Crash):
+                for _ in range(8):
+                    w.cycle()
+        self.assertEqual(len(crashed), 1)
+        # Nothing was committed for the crashed run: the attempt is still ready, no result was queued.
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()[0], "ready")
+        queued = [json.loads(r["body"])["type"] for r in w.j.db.execute("SELECT body FROM outgoing")]
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        path, did, transport = w.j.path, w.device, w.transport
+        self.journals.remove(w.j); w.j.close()
+        j = lw.Journal(path); self.journals.append(j)
+        return pid, j, lw.Worker(j, transport, did)
+
+    def test_worker_crash_mid_execution_repeats_only_the_read_only_job_and_completes_once(self):
+        pid, j, restarted = self._crash_worker_mid_execution("crash-mid", "crash me")
+        runs = []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        with patch.object(lw, "execute", side_effect=counting):
+            for _ in range(8):
+                restarted.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"crash me").hexdigest())
+        # The documented trade-off: a crash before the result is committed may repeat a bounded read.
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_worker_crash_mid_execution_with_lease_expired_while_down_does_not_execute(self):
+        pid, j, restarted = self._crash_worker_mid_execution("crash-expired", "too late")
+        row = j.db.execute("SELECT job,n,assignment FROM attempts").fetchone()
+        a = json.loads(row["assignment"]); a["lease_expires_ms"] = 1
+        with j.db:
+            j.db.execute("UPDATE attempts SET assignment=? WHERE job=? AND n=?", (json.dumps(a), row["job"], row["n"]))
+        with patch.object(lw, "execute") as execute:
+            for _ in range(6):
+                restarted.cycle()
+            execute.assert_not_called()
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status IN ('result','done')").fetchone()[0], 1)
+
+    def test_assignment_reply_lost_in_transit_is_redelivered_and_runs_once(self):
+        """The coordinator sends the assignment, the reply never reaches the worker: nothing is
+        journaled, nothing runs, and a later exchange redelivers it so the job runs exactly once."""
+        w = self.worker("assign-reply-lost")
+        w.cycle()
+        text = "synthetic lost-assignment fixture"
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        real_request = w.transport.request
+        lost = []
+
+        def lose_assignment_reply(path, body):
+            reply = real_request(path, body)  # real TLS coordinator answers
+            if not lost and any(m["type"] == "assignment" for m in reply["messages"]):
+                lost.append(1)
+                raise lw.ConnectionLost("synthetic reply lost after the coordinator sent the assignment")
+            return reply
+
+        runs = []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        with patch.object(w.transport, "request", side_effect=lose_assignment_reply), \
+                patch.object(lw, "execute", side_effect=counting):
+            for _ in range(8):
+                try:
+                    w.cycle()
+                except lw.ConnectionLost:
+                    # Nothing from the lost reply may exist locally, and nothing ran.
+                    self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+                    self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM incoming").fetchone()[0], 0)
+                    self.assertEqual(runs, [])
+                    continue
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        self.assertEqual(len(lost), 1)
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"]),
+                         {"sha256": hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text)})
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def _ack_loss_fixture(self, name, text):
+        w = self.worker(name)
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        return w, pid
+
+    def _run_with_lost_ack(self, w, pid, text, deliver_first):
+        """Lose the first exchange that carries the attempt ACK. deliver_first=True: the real
+        coordinator processes it and only the reply is lost; False: the request never arrives."""
+        real_request = w.transport.request
+        lost, acks_seen, runs = [], [], []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        def flaky(path, body):
+            ack = [m for m in body["messages"] if m["type"] == "ack"]
+            acks_seen.extend(ack)
+            if ack and not lost:
+                lost.append(ack[0])
+                if deliver_first:
+                    reply = real_request(path, body)
+                    self.assertTrue(any(r.get("ok") and r.get("msg_id") == ack[0]["msg_id"]
+                                        for r in reply["results"]))
+                raise lw.ConnectionLost("synthetic network loss on the attempt ACK exchange")
+            return real_request(path, body)
+
+        with patch.object(w.transport, "request", side_effect=flaky), \
+                patch.object(lw, "execute", side_effect=counting):
+            for _ in range(10):
+                try:
+                    w.cycle()
+                except lw.ConnectionLost:
+                    # The ACK stays queued and the read-only job must not run before it is accepted.
+                    self.assertEqual(runs, [])
+                    self.assertEqual(w.j.db.execute(
+                        "SELECT status FROM attempts").fetchone()["status"], "pending")
+                    self.assertIsNotNone(w.j.db.execute(
+                        "SELECT 1 FROM outgoing WHERE id=?", (lost[0]["msg_id"],)).fetchone())
+                    continue
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        self.assertEqual(len(lost), 1)
+        # The same ACK (same msg_id) was retried, not a new one.
+        self.assertGreaterEqual(len(acks_seen), 2)
+        self.assertEqual({m["msg_id"] for m in acks_seen}, {lost[0]["msg_id"]})
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"]),
+                         {"sha256": hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text)})
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(w.j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_attempt_ack_reply_lost_after_coordinator_accepted_runs_once(self):
+        text = "synthetic ack-reply-lost fixture"
+        w, pid = self._ack_loss_fixture("ack-reply-lost", text)
+        self._run_with_lost_ack(w, pid, text, deliver_first=True)
+
+    def test_attempt_ack_request_never_delivered_is_retried_and_runs_once(self):
+        text = "synthetic ack-request-lost fixture"
+        w, pid = self._ack_loss_fixture("ack-request-lost", text)
+        self._run_with_lost_ack(w, pid, text, deliver_first=False)
+
+    def test_message_for_another_device_creates_no_attempt(self):
+        a, b = self.worker("target-a"), self.worker("target-b")
+        msg = envelope("assignment", "coordinator", b.device,
+                       {"job_id": "job-x", "attempt": 1, "lease_expires_ms": 1, "fence": 1,
+                        "op": "linux.hash_text", "args": {"text": "x"}})
+        with self.assertRaisesRegex(lw.WorkerError, "target mismatch"):
+            a.receive(msg)
+        self.assertIsNone(a.j.db.execute("SELECT 1 FROM attempts").fetchone())
+        self.assertIsNone(a.j.db.execute("SELECT 1 FROM incoming").fetchone())
+
     def test_cancelled_attempt_never_executes(self):
         w = self.worker("cancel")
         w.cycle()
@@ -229,6 +768,221 @@ class LinuxIntegration(unittest.TestCase):
                 break
         self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
         self.assertIsNone(self.job(pid, "hash")["result_json"])
+
+    def test_lost_cancel_receipt_retries_same_ack_without_running_or_cancelling_twice(self):
+        worker = self.worker("cancel-receipt-lost")
+        worker.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{
+            "key": "hash", "op": "linux.hash_text", "args": {"text": "synthetic"},
+            "device": worker.device, "idempotent": True,
+        }]})
+        self.svc.coord.approve_plan(pid)
+        worker.cycle()
+        self.assertIsNotNone(worker.j.db.execute(
+            "SELECT 1 FROM attempts WHERE status='pending'").fetchone())
+        self.assertEqual(self.svc.coord.cancel_job(f"{pid}.hash"), "cancelling")
+        request = worker.transport.request
+        sent_acks = []
+
+        def lose_first_cancel_receipt(path, body):
+            reply = request(path, body)
+            for msg in body["messages"]:
+                if msg["type"] == "cancel_ack":
+                    sent_acks.append(msg["msg_id"])
+                    if len(sent_acks) == 1:
+                        raise lw.ConnectionLost("synthetic reply lost after cancel acknowledgement")
+            return reply
+
+        with patch.object(worker.transport, "request", side_effect=lose_first_cancel_receipt), \
+                patch.object(lw, "execute") as execute:
+            worker.cycle()  # receive cancel and journal cancel_ack
+            with self.assertRaises(lw.ConnectionLost):
+                worker.cycle()  # coordinator processed the ack; worker missed its receipt
+            self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
+            self.assertIsNotNone(worker.j.db.execute(
+                "SELECT 1 FROM outgoing WHERE id=?", (sent_acks[0],)).fetchone())
+            worker.cycle()  # exact same ack is accepted without applying cancellation again
+            execute.assert_not_called()
+
+        self.assertEqual(sent_acks, [sent_acks[0]] * 2)
+        self.assertIsNone(worker.j.db.execute(
+            "SELECT 1 FROM outgoing WHERE id=?", (sent_acks[0],)).fetchone())
+        self.assertEqual(worker.j.db.execute("SELECT status FROM attempts").fetchone()[0], "cancelled")
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
+        self.assertEqual(len(cancelled), 1)
+
+class FakeConnection:
+    """Stands in for HTTPSConnection: a fixed peer certificate and one scripted response."""
+    def __init__(self, cert=b"cert", status=200, body=b"{}", fail=None):
+        self.cert, self.status, self.body, self.fail = cert, status, body, fail
+        self.sent = []
+        self.closed = False
+        self.sock = Mock()
+        self.sock.getpeercert.return_value = cert
+
+    def connect(self):
+        if self.fail:
+            raise self.fail
+
+    def request(self, method, path, data, headers):
+        self.sent.append((method, path, data, headers))
+
+    def getresponse(self):
+        response = Mock()
+        response.status = self.status
+        response.read.side_effect = lambda n=-1: self.body if n < 0 else self.body[:n]
+        return response
+
+    def close(self):
+        self.closed = True
+
+class LinuxTransportTests(unittest.TestCase):
+    """Transport.request: the pin is checked before anything is sent, and each HTTP outcome maps to one error type."""
+    URL = "https://192.168.1.5:8443"
+
+    def transport(self, conn, credential="secret-credential", pin=None):
+        pin = pin or hashlib.sha256(b"cert").hexdigest()
+        t = lw.Transport(self.URL, pin, credential)
+        patcher = patch.object(lw.http.client, "HTTPSConnection", return_value=conn)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return t
+
+    def test_success_sends_credential_after_pin_check_and_closes(self):
+        conn = FakeConnection(body=b'{"ok": true}')
+        self.assertEqual(self.transport(conn).request("/x", {"a": 1}), {"ok": True})
+        method, path, data, headers = conn.sent[0]
+        self.assertEqual((method, path, json.loads(data)), ("POST", "/x", {"a": 1}))
+        self.assertEqual(headers["Authorization"], "Bearer secret-credential")
+        self.assertTrue(conn.closed)
+
+    def test_no_credential_sends_no_authorization_header(self):
+        conn = FakeConnection()
+        self.transport(conn, credential=None).request("/x", {})
+        self.assertNotIn("Authorization", conn.sent[0][3])
+
+    def test_pin_mismatch_sends_nothing_and_closes(self):
+        conn = FakeConnection(cert=b"other")
+        with self.assertRaises(lw.WorkerError) as cm:
+            self.transport(conn).request("/x", {"secret": "payload"})
+        self.assertNotIsInstance(cm.exception, lw.ConnectionLost)
+        self.assertEqual(conn.sent, [])
+        self.assertTrue(conn.closed)
+
+    def test_pin_is_case_insensitive(self):
+        conn = FakeConnection(body=b"{}")
+        t = self.transport(conn, pin=hashlib.sha256(b"cert").hexdigest().upper())
+        self.assertEqual(t.request("/x", {}), {})
+
+    def test_rejected_credential_is_fatal_not_retryable(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                with self.assertRaises(lw.WorkerError) as cm:
+                    self.transport(FakeConnection(status=status)).request("/x", {})
+                self.assertNotIsInstance(cm.exception, lw.ConnectionLost)
+
+    def test_server_errors_are_retryable(self):
+        for status in (500, 503):
+            with self.subTest(status=status):
+                with self.assertRaises(lw.ConnectionLost):
+                    self.transport(FakeConnection(status=status)).request("/x", {})
+
+    def test_other_non_200_is_fatal_and_names_the_status(self):
+        for status in (204, 301, 400, 404, 429):
+            with self.subTest(status=status):
+                with self.assertRaises(lw.WorkerError) as cm:
+                    self.transport(FakeConnection(status=status)).request("/x", {})
+                self.assertNotIsInstance(cm.exception, lw.ConnectionLost)
+                self.assertIn(str(status), str(cm.exception))
+
+    def test_response_size_limit_is_exact(self):
+        pad = b" " * (lw.MAX_RESPONSE - 2)
+        self.assertEqual(self.transport(FakeConnection(body=b"{" + pad + b"}")).request("/x", {}), {})
+        with self.assertRaises(lw.WorkerError) as cm:
+            self.transport(FakeConnection(body=b"{" + pad + b" }")).request("/x", {})
+        self.assertIn("too large", str(cm.exception))
+
+    def test_non_object_json_is_refused(self):
+        for body in (b"[]", b'"x"', b"1", b"null"):
+            with self.subTest(body=body):
+                with self.assertRaises(lw.WorkerError):
+                    self.transport(FakeConnection(body=body)).request("/x", {})
+
+    def test_network_failures_become_connection_lost(self):
+        for fail in (ConnectionRefusedError("no"), TimeoutError("slow"), lw.http.client.RemoteDisconnected("gone")):
+            with self.subTest(fail=type(fail).__name__):
+                conn = FakeConnection(fail=fail)
+                with self.assertRaises(lw.ConnectionLost):
+                    self.transport(conn).request("/x", {})
+                self.assertTrue(conn.closed)
+
+    def test_non_finite_numbers_are_never_sent(self):
+        conn = FakeConnection()
+        with self.assertRaises(ValueError):
+            self.transport(conn).request("/x", {"n": float("nan")})
+        self.assertEqual(conn.sent, [])
+
+    def test_bad_fingerprint_is_refused_at_construction(self):
+        for pin in ("", "abc", "g" * 64, "a" * 63, None, 5):
+            with self.subTest(pin=pin):
+                with self.assertRaises(lw.WorkerError):
+                    lw.Transport(self.URL, pin)
+
+class LinuxJournalSafetyTests(unittest.TestCase):
+    """The journal refuses a state directory or file another user could read, replace or redirect."""
+    def setUp(self):
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_second_journal_on_the_same_directory_is_refused_until_closed(self):
+        first = lw.Journal(self.root / "j")
+        with self.assertRaises(OSError):
+            lw.Journal(self.root / "j")
+        first.close()
+        lw.Journal(self.root / "j").close()
+
+    def test_group_or_world_accessible_directory_is_refused(self):
+        d = self.root / "open"
+        d.mkdir(mode=0o700)
+        os.chmod(d, 0o755)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(d)
+
+    def test_symlinked_state_directory_is_refused(self):
+        real = self.root / "real"
+        real.mkdir(mode=0o700)
+        (self.root / "link").symlink_to(real, target_is_directory=True)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(self.root / "link")
+
+    def test_readable_database_file_is_refused_and_lock_released(self):
+        lw.Journal(self.root / "j").close()
+        os.chmod(self.root / "j" / "worker.db", 0o644)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(self.root / "j")
+        os.chmod(self.root / "j" / "worker.db", 0o600)
+        lw.Journal(self.root / "j").close()
+
+    def test_symlinked_database_file_is_refused(self):
+        lw.Journal(self.root / "j").close()
+        db = self.root / "j" / "worker.db"
+        elsewhere = self.root / "elsewhere.db"
+        db.rename(elsewhere)
+        db.symlink_to(elsewhere)
+        with self.assertRaises(lw.WorkerError):
+            lw.Journal(self.root / "j")
+
+    def test_identity_survives_close_and_reopen(self):
+        j = lw.Journal(self.root / "j")
+        j.put({"device_id": "dev-1", "k2": "v2"})
+        j.close()
+        j = lw.Journal(self.root / "j")
+        self.addCleanup(j.close)
+        self.assertEqual(j.identity(), {"device_id": "dev-1", "k2": "v2"})
 
 if __name__ == "__main__":
     unittest.main()

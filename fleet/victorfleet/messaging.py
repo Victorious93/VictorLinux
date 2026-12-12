@@ -6,7 +6,9 @@ Rules (protocol 1.1):
   sending identity, shows recipients, identity and body, and only the owner's Send action there can submit it.
 * Delivery is ephemeral (`Coordinator.enqueue_ephemeral`): at most one delivery attempt per `deliver`, never redelivered from a
   durable queue. A retry re-offers the SAME draft_id and content hash; the phone de-duplicates by draft_id, so a retry can
-  only ever re-show a draft, never submit it or create a second one.
+  only ever re-show a draft, never submit it or create a second one. If the original offer is still queued for that phone,
+  retry leaves it untouched rather than adding another offer. Handoff rechecks the device and channel's reported readiness; a blocked
+  offer is dropped, not replayed automatically if permission later returns. The phone still checks its own permission and review.
 * Message bodies, subjects, recipients and attachments live in memory only (until a final state or the original expiry) and are never
   written to the database, events or logs. The database keeps metadata: id, device, channel, recipient count, hash, state.
 * States: pending (created, not yet confirmed received) -> received -> declined | submitted | failed. `unknown` means the
@@ -79,25 +81,33 @@ class DraftHub:
 
     def create(self, device_id, channel, fields, origin):
         validate_draft(channel, fields)
-        dev = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
-        if not dev or dev["state"] != "paired":
-            raise ProtocolError("unknown_job", "target is not a paired device")
-        feat = self.coord.features(dev)["messaging_" + channel]
-        if feat["state"] != "ready":
-            raise ProtocolError("capability_missing", f"{feat['state']}: {feat['detail']}")
         did = "draft-" + new_id()[:16]
         h = draft_content_hash(channel, fields)
         recipients = len(fields.get("to", [])) + len(fields.get("cc", [])) + len(fields.get("bcc", []))
+        # Serialize creation with pairing cleanup so revocation cannot
+        # miss a cached payload whose metadata is still being inserted.
         with self.lock:
+            dev = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
+            if not dev or dev["state"] != "paired":
+                raise ProtocolError("unknown_job", "target is not a paired device")
+            feat = self.coord.features(dev)["messaging_" + channel]
+            if feat["state"] != "ready":
+                raise ProtocolError("capability_missing", f"{feat['state']}: {feat['detail']}")
             if sum(1 for r in self.store.q("SELECT id FROM drafts WHERE state IN ('pending','received')")) >= self.cfg["max_open"]:
                 raise ProtocolError("quota_exceeded", "too many drafts awaiting review on phones")
+            with self.store.tx() as db:
+                db.execute("INSERT INTO drafts(id,device_id,channel,content_hash,recipients,state,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?)",
+                           (did, device_id, channel, h, recipients, "pending", self._ms(), self._ms()))
+                self.store.event("draft_created", device_id=device_id, detail=f"{did} {channel} recipients={recipients}", db=db)
             self.content[did] = (channel, fields, origin)
-        with self.store.tx() as db:
-            db.execute("INSERT INTO drafts(id,device_id,channel,content_hash,recipients,state,created_ms,updated_ms) VALUES(?,?,?,?,?,?,?,?)",
-                       (did, device_id, channel, h, recipients, "pending", self._ms(), self._ms()))
-            self.store.event("draft_created", device_id=device_id, detail=f"{did} {channel} recipients={recipients}", db=db)
-        self._deliver(did)
-        return self.public(self._row(did))
+            self._deliver(did)
+            return self.public(self._row(did))
+
+    def discard_for_device(self, device_id):
+        """Forget cached draft bodies for a revoked pairing without altering receipts."""
+        with self.lock:
+            for row in self.store.q("SELECT id FROM drafts WHERE device_id=?", (device_id,)):
+                self.content.pop(row["id"], None)
 
     def _deliver(self, did):
         r = self._row(did)
@@ -110,7 +120,8 @@ class DraftHub:
         env = envelope("draft_deliver", "coordinator", r["device_id"], {
             "draft_id": did, "channel": channel, "draft": fields, "content_hash": r["content_hash"], "origin": origin,
             "expires_ms": expires_ms})
-        self.coord.enqueue_ephemeral(r["device_id"], env, ttl_s=self.cfg["ack_timeout_s"])
+        if not self.coord.enqueue_ephemeral(r["device_id"], env, ttl_s=self.cfg["ack_timeout_s"]):
+            return  # Already queued for this phone, so this isn't another delivery.
         with self.store.tx() as db:
             db.execute("UPDATE drafts SET delivered_ms=?, deliveries=deliveries+1, updated_ms=? WHERE id=?", (self._ms(), self._ms(), did))
             self.store.event("draft_delivery_offered", device_id=r["device_id"], detail=did, db=db)
@@ -138,6 +149,13 @@ class DraftHub:
             self._deliver(did)
             return self.public(self._row(did))
 
+    def awaiting_receipt(self, draft_id, device_id):
+        """A buffered offer is useful only until the phone reports receipt or a decision."""
+        return self.store.one(
+            "SELECT 1 FROM drafts WHERE id=? AND device_id=? AND state='pending'",
+            (draft_id, device_id),
+        ) is not None
+
     def on_status(self, dev, p):
         new = p["state"]
         # Read the current state and record the transition in the same
@@ -161,9 +179,13 @@ class DraftHub:
             detail = PHONE_FAILURE_DETAIL if new == "failed" else None
             db.execute("UPDATE drafts SET state=?, detail=?, updated_ms=? WHERE id=?", (new, detail, self._ms(), r["id"]))
             self.store.event("draft_" + new, device_id=dev["id"], detail=r["id"], db=db)
-        if new in DRAFT_FINAL:
+        if new == "received" or new in DRAFT_FINAL:
+            # Run after the receipt commits and serialize with an in-flight retry.
             with self.lock:
-                self.content.pop(r["id"], None)        # content is dropped as soon as the outcome is known
+                if self.coord is not None:  # A store-only DraftHub has no delivery buffer.
+                    self.coord.discard_ephemeral_draft(dev["id"], r["id"])
+                if new in DRAFT_FINAL:
+                    self.content.pop(r["id"], None)
 
     def tick(self):
         now = self._ms()
