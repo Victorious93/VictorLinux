@@ -264,6 +264,8 @@ DRAFT_STATES = {"pending", "received", "declined", "submitted", "failed", "unkno
 DRAFT_FINAL = {"declined", "submitted", "failed"}
 DRAFT_WORKER_STATES = {"received", "declined", "submitted", "failed"}
 CHUNK_KINDS = {"data", "resize", "signal", "eof", "exit", "close"}
+CHUNK_FIELDS = {"data": ("data", "channel"), "resize": ("cols", "rows"), "signal": ("name",), "eof": (), "exit": ("status",),
+                "close": ("reason",)}
 MAX_CHUNK_BYTES = 16 * 1024
 MAX_DRAFT_BYTES = 192 * 1024
 MAX_COMMAND_CHARS = 4096
@@ -281,6 +283,12 @@ def terminal_binding_hash(session_id, device_id, desktop, privilege, mode, comma
 def draft_content_hash(channel, fields):
     import hashlib, json as _j
     return hashlib.sha256(("victorfleet-draft-v1\n" + channel + "\n" + _j.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True)).encode()).hexdigest()
+
+
+def chunk_payload(c):
+    """A validated chunk reduced to the fields its kind defines. The relay holds only this, so anything else a sender adds can
+    neither sit in memory outside the buffer limit nor reach the other side."""
+    return {"kind": c["kind"], **{k: c[k] for k in CHUNK_FIELDS[c["kind"]] if k in c}}
 
 
 def validate_chunk(c):
