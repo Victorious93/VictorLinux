@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS seen(msg_id TEXT NOT NULL, sender TEXT NOT NULL, at_m
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, job_id TEXT, device_id TEXT, detail TEXT);
 """
 SEEN_RETENTION_MS = 7 * 24 * 3600 * 1000
+# Acknowledged coordinator outbox rows are kept as long as the dedup records, then deleted.
+OUTBOX_ACKED_RETENTION_MS = SEEN_RETENTION_MS
+# The admin UI only reads the latest 200 events; keep a bounded history.
+EVENT_RETENTION_ROWS = 100000
 
 
 def sha256_hex(s):
@@ -130,8 +134,17 @@ class Store:
         return self.one("SELECT * FROM devices WHERE token_hash=?", (sha256_hex(token),))
 
     def prune_seen(self):
+        """Hourly retention. Never deletes an outbox row that has not been acknowledged."""
+        now = int(time.time() * 1000)
         with self.tx() as db:
-            db.execute("DELETE FROM seen WHERE at_ms<?", (int(time.time() * 1000) - SEEN_RETENTION_MS,))
+            db.execute("DELETE FROM seen WHERE at_ms<?", (now - SEEN_RETENTION_MS,))
+            db.execute("DELETE FROM outbox WHERE acked=1 AND created_ms<?", (now - OUTBOX_ACKED_RETENTION_MS,))
+            # Keep the newest EVENT_RETENTION_ROWS events by id. If fewer exist, the cutoff is the
+            # smallest id and nothing is deleted. Uses the rowid index, so no full scan.
+            cutoff = db.execute("SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?",
+                                (EVENT_RETENTION_ROWS - 1,)).fetchone()
+            if cutoff is not None:
+                db.execute("DELETE FROM events WHERE id<?", (cutoff["id"],))
 
     def mark_seen(self, sender, msg_id, db):
         """Return False only if this sender/message pair is already recorded."""
