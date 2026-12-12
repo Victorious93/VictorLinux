@@ -22,7 +22,8 @@ Owner: Victorious. Scope: VictorLinux coordinator, DroidCommand-AI workers, Vict
 
 ## P1 — coordinator and transport integration (no physical PC needed)
 
-- [ ] Exercise four concurrent simulated authenticated workers with independent terminal sessions, distinct tokens and bindings; test cross-device and cross-token denial, capacity, and per-device disconnect/revocation.
+- [x] Exercise four concurrent simulated authenticated workers with independent terminal sessions, distinct tokens and bindings; test cross-device and cross-token denial, capacity, and per-device disconnect/revocation.
+  - Done 2026-12-12 (Python only, real local coordinator, four simulated phones): `fleet/tests/test_terminal_multi.py` covers distinct sessions, tokens and bindings, output staying with its phone, cross-device and cross-token refusal, the four-phone pairing limit, the live-session limit (lowered for the test), and revocation or close of one session leaving the others working. No defect found. Nothing was run against a real phone.
 - [ ] Simulate transport interruption, reconnect, duplicate/out-of-order chunks, stale acknowledgments, backpressure, coordinator restart and fresh approval. Never restore or replay a previous live shell automatically.
 - [ ] Verify durable job queues, capability-based assignment, dependencies, cancellation, file/result handoffs and recovery; distinguish durable jobs from ephemeral shell data.
 - [ ] Cross-repository protocol fixtures and CI checks: envelope/version, binding hashes, state transitions, chunk sequence, capability names, permissions, errors and compatibility. Review RustDeskV and Victorious Mesh optional paths without bypassing existing trust gates.
