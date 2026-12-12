@@ -472,6 +472,16 @@ class Coordinator:
             self.ephemeral.setdefault(device_id, []).append((expires, msg))
             return True
 
+    def discard_ephemeral_draft(self, device_id, draft_id):
+        """Drop queued copies of one draft without changing other ephemeral messages."""
+        with self._ephemeral_lock:
+            keep = [(expires, msg) for expires, msg in self.ephemeral.get(device_id, ())
+                    if msg["type"] != "draft_deliver" or msg["payload"]["draft_id"] != draft_id]
+            if keep:
+                self.ephemeral[device_id] = keep
+            else:
+                self.ephemeral.pop(device_id, None)
+
     def _prune_ephemeral(self):
         with self._ephemeral_lock:
             now = self.clock()
