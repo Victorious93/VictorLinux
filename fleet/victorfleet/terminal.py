@@ -14,8 +14,8 @@ Trust model (protocol 1.1):
   dropped and the session is ended (`disconnected`), never buffered for later. A session never moves to another device.
 """
 import base64, hmac, secrets, threading, time
-from .protocol import (ProtocolError, envelope, new_id, now_ms, validate_chunk, terminal_binding_hash, TERMINAL_FINAL, PRIVILEGES,
-                       TERMINAL_MODES, MAX_COMMAND_CHARS)
+from .protocol import (ProtocolError, envelope, new_id, now_ms, validate_chunk, chunk_payload, terminal_binding_hash, TERMINAL_FINAL,
+                       PRIVILEGES, TERMINAL_MODES, MAX_COMMAND_CHARS)
 
 DEFAULTS = {
     "approval_timeout_s": 120,      # owner must act on the phone within this long
@@ -238,7 +238,7 @@ class TerminalHub:
                 s.last_activity = now
                 if c["kind"] == "exit":
                     s.exit_status = c["status"]
-                s.to_desktop.push({k: v for k, v in c.items() if k != "seq"})
+                s.to_desktop.push(chunk_payload(c))
                 if s.to_desktop.bytes > self.cfg["max_unacked_bytes"]:
                     self._finish(s, "failed", "desktop is not reading output (buffer limit)")
                     break
@@ -269,7 +269,7 @@ class TerminalHub:
                     s.to_phone.push({"kind": "close", "reason": "desktop closed"})
                     self._finish(s, "closed", "closed by the desktop")
                     break
-                s.to_phone.push({k: v for k, v in c.items() if k != "seq"})
+                s.to_phone.push(chunk_payload(c))
                 if s.to_phone.bytes > self.cfg["max_unacked_bytes"]:
                     self._finish(s, "failed", "phone is not reading input (buffer limit)")
                     break
