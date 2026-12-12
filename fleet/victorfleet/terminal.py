@@ -104,6 +104,7 @@ class TerminalHub:
             if s.state in TERMINAL_FINAL:
                 return
             s.state, s.reason = state, reason
+            s.last_activity = self.clock()      # the 120 s a client has to read the end starts now, however long it sat idle
             s.to_desktop.push({"kind": "close", "reason": state if not reason else f"{state}: {reason}"})
             # Final state is authoritative: never return queued input to a reconnecting worker.
             # Keep the sequence counter monotonic; the final response state tells the worker to stop.
