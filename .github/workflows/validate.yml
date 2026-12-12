@@ -48,6 +48,7 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p "test_shell_verify.py"
           python3 -m unittest discover -s fleet/tests -p "test_terminal_expiry.py"
           python3 -m unittest discover -s fleet/tests -p "test_terminal_buffers.py"
+          python3 -m unittest discover -s fleet/tests -p "test_terminal_drain.py"
       - name: Four simulated phones (approval, permissions, recovery and cancellation)
         run: python3 -m unittest discover -s fleet/tests -p 'test_fleet.py' -k test_four_synthetic_phones -v
       - name: Fleet client API regression (TLS and SQLite)

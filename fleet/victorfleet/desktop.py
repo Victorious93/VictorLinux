@@ -34,6 +34,15 @@ class Relay:
         return fresh
 
 
+def drain(relay):
+    """Everything still queued for a session that has ended. One response carries only a batch, so read until it comes back empty."""
+    while True:
+        got = relay.exchange()
+        if not got:
+            return
+        yield from got
+
+
 def data_chunk(b, channel=None):
     c = {"kind": "data", "data": base64.b64encode(b).decode()}
     if channel:
@@ -62,7 +71,7 @@ def run_oneshot(relay, out=sys.stdout.buffer, err=sys.stderr.buffer):
                 (err if c.get("channel") == "stderr" else out).flush()
             elif c["kind"] == "exit":
                 relay.exit_status = c["status"]
-    for c in relay.exchange():           # drain what arrived with the closing state
+    for c in drain(relay):
         if c["kind"] == "data":
             (err if c.get("channel") == "stderr" else out).write(base64.b64decode(c["data"]))
         elif c["kind"] == "exit":
@@ -119,7 +128,7 @@ def run_terminal(relay, stdin_fd=0, stdout_fd=1, size=lambda: os.get_terminal_si
                     os.write(stdout_fd, base64.b64decode(c["data"]))
                 elif c["kind"] == "exit":
                     relay.exit_status = c["status"]
-        for c in relay.exchange():
+        for c in drain(relay):
             if c["kind"] == "data":
                 os.write(stdout_fd, base64.b64decode(c["data"]))
             elif c["kind"] == "exit":
