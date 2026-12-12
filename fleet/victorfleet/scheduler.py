@@ -507,8 +507,11 @@ class Coordinator:
                         channel for channel in ("sms", "email")
                         if features.get("messaging_" + channel, {}).get("state") == "ready"
                     }
-                # Reading current readiness may take us past the original deadline.
-                if message["payload"]["channel"] not in ready_channels or expires <= self.clock():
+                payload = message["payload"]
+                # A late receipt may resolve the draft while a retry waits for this poll.
+                if (payload["channel"] not in ready_channels
+                        or not self.drafts.awaiting_receipt(payload["draft_id"], device_id)
+                        or expires <= self.clock()):
                     continue  # Pop and drop, never auto-replay after access returns.
             out.append(message)
         return out
