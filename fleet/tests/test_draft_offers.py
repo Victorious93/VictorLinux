@@ -115,15 +115,35 @@ class DraftOfferTests(unittest.TestCase):
                 self.drafts.retry(first["id"])
                 independent = self.make_draft("phone-a")
                 dev = self.store.one("SELECT * FROM devices WHERE id=?", ("phone-a",))
+                # Keep a copy that queue cleanup could not remove (e.g. a detached batch).
+                with patch.object(self.coord, "discard_ephemeral_draft"):
+                    self.drafts.on_status(dev, {
+                        "draft_id": first["id"],
+                        "state": status,
+                        "content_hash": original["payload"]["content_hash"],
+                    })
+                self.assertEqual(self.drafts.get(first["id"])["state"], status)
+                self.assertEqual([m["payload"]["draft_id"] for m in self.coord.drain("phone-a")],
+                                 [independent["id"]])
+                self.assertEqual(self.coord.drain("phone-a"), [])
+
+    def test_status_removes_only_its_buffered_retry_without_another_poll(self):
+        for device, status in (("phone-a", "received"), ("phone-b", "declined")):
+            with self.subTest(status=status):
+                first = self.make_draft(device)
+                [original] = self.coord.drain(device)
+                self.drafts.retry(first["id"])
+                independent = self.make_draft(device)
+                dev = self.store.one("SELECT * FROM devices WHERE id=?", (device,))
                 self.drafts.on_status(dev, {
                     "draft_id": first["id"],
                     "state": status,
                     "content_hash": original["payload"]["content_hash"],
                 })
-                self.assertEqual(self.drafts.get(first["id"])["state"], status)
-                self.assertEqual([m["payload"]["draft_id"] for m in self.coord.drain("phone-a")],
-                                 [independent["id"]])
-                self.assertEqual(self.coord.drain("phone-a"), [])
+                self.assertEqual(
+                    [m["payload"]["draft_id"] for _, m in self.coord.ephemeral[device]],
+                    [independent["id"]],
+                )
 
     def test_retry_does_not_remove_other_drafts_or_devices(self):
         first = self.make_draft("phone-a")
