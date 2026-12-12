@@ -507,7 +507,8 @@ class Coordinator:
                         channel for channel in ("sms", "email")
                         if features.get("messaging_" + channel, {}).get("state") == "ready"
                     }
-                if message["payload"]["channel"] not in ready_channels:
+                # Reading current readiness may take us past the original deadline.
+                if message["payload"]["channel"] not in ready_channels or expires <= self.clock():
                     continue  # Pop and drop, never auto-replay after access returns.
             out.append(message)
         return out
