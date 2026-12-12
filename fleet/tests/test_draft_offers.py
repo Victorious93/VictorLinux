@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from victorfleet.scheduler import Coordinator
@@ -60,6 +61,26 @@ class DraftOfferTests(unittest.TestCase):
         self.assertEqual(len(offers), 1)
         self.assertNotEqual(offers[0]["msg_id"], original["msg_id"])
         self.assertEqual(offers[0]["payload"], original["payload"])
+
+    def test_offer_that_expires_during_readiness_check_is_not_handed_off(self):
+        self.make_draft("phone-a")
+        deadline = self.coord.ephemeral["phone-a"][0][0]
+        self.now += 1
+        independent = self.make_draft("phone-b")
+        original_features = self.coord.features
+
+        def wait_for_readiness(device):
+            states = original_features(device)
+            self.now = deadline
+            return states
+
+        with patch.object(self.coord, "features", side_effect=wait_for_readiness):
+            self.assertEqual(self.coord.drain("phone-a"), [])
+        self.assertEqual(self.coord.drain("phone-a"), [])
+        self.store.db.execute("UPDATE devices SET last_seen_ms=? WHERE id=?",
+                              (self.coord.now(), "phone-b"))
+        self.assertEqual([m["payload"]["draft_id"] for m in self.coord.drain("phone-b")],
+                         [independent["id"]])
 
     def test_disabled_phone_does_not_receive_its_buffered_offer(self):
         blocked = self.make_draft("phone-a")
