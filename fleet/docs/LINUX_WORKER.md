@@ -38,6 +38,10 @@ Example plan to submit on the coordinator:
 
 Save to a file, then use `victor-fleet submit FILE`, review and approve the returned plan, and inspect the report. Multiple enrolled Linux peers can be selected by the existing least-loaded scheduler or explicit device pin. No additional coordinator or queue is introduced.
 
+### Local model client (not yet a job)
+
+`victorfleet/local_inference.py` can ask the llama-server already running on the same PC for one bounded completion. It connects only to `127.0.0.1`, uses only the model alias it is given (and only while the server lists it), and starts or downloads nothing. No operation exposes it to the coordinator yet.
+
 ## Recovery and limits
 
 The worker persists incoming assignment records and outgoing messages in its own SQLite WAL journal, waits for the coordinator ACK receipt before executing, and commits a result before sending it. Completed attempts aren't rerun; a crash before the local result commit can repeat a bounded read. No exactly-once execution is claimed. Cancellation received before execution prevents it; synchronous short reads cannot be interrupted by a new network message until the read returns. Pending messages survive a restart; stale/expired attempts fail rather than execute. Network outages retry with bounded polling; authorization or pin failures stop the worker. Ctrl-C stops polling. The coordinator may see a stopped worker as online until its existing timeout expires. Revoke the device from the primary PC when retiring a USB or if the media is lost. Do not erase its journal and reuse the identity. An authorized owner can stop the process and revoke before provisioning a replacement.
