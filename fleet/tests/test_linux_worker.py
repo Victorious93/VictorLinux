@@ -2,6 +2,9 @@
 import hashlib
 import json
 import os
+import select
+import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -230,6 +233,33 @@ class LinuxJournalTests(unittest.TestCase):
             execute.assert_not_called()
         restarted.transport.request.assert_not_called()
         self.assertEqual(self.j.db.execute("SELECT status FROM attempts WHERE job='job-ready'").fetchone()["status"], "ready")
+
+# Runs a real Worker in its own process and stops at a chosen point so the parent can SIGKILL it.
+KILLABLE_WORKER = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from victorfleet import linux_worker as lw
+
+def pause(*args, **kwargs):
+    print("PAUSED", flush=True)
+    time.sleep(600)
+
+j = lw.Journal(sys.argv[2])
+i = j.identity()
+transport = lw.Transport(i["url"], i["fingerprint"], i["credential"])
+if sys.argv[3] == "executing":
+    lw.execute = pause
+else:  # "undelivered": stop before the request that would carry the committed result
+    real = transport.request
+    def request(path, body):
+        if any(m["type"] == "complete" for m in body["messages"]):
+            pause()
+        return real(path, body)
+    transport.request = request
+w = lw.Worker(j, transport, i["device_id"])
+for _ in range(20):
+    w.cycle()
+"""
 
 class LinuxIntegration(unittest.TestCase):
     def setUp(self):
@@ -628,6 +658,74 @@ class LinuxIntegration(unittest.TestCase):
         self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
         self.assertIsNone(self.job(pid, "hash")["result_json"])
         self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status IN ('result','done')").fetchone()[0], 1)
+
+    def _sigkill_worker(self, name, text, point):
+        """Lease a job to an enrolled worker, run it in a child process and SIGKILL the child at `point`."""
+        w = self.worker(name)
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        path, did, transport = w.j.path, w.device, w.transport
+        self.journals.remove(w.j); w.j.close()
+        child = subprocess.Popen(
+            [sys.executable, "-c", KILLABLE_WORKER, str(Path(__file__).resolve().parents[1]), str(path), point],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([child.stdout], [], [], 60)[0], "worker never reached " + point)
+            line = child.stdout.readline()
+            if line != b"PAUSED\n":
+                child.kill()
+                self.fail("worker stopped early: " + child.communicate()[1].decode(errors="replace"))
+            with self.assertRaises(BlockingIOError):  # the live process really holds the journal lock
+                lw.Journal(path)
+        finally:
+            child.kill()
+            child.communicate()
+        self.assertEqual(child.returncode, -signal.SIGKILL)
+        j = lw.Journal(path); self.journals.append(j)  # the kernel released the dead worker's lock
+        self.assertEqual(j.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        return pid, j, lw.Worker(j, transport, did)
+
+    def test_sigkill_during_execution_reruns_the_read_only_job_and_completes_once(self):
+        pid, j, restarted = self._sigkill_worker("kill-exec", "killed mid run", "executing")
+        self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "ready")
+        queued = [json.loads(r["body"])["type"] for r in j.db.execute("SELECT body FROM outgoing")]
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        runs = []
+        real_execute = lw.execute
+
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+
+        with patch.object(lw, "execute", side_effect=counting):
+            for _ in range(8):
+                restarted.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"killed mid run").hexdigest())
+        self.assertEqual(len(runs), 1)
+        self.assertEqual([r["status"] for r in j.db.execute("SELECT status FROM attempts")], ["done"])
+
+    def test_sigkill_after_result_commit_delivers_the_stored_result_without_rerunning(self):
+        pid, j, restarted = self._sigkill_worker("kill-result", "committed", "undelivered")
+        self.assertEqual(j.db.execute("SELECT status FROM attempts").fetchone()[0], "result")
+        self.assertEqual(self.job(pid, "hash")["state"], "running")
+        with patch.object(lw, "execute") as execute:
+            for _ in range(8):
+                restarted.cycle()
+                if self.job(pid, "hash")["state"] == "succeeded":
+                    break
+            execute.assert_not_called()
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"])["sha256"], hashlib.sha256(b"committed").hexdigest())
+        self.assertEqual([r["status"] for r in j.db.execute("SELECT status FROM attempts")], ["done"])
 
     def test_assignment_reply_lost_in_transit_is_redelivered_and_runs_once(self):
         """The coordinator sends the assignment, the reply never reaches the worker: nothing is
