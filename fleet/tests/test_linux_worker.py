@@ -812,6 +812,94 @@ class LinuxIntegration(unittest.TestCase):
         cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
         self.assertEqual(len(cancelled), 1)
 
+    def test_completion_request_never_delivered_is_retried_without_reexecution(self):
+        """The result is journaled, but the request carrying it never reaches the coordinator
+        (unlike the lost-receipt case, the coordinator has not seen it). The same message is
+        retried and delivered once; the read-only job is not executed again."""
+        w = self.worker("completion-request-lost")
+        w.cycle()
+        text = "synthetic completion-request-lost fixture"
+        pid = self.svc.coord.submit_plan({"jobs": [
+            {"key": "hash", "op": "linux.hash_text", "args": {"text": text},
+             "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        for _ in range(6):
+            w.cycle()
+            if w.j.db.execute("SELECT 1 FROM attempts WHERE status='result'").fetchone():
+                break
+        self.assertEqual(self.job(pid, "hash")["state"], "running")
+        real_request = w.transport.request
+        sent = []
+
+        def drop_first_completion(path, body):
+            completion = [m for m in body["messages"] if m["type"] == "complete"]
+            sent.extend(completion)
+            if completion and len(sent) == 1:
+                raise lw.ConnectionLost("synthetic loss before the coordinator saw the completion")
+            return real_request(path, body)
+
+        with patch.object(w.transport, "request", side_effect=drop_first_completion), \
+                patch.object(lw, "execute") as execute:
+            with self.assertRaises(lw.ConnectionLost):
+                w.cycle()
+            # The coordinator never saw it, so the job is still running; the journal keeps it.
+            self.assertEqual(self.job(pid, "hash")["state"], "running")
+            self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "result")
+            self.assertIsNotNone(w.j.db.execute(
+                "SELECT 1 FROM outgoing WHERE id=?", (sent[0]["msg_id"],)).fetchone())
+            w.cycle()
+            execute.assert_not_called()
+        self.assertEqual({m["msg_id"] for m in sent}, {sent[0]["msg_id"]})
+        self.assertEqual(len(sent), 2)
+        job = self.job(pid, "hash")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"]),
+                         {"sha256": hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text)})
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()["status"], "done")
+        self.assertIsNone(w.j.db.execute(
+            "SELECT 1 FROM outgoing WHERE id=?", (sent[0]["msg_id"],)).fetchone())
+
+    def test_cancel_ack_request_never_delivered_is_retried_and_cancels_once(self):
+        worker = self.worker("cancel-request-lost")
+        worker.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{
+            "key": "hash", "op": "linux.hash_text", "args": {"text": "synthetic"},
+            "device": worker.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        worker.cycle()
+        self.assertEqual(self.svc.coord.cancel_job(f"{pid}.hash"), "cancelling")
+        real_request = worker.transport.request
+        sent = []
+
+        def drop_first_cancel_ack(path, body):
+            acks = [m for m in body["messages"] if m["type"] == "cancel_ack"]
+            sent.extend(acks)
+            if acks and len(sent) == 1:
+                raise lw.ConnectionLost("synthetic loss before the coordinator saw the cancel ack")
+            return real_request(path, body)
+
+        with patch.object(worker.transport, "request", side_effect=drop_first_cancel_ack), \
+                patch.object(lw, "execute") as execute:
+            for _ in range(6):
+                try:
+                    worker.cycle()
+                except lw.ConnectionLost:
+                    # The coordinator has not seen the ack: still cancelling, ack stays queued.
+                    self.assertEqual(self.job(pid, "hash")["state"], "cancelling")
+                    self.assertIsNotNone(worker.j.db.execute(
+                        "SELECT 1 FROM outgoing WHERE id=?", (sent[0]["msg_id"],)).fetchone())
+                    continue
+                if self.job(pid, "hash")["state"] == "cancelled":
+                    break
+            execute.assert_not_called()
+        self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertEqual({m["msg_id"] for m in sent}, {sent[0]["msg_id"]})
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        self.assertEqual(worker.j.db.execute("SELECT status FROM attempts").fetchone()[0], "cancelled")
+        cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
+        self.assertEqual(len(cancelled), 1)
+
 class FakeConnection:
     """Stands in for HTTPSConnection: a fixed peer certificate and one scripted response."""
     def __init__(self, cert=b"cert", status=200, body=b"{}", fail=None):
