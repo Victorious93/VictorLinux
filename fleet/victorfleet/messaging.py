@@ -156,11 +156,14 @@ class DraftHub:
             (draft_id, device_id),
         ) is not None
 
-    def on_status(self, dev, p):
+    def on_status(self, dev, p, *, message_id=None):
         new = p["state"]
         # Read the current state and record the transition in the same
         # transaction so a competing receipt cannot overwrite a final decision.
         with self.store.tx() as db:
+            # Network receipts may only be marked seen with their committed decision.
+            if message_id is not None and not self.store.mark_seen(dev["id"], message_id, db):
+                return {"duplicate": True}
             r = db.execute("SELECT * FROM drafts WHERE id=?", (p["draft_id"],)).fetchone()
             if not r:
                 raise ProtocolError("unknown_job", "no such draft")
