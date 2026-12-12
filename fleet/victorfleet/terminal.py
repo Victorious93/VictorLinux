@@ -170,11 +170,17 @@ class TerminalHub:
         with self.lock:
             self._expire(self.clock())
 
+    def _expire_due(self):
+        """Apply deadlines before acting on a message, so a late one never counts just because `tick` has not run yet."""
+        with self.lock:
+            self._expire(self.clock())
+
     def on_status(self, dev, p):
         """Worker `terminal_status`: the only way a session becomes approved/open. Verifies the approval binding."""
         s = self._get(p["session_id"])
         if s.device != dev["id"]:
             raise ProtocolError("unauthorized", "that session belongs to another device")
+        self._expire_due()
         now = self.clock()
         with s.lock:
             s.last_phone = s.last_activity = now
@@ -208,6 +214,7 @@ class TerminalHub:
         s = self._get(sid)
         if s.device != dev["id"]:
             raise ProtocolError("unauthorized", "that session belongs to another device")
+        self._expire_due()
         now = self.clock()
         with s.lock:
             s.last_phone = now
@@ -241,9 +248,8 @@ class TerminalHub:
         s = self._get(sid)
         if not hmac.compare_digest(str(token or "").encode(), str(s.attach_token).encode()):
             raise ProtocolError("unauthorized", "not the client that opened this session")
+        self._expire_due()
         now = self.clock()
-        with self.lock:
-            self._expire(now)
         with s.lock:
             s.to_desktop.ack(int(body.get("ack", 0) or 0))
             for c in body.get("chunks", [])[:64]:
