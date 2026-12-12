@@ -1,5 +1,6 @@
 """Phone review status exposes only coordinator-authored diagnostics."""
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -154,3 +155,33 @@ class DraftStatusPrivacyTest(unittest.TestCase):
         coord.tick()
         self.assertNotIn("phone-fixture", coord.ephemeral)
         self.assertNotIn(did, hub.content)
+
+    def test_revoking_one_phone_discards_its_buffered_draft_only(self):
+        coord = Coordinator(self.store, clock=lambda: 100)
+        hub = coord.drafts
+        # Both synthetic phones start online with independent SMS draft access.
+        caps = json.dumps({"operations": {"message.draft.sms": {"status": "ready"}}})
+        for device in ("phone-fixture", "other-fixture"):
+            self.store.db.execute(
+                "INSERT INTO devices(id,name,pubkey_pem,key_fpr,token_hash,"
+                "created_ms,last_seen_ms,caps_json) VALUES(?,?,?,?,?,?,?,?)",
+                (device, device, "fixture-key", device, device, 100000, 100000, caps),
+            )
+            row = self.store.one("SELECT * FROM devices WHERE id=?", (device,))
+            self.assertEqual(coord.features(row)["messaging_sms"]["state"], "ready")
+        self.store.db.execute(
+            "INSERT INTO drafts(id,device_id,channel,content_hash,recipients,state,created_ms,updated_ms) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("other-draft", "other-fixture", "sms", "1" * 64, 1, "pending", 100000, 100000),
+        )
+        for did in ("draft-fixture", "other-draft"):
+            hub.content[did] = ("sms", {"body": "Synthetic payload"}, "fixture")
+            hub._deliver(did)
+
+        coord.revoke_device("phone-fixture")
+
+        self.assertFalse(hub.get("draft-fixture")["can_retry"])
+        self.assertNotIn("draft-fixture", hub.content)
+        self.assertEqual(coord.drain("phone-fixture"), [])
+        self.assertTrue(hub.get("other-draft")["can_retry"])
+        self.assertEqual(len(coord.drain("other-fixture")), 1)

@@ -455,7 +455,8 @@ class Coordinator:
     def enqueue_ephemeral(self, device_id, msg, ttl_s=30):
         """Live-only delivery for owner-approved interactive features (terminal_open/close, draft_deliver).
         Held in memory, handed over at most once, dropped at expiry and on coordinator restart. Deliberately NOT in the durable
-        outbox, so shell input and message drafts are never retried or replayed after a reconnect."""
+        outbox, so shell input and message drafts are never retried or replayed after a reconnect.
+        Returns False only when an unexpired offer for the same draft is already queued for this device."""
         with self._ephemeral_lock:
             now = self.clock()
             expires = now + ttl_s
@@ -463,7 +464,23 @@ class Coordinator:
                 expires = min(expires, msg["payload"]["expires_ms"] / 1000)
                 if expires <= now:
                     raise ProtocolError("bad_request", "draft content expired; create a new draft")
+                draft_id = msg["payload"]["draft_id"]
+                if any(exp > now and prior["type"] == "draft_deliver"
+                       and prior["payload"]["draft_id"] == draft_id
+                       for exp, prior in self.ephemeral.get(device_id, ())):
+                    return False  # The original offer, including its deadline, stays intact.
             self.ephemeral.setdefault(device_id, []).append((expires, msg))
+            return True
+
+    def discard_ephemeral_draft(self, device_id, draft_id):
+        """Drop queued copies of one draft without changing other ephemeral messages."""
+        with self._ephemeral_lock:
+            keep = [(expires, msg) for expires, msg in self.ephemeral.get(device_id, ())
+                    if msg["type"] != "draft_deliver" or msg["payload"]["draft_id"] != draft_id]
+            if keep:
+                self.ephemeral[device_id] = keep
+            else:
+                self.ephemeral.pop(device_id, None)
 
     def _prune_ephemeral(self):
         with self._ephemeral_lock:
@@ -486,7 +503,27 @@ class Coordinator:
         with self._ephemeral_lock:
             live = self.ephemeral.pop(device_id, [])
         now = self.clock()
-        out.extend(m for exp, m in live if exp > now)       # popped: handed over once, whatever the phone does with it
+        ready_channels = None
+        for expires, message in live:
+            if expires <= now:
+                continue
+            if message["type"] == "draft_deliver":
+                if ready_channels is None:
+                    # The queue may outlive a grant or device pause. Read current
+                    # state without holding the ephemeral lock.
+                    dev = self.s.one("SELECT * FROM devices WHERE id=?", (device_id,))
+                    features = self.features(dev) if dev is not None else {}
+                    ready_channels = {
+                        channel for channel in ("sms", "email")
+                        if features.get("messaging_" + channel, {}).get("state") == "ready"
+                    }
+                payload = message["payload"]
+                # A late receipt may resolve the draft while a retry waits for this poll.
+                if (payload["channel"] not in ready_channels
+                        or not self.drafts.awaiting_receipt(payload["draft_id"], device_id)
+                        or expires <= self.clock()):
+                    continue  # Pop and drop, never auto-replay after access returns.
+            out.append(message)
         return out
 
     def ack_outbox(self, device_id, msg_ids):
@@ -717,6 +754,7 @@ class Coordinator:
             self.s.event("device_revoked", "warn", device_id=device_id, detail=reason, db=db)
         for a in self._active_attempts(device_id):
             self._lose_attempt(a, "device revoked", device_revoked=True)
+        self.drafts.discard_for_device(device_id)
         with self._ephemeral_lock:
             self.ephemeral.pop(device_id, None)
         self.terminals.close_for_device(device_id, "device revoked by the owner")     # revocation ends a live shell at once
