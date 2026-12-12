@@ -563,6 +563,9 @@ class Coordinator:
         """Process one validated worker envelope. Idempotent per (sender, msg_id)."""
         t = env["type"]
         p = env["payload"]
+        if t == "draft_status":
+            # A decline and its dedup marker must survive or roll back together.
+            return self._on_draft_status(dev, env, p) or {}
         with self.s.tx() as db:
             first = self.s.mark_seen(dev["id"], env["msg_id"], db)
         if not first:
@@ -726,7 +729,7 @@ class Coordinator:
         self.terminals.on_status(dev, p)
 
     def _on_draft_status(self, dev, env, p):
-        self.drafts.on_status(dev, p)
+        return self.drafts.on_status(dev, p, message_id=env["msg_id"])
 
     def _on_mic_status(self, dev, env, p):
         self.mics.on_status(dev, p)

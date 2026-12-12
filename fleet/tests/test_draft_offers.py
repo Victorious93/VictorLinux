@@ -1,12 +1,14 @@
 """Draft retry buffers: real coordinator/SQLite, synthetic device rows, no network."""
 from pathlib import Path
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from victorfleet.protocol import envelope
 from victorfleet.scheduler import Coordinator
 from victorfleet.store import Store
 
@@ -144,6 +146,43 @@ class DraftOfferTests(unittest.TestCase):
                     [m["payload"]["draft_id"] for _, m in self.coord.ephemeral[device]],
                     [independent["id"]],
                 )
+
+    def test_decline_and_dedup_commit_together_after_storage_failure(self):
+        first = self.make_draft("phone-a")
+        dev = self.store.one("SELECT * FROM devices WHERE id=?", ("phone-a",))
+        _, offer = self.coord.ephemeral["phone-a"][0]
+        receipt = envelope("draft_status", "phone-a", "coordinator", {
+            "draft_id": first["id"], "state": "declined",
+            "content_hash": offer["payload"]["content_hash"],
+        })
+        with sqlite3.connect(self.store.path) as reader:
+            self.addCleanup(reader.close)
+
+            def check_not_partly_committed(*args, **kwargs):
+                self.assertIsNone(reader.execute(
+                    "SELECT 1 FROM seen WHERE sender=? AND msg_id=?",
+                    ("phone-a", receipt["msg_id"]),
+                ).fetchone(), "another connection can see a dedup marker before the decision")
+                self.assertEqual(reader.execute(
+                    "SELECT state FROM drafts WHERE id=?", (first["id"],)
+                ).fetchone(), ("pending",))
+                raise sqlite3.OperationalError("synthetic journal failure")
+
+            with patch.object(self.store, "event", side_effect=check_not_partly_committed):
+                with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic journal failure"):
+                    self.coord.handle(dev, receipt)
+            self.assertEqual(self.drafts.get(first["id"])["state"], "pending")
+            self.assertEqual(len(self.coord.ephemeral["phone-a"]), 1)
+            self.assertEqual(self.coord.handle(dev, receipt), {})
+            self.assertEqual(self.drafts.get(first["id"])["state"], "declined")
+            self.assertEqual(reader.execute(
+                "SELECT 1 FROM seen WHERE sender=? AND msg_id=?",
+                ("phone-a", receipt["msg_id"]),
+            ).fetchone(), (1,))
+
+        self.assertEqual(self.coord.handle(dev, receipt), {"duplicate": True})
+        self.assertEqual(self.coord.drain("phone-a"), [])
+        self.assertEqual(len(self.store.q("SELECT id FROM events WHERE kind='draft_declined'")), 1)
 
     def test_retry_does_not_remove_other_drafts_or_devices(self):
         first = self.make_draft("phone-a")
