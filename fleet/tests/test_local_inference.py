@@ -24,10 +24,19 @@ class Fake(BaseHTTPRequestHandler):
         self.server.seen.append((self.path, self.headers.get("Authorization")))
         self.send_response(self.server.list_status)
         self.end_headers()
-        self.wfile.write(json.dumps({"data": [{"id": "victor-local"}]}).encode())
+        answer = self.server.props if self.path == "/props" else {"data": [{"id": "victor-local"}]}
+        self.wfile.write(json.dumps(answer).encode())
 
     def do_POST(self):
-        self.server.posted.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path in ("/apply-template", "/tokenize"):
+            self.server.budget.append((self.path, body))
+            self.send_response(200)
+            self.end_headers()
+            answer = self.server.templated if self.path == "/apply-template" else self.server.tokenized
+            self.wfile.write(json.dumps(answer).encode())
+            return
+        self.server.posted.append(body)
         self.send_response(self.server.chat_status)
         self.end_headers()
         try:
@@ -44,7 +53,10 @@ class Fake(BaseHTTPRequestHandler):
 class LocalInferenceTest(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
-        self.server.seen, self.server.posted = [], []
+        self.server.seen, self.server.posted, self.server.budget = [], [], []
+        self.server.props = {"default_generation_settings": {"n_ctx": 4096}}
+        self.server.templated = {"prompt": "<user>hi</user>"}
+        self.server.tokenized = {"tokens": [1, 2, 3, 4]}
         self.server.list_status = self.server.chat_status = 200
         self.server.chunks = [event("Hel"), ": keep-alive\n\n", event("lo"), event("", "stop"), "data: [DONE]\n\n"]
         self.server.release = threading.Event()
@@ -62,8 +74,33 @@ class LocalInferenceTest(unittest.TestCase):
     def test_streamed_answer_is_bounded_and_authenticated(self):
         result = self.model.complete("hi", max_tokens=8)
         self.assertEqual(("Hello", "stop", "victor-local"), (result.text, result.finish, result.model))
-        self.assertEqual([("/v1/models", "Bearer test-key")], self.server.seen)
+        self.assertEqual([("/v1/models", "Bearer test-key"), ("/props", "Bearer test-key")], self.server.seen)
         self.assertEqual(8, self.server.posted[0]["max_tokens"])
+
+    def test_context_is_counted_with_the_servers_template_and_tokenizer(self):
+        self.server.props["default_generation_settings"]["n_ctx"] = 13
+        self.assertEqual("stop", self.model.complete("hi", max_tokens=8).finish)     # 4 + 8 < 13
+        self.assertEqual([("/apply-template", {"model": "victor-local",
+                                               "messages": [{"role": "user", "content": "hi"}]}),
+                          ("/tokenize", {"content": "<user>hi</user>", "add_special": True,
+                                         "parse_special": True})], self.server.budget)
+
+    def test_a_prompt_that_does_not_fit_is_never_sent(self):
+        self.server.props["default_generation_settings"]["n_ctx"] = 12             # 4 + 8 fills it
+        self.assertEqual("rejected", self.code(lambda: self.model.complete("hi", max_tokens=8)))
+        self.assertEqual([], self.server.posted)
+
+    def test_unknown_context_is_refused_not_guessed(self):
+        good = (self.server.props, self.server.templated, self.server.tokenized)
+        for props, templated, tokenized in (({}, good[1], good[2]),
+                                            ({"default_generation_settings": {"n_ctx": 0}}, good[1], good[2]),
+                                            ({"default_generation_settings": {"n_ctx": "4096"}}, good[1], good[2]),
+                                            (good[0], {}, good[2]),
+                                            (good[0], good[1], {"tokens": []}),
+                                            (good[0], good[1], [])):
+            self.server.props, self.server.templated, self.server.tokenized = props, templated, tokenized
+            self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")))
+        self.assertEqual([], self.server.posted)
 
     def test_only_the_approved_loaded_model_is_used(self):
         other = li.LocalModel(self.server.server_port, "other-model")
