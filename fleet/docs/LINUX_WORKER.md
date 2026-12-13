@@ -65,3 +65,15 @@ Local journals retain assignment records; do not put sensitive prompts or secret
 ## Verification
 
 CI runs unit tests plus a real TLS/SQLite coordinator integration with two independent Linux worker identities, approval, execution, durable result recovery, pin refusal, cancellation and revocation. Unit tests also cover refusal of assignments with an expired deadline, expired lease or wrong fence (a `fail` with no side effects, never executed) and rejection of a changed replay of an existing attempt. These tests run on the CI runner; they do not demonstrate physical multi-PC networking, automatic worker startup or real inference/build jobs. Do not claim a production distributed AI fleet until the remaining integrations and hardware acceptance gates pass.
+
+## Testing against a real llama-server (optional)
+
+CI uses a scripted stand-in. To check the client and worker against a real server, build `llama-server` from the llama.cpp revision pinned in `.ci/options.ini`, then:
+
+```sh
+python3 fleet/tests/make_test_gguf.py /path/to/llama.cpp /tmp/tiny.gguf   # needs numpy; random weights
+llama-server -m /tmp/tiny.gguf --alias tiny --host 127.0.0.1 --port 18391 -c 512 --parallel 1 &
+VICTOR_LLAMA_TEST_PORT=18391 python3 -m unittest discover -s fleet/tests -p 'test_local_inference_real.py' -v
+```
+
+The model's output is noise, so this checks the protocol only, not quality, speed or GPU backends. The cancel and deadline tests expect generation of 400 tokens to take more than about 0.2 s.
