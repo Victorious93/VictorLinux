@@ -6,6 +6,8 @@ import select
 import signal
 import subprocess
 import sys
+import time
+import threading
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -261,6 +263,66 @@ for _ in range(20):
     w.cycle()
 """
 
+class FakeModel:
+    """Stands in for LocalModel; no server or model is involved."""
+    model = "victor-local"
+
+    def __init__(self, text="hello", finish="stop", error=None, block=False):
+        self.text, self.finish, self.error, self.block = text, finish, error, block
+        self.calls, self.stopped = 0, False
+        self.started = threading.Event()
+
+    def available(self):
+        if isinstance(self.error, lw.local_inference.InferenceError):
+            raise self.error
+
+    def complete(self, prompt, max_tokens, seconds, cancelled):
+        self.calls += 1
+        self.started.set()
+        if self.block:
+            limit = time.monotonic() + 30
+            while not cancelled() and time.monotonic() < limit:
+                time.sleep(0.01)
+            self.stopped = cancelled()
+            return lw.local_inference.InferenceResult("partial", "cancelled", self.model)
+        if self.error:
+            raise self.error
+        return lw.local_inference.InferenceResult(self.text, self.finish, self.model)
+
+class LinuxInferencePolicyTests(unittest.TestCase):
+    def job(self, **args):
+        return {"op": "inference.run", "args": dict({"model_id": "victor-local", "prompt": "hi"}, **args)}
+
+    def test_not_offered_or_run_without_an_owner_named_model(self):
+        self.assertNotIn("inference.run", lw.capabilities()["operations"])
+        with self.assertRaises(lw.WorkerError):
+            lw.execute(self.job())
+
+    def test_availability_is_reported_from_the_server(self):
+        down = FakeModel(error=lw.local_inference.InferenceError("unavailable", "not loaded"))
+        self.assertFalse(lw.capabilities(model=down)["operations"]["inference.run"]["available"])
+        self.assertTrue(lw.capabilities(model=FakeModel())["operations"]["inference.run"]["available"])
+
+    def test_only_the_approved_model_and_bounded_arguments(self):
+        model = FakeModel()
+        for args in ({"model_id": "other"}, {"prompt": " "}, {"prompt": "x" * 8193}, {"url": "http://example"}):
+            with self.assertRaises(lw.WorkerError):
+                lw.execute(self.job(**args), model=model)
+        self.assertEqual(model.calls, 0)
+
+    def test_result_shape_and_truncation(self):
+        run = lambda model: lw.execute(self.job(estimated_bytes=1), model=model)
+        self.assertEqual(run(FakeModel()), {"output": "hello", "truncated": False})
+        self.assertEqual(run(FakeModel("x" * 2001)), {"output": "x" * 2000, "truncated": True})
+        self.assertTrue(run(FakeModel(finish="length"))["truncated"])
+
+    def test_partial_or_failed_generation_is_not_success(self):
+        for model, code in ((FakeModel(finish="timeout"), "deadline_exceeded"),
+                            (FakeModel(error=lw.local_inference.InferenceError("rejected", "too long")), "too_large")):
+            with self.assertRaises(lw.Refused) as caught:
+                lw.execute(self.job(), model=model)
+            self.assertEqual(caught.exception.code, code)
+
 class LinuxIntegration(unittest.TestCase):
     def setUp(self):
         self.old_umask = os.umask(0o077)
@@ -286,6 +348,49 @@ class LinuxIntegration(unittest.TestCase):
 
     def job(self, pid, key):
         return self.svc.store.one("SELECT * FROM jobs WHERE id=?", (f"{pid}.{key}",))
+
+    def submit_inference(self, w):
+        w.cycle()
+        return self.svc.coord.submit_plan({"jobs": [{"key": "run", "op": "inference.run", "device": w.device,
+            "args": {"model_id": "victor-local", "prompt": "hi"}, "idempotent": True}]}, auto_approve=True)
+
+    def test_inference_job_runs_and_returns_the_answer(self):
+        w = self.worker("infer")
+        w.model = FakeModel("an answer")
+        pid = self.submit_inference(w)
+        for _ in range(5):
+            w.cycle()
+            if self.job(pid, "run")["state"] == "succeeded":
+                break
+        self.assertEqual(json.loads(self.job(pid, "run")["result_json"]), {"output": "an answer", "truncated": False})
+        self.assertEqual(w.model.calls, 1)
+
+    def test_coordinator_cancel_stops_a_running_generation(self):
+        w = self.worker("cancel-infer")
+        w.model = FakeModel(block=True)
+        pid = self.submit_inference(w)
+        cancel = threading.Thread(target=lambda: (w.model.started.wait(20), self.svc.coord.cancel_job(f"{pid}.run")))
+        cancel.start()
+        for _ in range(5):
+            w.cycle()
+            if self.job(pid, "run")["state"] == "cancelled":
+                break
+        cancel.join()
+        self.assertTrue(w.model.stopped)
+        self.assertEqual(self.job(pid, "run")["state"], "cancelled")
+        self.assertIsNone(self.job(pid, "run")["result_json"])
+
+    def test_revocation_stops_a_running_generation_and_the_worker(self):
+        w = self.worker("revoke-infer")
+        w.model = FakeModel(block=True)
+        self.submit_inference(w)
+        revoke = threading.Thread(target=lambda: (w.model.started.wait(20), self.svc.coord.revoke_device(w.device)))
+        revoke.start()
+        with self.assertRaises(lw.WorkerError):
+            for _ in range(5):
+                w.cycle()
+        revoke.join()
+        self.assertTrue(w.model.stopped)
 
     def test_pin_refusal(self):
         with self.assertRaisesRegex(lw.WorkerError, "fingerprint changed"):
