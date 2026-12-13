@@ -25,7 +25,7 @@ Replace the example IP, port and fingerprint with the primary PC's actual values
 | `linux.hash_text` | `{"text":"example"}` (max 16 KiB UTF-8) | SHA-256 and byte count |
 | `linux.hash_file` | `{"path":"relative/file.txt"}` | SHA-256 and byte count (optional workspace, 16 MiB maximum, no symlink or hardlink traversal) |
 
-All operations are read-only. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload, model inference or development builds are supported by this worker yet. GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
+No operation has side effects on the PC. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload or development builds are supported by this worker yet. Model inference is opt-in (below). GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
 
 Example plan to submit on the coordinator:
 
@@ -38,15 +38,29 @@ Example plan to submit on the coordinator:
 
 Save to a file, then use `victor-fleet submit FILE`, review and approve the returned plan, and inspect the report. Multiple enrolled Linux peers can be selected by the existing least-loaded scheduler or explicit device pin. No additional coordinator or queue is introduced.
 
-### Local model client (not yet a job)
+### Local model jobs (`inference.run`, opt-in)
 
-`victorfleet/local_inference.py` can ask the llama-server already running on the same PC for one bounded completion. It connects only to `127.0.0.1`, uses only the model alias it is given (and only while the server lists it), and starts or downloads nothing. Before sending a prompt it asks the server for its per-slot context size (`/props`), applies the server's chat template (`/apply-template`) and counts tokens (`/tokenize`); a request that does not fit is refused, and so is a server that cannot report these. Point it at llama-server's own port: the VictorLinux gateway does not forward `/apply-template`, and router mode does not report a context size. No operation exposes it to the coordinator yet.
+Start the llama-server yourself, then name it and the one model jobs may use:
+
+```sh
+victor-linux-worker run --model-port 8080 --model YOUR_MODEL_ALIAS [--model-key-file FILE]
+```
+
+Without both `--model-port` and `--model` the worker never offers `inference.run`. The name, arguments and result match the Android worker's operation in droidcommand-AI:
+
+| Arguments | Result |
+|---|---|
+| `{"model_id":"YOUR_MODEL_ALIAS","prompt":"...","max_tokens":256}` (prompt 1-8192 characters, `max_tokens` optional, 1-512) | `{"output":"...","truncated":false}` (at most 2000 characters) |
+
+The worker connects only to `127.0.0.1`, uses only the named alias (and only while the server lists it), and starts or downloads nothing. Before sending a prompt it asks the server for its per-slot context size (`/props`), applies the server's chat template (`/apply-template`) and counts tokens (`/tokenize`); a request that does not fit is refused, and so is a server that cannot report these. Point it at llama-server's own port: the VictorLinux gateway does not forward `/apply-template`, and router mode does not report a context size.
+
+Generation is limited to 120 seconds (less if the job has an earlier deadline). Heartbeats continue while it runs, and a coordinator cancel, a revocation or Ctrl-C stops it. A timed-out or cancelled answer is never reported as success. Availability is checked once, when the worker first connects: restart the worker after changing the loaded model. Unlike the phone, this worker asks for no approval per job; starting it with a model named is the owner's standing consent for that session, and coordinator plan approval still applies. Prompts are kept in the worker journal and answers go to the coordinator, so do not send secrets. Not yet run against a real llama-server.
 
 ## Recovery and limits
 
-The worker persists incoming assignment records and outgoing messages in its own SQLite WAL journal, waits for the coordinator ACK receipt before executing, and commits a result before sending it. Completed attempts aren't rerun; a crash before the local result commit can repeat a bounded read. No exactly-once execution is claimed. Cancellation received before execution prevents it; synchronous short reads cannot be interrupted by a new network message until the read returns. Pending messages survive a restart; stale/expired attempts fail rather than execute. Network outages retry with bounded polling; authorization or pin failures stop the worker. Ctrl-C stops polling. The coordinator may see a stopped worker as online until its existing timeout expires. Revoke the device from the primary PC when retiring a USB or if the media is lost. Do not erase its journal and reuse the identity. An authorized owner can stop the process and revoke before provisioning a replacement.
+The worker persists incoming assignment records and outgoing messages in its own SQLite WAL journal, waits for the coordinator ACK receipt before executing, and commits a result before sending it. Completed attempts aren't rerun; a crash before the local result commit can repeat a bounded read. No exactly-once execution is claimed. Cancellation received before execution prevents it; synchronous short reads cannot be interrupted by a new network message until the read returns, while a model generation can. Pending messages survive a restart; stale/expired attempts fail rather than execute. Network outages retry with bounded polling; authorization or pin failures stop the worker. Ctrl-C stops polling. The coordinator may see a stopped worker as online until its existing timeout expires. Revoke the device from the primary PC when retiring a USB or if the media is lost. Do not erase its journal and reuse the identity. An authorized owner can stop the process and revoke before provisioning a replacement.
 
-Local journals retain assignment records; do not put sensitive prompts or secrets in jobs. When the worker starts, it deletes finished (done, abandoned or cancelled) attempts whose original lease expired more than 7 days earlier; a replay of one is refused by the lease check. Unfinished attempts and cancel markers received without an assignment are kept. Deleted rows are not securely erased from disk, and a worker left running continuously prunes only at its next start. This implementation is foreground-only. Next steps: bounded local model inference with explicit model/endpoint selection, cancellable build jobs in an isolated workspace, authenticated artifacts, per-platform UI indicators, and hardware acceptance on the actual private fleet.
+Local journals retain assignment records; do not put sensitive prompts or secrets in jobs. When the worker starts, it deletes finished (done, abandoned or cancelled) attempts whose original lease expired more than 7 days earlier; a replay of one is refused by the lease check. Unfinished attempts and cancel markers received without an assignment are kept. Deleted rows are not securely erased from disk, and a worker left running continuously prunes only at its next start. This implementation is foreground-only. Next steps: inference against a real llama-server, cancellable build jobs in an isolated workspace, authenticated artifacts, per-platform UI indicators, and hardware acceptance on the actual private fleet.
 
 ## Verification
 

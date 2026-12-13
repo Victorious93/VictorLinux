@@ -1,4 +1,4 @@
-"""Unprivileged Linux fleet worker: fixed, opt-in read-only operations."""
+"""Unprivileged Linux fleet worker: fixed, opt-in operations with no side effects."""
 import argparse
 import base64
 import fcntl
@@ -16,14 +16,20 @@ import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from . import node, persistence
+from . import local_inference, node, persistence
 from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
+# Same name, arguments and result shape as the Android worker (droidcommand-AI FleetInferenceOperation).
+INFERENCE_OP = "inference.run"
+MAX_INFERENCE_PROMPT = 8192     # characters
+MAX_INFERENCE_RESULT = 2000     # characters
+INFERENCE_SECONDS = 120
 MAX_FILE = 16 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 # Finished attempts are kept this long past their lease; a replay after that is refused by the lease check.
@@ -36,6 +42,15 @@ class WorkerError(RuntimeError):
 
 class ConnectionLost(WorkerError):
     pass
+
+class Fatal(Exception):
+    """A fatal coordinator error seen during a generation; it stops the worker, not just the job."""
+
+class Refused(WorkerError):
+    """A job failure reported to the coordinator with its own protocol error code."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 def endpoint(url):
     p = urllib.parse.urlsplit(url)
@@ -158,8 +173,14 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
-def capabilities(workspace=None):
+def capabilities(workspace=None, model=None):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
+    if model is not None:
+        try:
+            model.available()
+            ops[INFERENCE_OP] = {"available": True, "granted": True}
+        except local_inference.InferenceError as e:
+            ops[INFERENCE_OP] = {"available": False, "granted": True, "reason": str(e)[:200]}
     if workspace is not None:
         ops[OPS[2]] = {"available": True, "granted": True}
     return {"operations": ops, "root": {"available": False, "granted": False},
@@ -200,10 +221,35 @@ def hash_workspace(root, relative):
     finally:
         os.close(fd)
 
-def execute(p, workspace=None):
+def run_inference(args, model, seconds, cancelled):
+    """One bounded completion by the owner's approved model. Partial answers are never reported as success."""
+    extra = set(args) - {"model_id", "prompt", "max_tokens", "estimated_bytes", "min_ai_budget_bytes"}
+    prompt = args.get("prompt")
+    if (extra or args.get("model_id") != model.model or not isinstance(prompt, str)
+            or not prompt.strip() or len(prompt) > MAX_INFERENCE_PROMPT):
+        raise WorkerError("Only the approved model_id and a prompt of 1-8192 characters are accepted")
+    try:
+        done = model.complete(prompt, args.get("max_tokens", 256), seconds, cancelled)
+    except local_inference.InferenceError as e:
+        code = {"invalid_request": "bad_request", "rejected": "too_large", "unauthorized": "permission_denied",
+                "unavailable": "executor_unavailable"}.get(e.code, "internal")
+        raise Refused(code, str(e)) from None
+    if done.finish == "timeout":
+        raise Refused("deadline_exceeded", "The model did not finish in time")
+    if done.finish == "cancelled":
+        raise Refused("cancelled", "Cancelled")
+    return {"output": done.text[:MAX_INFERENCE_RESULT],
+            "truncated": done.finish != "stop" or len(done.text) > MAX_INFERENCE_RESULT}
+
+def execute(p, workspace=None, model=None, cancelled=lambda: False):
     op, args = p.get("op"), p.get("args")
     if p.get("requires_root") or p.get("ui_exclusive") or p.get("inputs") or not isinstance(args, dict):
         raise WorkerError("Root, UI jobs, and artifact inputs are not supported")
+    if op == INFERENCE_OP and model is not None:
+        seconds = INFERENCE_SECONDS
+        if p.get("deadline_ms") is not None:
+            seconds = max(0.001, min(seconds, p["deadline_ms"] / 1000 - time.time()))
+        return run_inference(args, model, seconds, cancelled)
     if op == "linux.hardware" and not args:
         return node.local_hardware()
     if op == "linux.hash_text" and set(args) == {"text"} and isinstance(args["text"], str):
@@ -245,8 +291,9 @@ def enroll(j, url, pin, name, secret):
     return p["device_id"]
 
 class Worker:
-    def __init__(self, j, transport, device, workspace=None):
+    def __init__(self, j, transport, device, workspace=None, model=None):
         self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
+        self.model = model
         self.revoked = False
         self.started = False
 
@@ -289,13 +336,14 @@ class Worker:
         # Other coordinator features are unsupported and must not cause execution.
         db.execute("INSERT INTO incoming VALUES(?)", (msg["msg_id"],))
 
-    def cycle(self):
+    def exchange(self):
+        """One report/receive round trip with the coordinator. Executes nothing."""
         db = self.j.db
         if self.revoked or self.j.identity().get("revoked"):
             raise WorkerError("Device was revoked")
         if not self.started:
             with db:
-                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace),
+                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace, self.model),
                     "app_version": "victor-linux-worker-1", "running": self.running()})
             self.started = True
         with db:
@@ -335,8 +383,53 @@ class Worker:
                 self.receive(msg)
         if self.revoked:
             raise WorkerError("Device was revoked")
-        # Execute only after the coordinator has accepted the attempt ACK. All operations
-        # are bounded read-only; a crash before committing a result may repeat a read.
+
+    def infer(self, p, job, n):
+        """Generate on a second thread so heartbeats and a coordinator cancel keep flowing.
+
+        The journal is only touched by this thread. A lost connection does not stop the model;
+        a cancel, revocation, fatal coordinator error or Ctrl-C does.
+        """
+        stop, out = threading.Event(), {}
+
+        def generate():
+            try:
+                out["result"] = execute(p, self.workspace, self.model, stop.is_set)
+            except Exception as e:  # re-raised on the worker thread
+                out["error"] = e
+
+        fatal = None
+        thread = threading.Thread(target=generate, daemon=True)
+        thread.start()
+        try:
+            while True:
+                thread.join(0.5)
+                if not thread.is_alive():
+                    break
+                try:
+                    self.exchange()
+                except ConnectionLost:
+                    continue
+                except WorkerError as e:
+                    fatal = e
+                    break
+                row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+                if row["status"] != "ready":
+                    break
+        finally:
+            stop.set()
+            thread.join()
+        if fatal is not None:
+            raise Fatal(fatal)
+        if "error" in out:
+            raise out["error"]
+        return out["result"]
+
+    def cycle(self):
+        self.exchange()
+        db = self.j.db
+        # Execute only after the coordinator has accepted the attempt ACK. No operation has
+        # side effects; a crash before committing a result may repeat a read or a generation.
         row = db.execute("SELECT * FROM attempts WHERE status='ready' ORDER BY rowid LIMIT 1").fetchone()
         if row:
             p = json.loads(row["assignment"])
@@ -347,12 +440,25 @@ class Worker:
                         or p.get("deadline_ms") is not None and p["deadline_ms"] <= now
                         or p.get("fence") != row["n"]):
                     raise WorkerError("Attempt lease, deadline or fence invalid")
-                result["result"] = execute(p, self.workspace)
+                if p.get("op") == INFERENCE_OP and self.model is not None:
+                    result["result"] = self.infer(p, row["job"], row["n"])
+                else:
+                    result["result"] = execute(p, self.workspace)
                 typ = "complete"
+            except Fatal as e:
+                raise e.args[0] from None
+            except sqlite3.Error:
+                raise
+            except Refused as e:
+                result.update(error={"code": e.code, "message": str(e)[:512]}, side_effects="none")
+                typ = "fail"
             except (WorkerError, OSError, UnicodeError, ValueError, TypeError):
                 result.update(error={"code": "permission_denied", "message": "Read-only worker refused or could not complete operation"},
                               side_effects="none")
                 typ = "fail"
+            current = db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (row["job"], row["n"])).fetchone()
+            if current["status"] != "ready":
+                return  # cancelled while running; the cancel_ack is already queued
             with db:
                 self.j.queue(self.device, typ, result)
                 db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=?", (row["job"], row["n"]))
@@ -363,6 +469,9 @@ def main(argv=None):
     e = sub.add_parser("enroll")
     e.add_argument("--url", required=True); e.add_argument("--fingerprint", required=True); e.add_argument("--name", required=True)
     r = sub.add_parser("run"); r.add_argument("--workspace", type=Path)
+    r.add_argument("--model-port", type=int, help="offer inference.run using the llama-server on 127.0.0.1:PORT")
+    r.add_argument("--model", help="the one model alias coordinator jobs may use")
+    r.add_argument("--model-key-file", type=Path, help="file holding that server's API key")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     j = None
@@ -390,7 +499,18 @@ def main(argv=None):
                 workspace = a.workspace.resolve(strict=True)
                 if not workspace.is_dir() or workspace == Path("/") or workspace == Path.home().resolve():
                     raise WorkerError("Choose a dedicated workspace, not the whole filesystem or home")
-            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace)
+            model = None
+            if a.model_port is not None or a.model or a.model_key_file:
+                if a.model_port is None or not a.model:
+                    raise WorkerError("Local inference needs both --model-port and --model")
+                key = a.model_key_file.read_text().strip() if a.model_key_file else None
+                try:
+                    model = local_inference.LocalModel(a.model_port, a.model, key)
+                except local_inference.InferenceError as e:
+                    raise WorkerError(str(e)) from None
+            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model)
+            if model is not None:
+                print("Local inference offered with model " + model.model + " (checked once, at first connection).")
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
             while True:
                 try:
