@@ -40,7 +40,7 @@ Save to a file, then use `victor-fleet submit FILE`, review and approve the retu
 
 ### Local model client (not yet a job)
 
-`victorfleet/local_inference.py` can ask the llama-server already running on the same PC for one bounded completion. It connects only to `127.0.0.1`, uses only the model alias it is given (and only while the server lists it), and starts or downloads nothing. No operation exposes it to the coordinator yet.
+`victorfleet/local_inference.py` can ask the llama-server already running on the same PC for one bounded completion. It connects only to `127.0.0.1`, uses only the model alias it is given (and only while the server lists it), and starts or downloads nothing. Before sending a prompt it asks the server for its per-slot context size (`/props`), applies the server's chat template (`/apply-template`) and counts tokens (`/tokenize`); a request that does not fit is refused, and so is a server that cannot report these. Point it at llama-server's own port: the VictorLinux gateway does not forward `/apply-template`, and router mode does not report a context size. No operation exposes it to the coordinator yet.
 
 ## Recovery and limits
 
