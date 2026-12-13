@@ -1,7 +1,7 @@
 """Bounded client for the llama-server already running on this machine.
 
-First piece of the Linux worker's local-model executor. It is not wired into the
-worker or the scheduler yet, so no coordinator job can reach it.
+The Linux worker's local-model executor: coordinator jobs reach it only as
+`inference.run`, and only while the owner runs the worker with a model named.
 
 By construction: it only ever connects to 127.0.0.1 (the caller supplies a port,
 never a URL), follows no redirects or proxies, starts and downloads nothing, has
