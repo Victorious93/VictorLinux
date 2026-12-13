@@ -6,7 +6,7 @@ worker or the scheduler yet, so no coordinator job can reach it.
 By construction: it only ever connects to 127.0.0.1 (the caller supplies a port,
 never a URL), follows no redirects or proxies, starts and downloads nothing, has
 no cloud fallback and runs no commands. The owner names the one model alias that
-may be used; prompt, token, output and wall-clock time are all bounded.
+may be used; context use, prompt, token, output and wall-clock time are all bounded.
 """
 import http.client
 import json
@@ -108,24 +108,56 @@ class LocalModel:
         if status != 200:
             raise InferenceError("unavailable", "The model server answered HTTP %d" % status)
 
-    def available(self):
-        """Raise unless the server is up and currently serves the approved model."""
-        conn, _ = self._open("GET", "/v1/models")
+    def _json(self, method, path, body=None):
+        """One small request to the server, returning its JSON answer."""
+        conn, _ = self._open(method, path, None if body is None else json.dumps(body).encode())
         try:
             response = conn.getresponse()
             self._check_status(response.status)
             raw = response.read(MAX_LISTING + 1)
             if len(raw) > MAX_LISTING:
-                raise InferenceError("bad_response", "Model list is too large")
-            ids = [entry["id"] for entry in json.loads(raw)["data"]]
+                raise InferenceError("bad_response", "The server's answer is too large")
+            return json.loads(raw)
         except (OSError, http.client.HTTPException):
             raise InferenceError("unavailable", "The model server stopped answering") from None
-        except (ValueError, KeyError, TypeError):
-            raise InferenceError("bad_response", "Unreadable model list") from None
+        except ValueError:
+            raise InferenceError("bad_response", "Unreadable response from the model server") from None
         finally:
             conn.close()
+
+    def available(self):
+        """Raise unless the server is up and currently serves the approved model."""
+        listing = self._json("GET", "/v1/models")
+        try:
+            ids = [entry["id"] for entry in listing["data"]]
+        except (KeyError, TypeError):
+            raise InferenceError("bad_response", "Unreadable model list") from None
         if self.model not in ids:
             raise InferenceError("unavailable", "The approved model is not loaded")
+
+    def check_context(self, messages, max_tokens):
+        """Raise "rejected" unless the templated prompt plus `max_tokens` fits one server slot.
+
+        The server's own template and tokenizer do the counting. A server that cannot
+        report these (router mode, or the VictorLinux gateway, which does not forward
+        /apply-template) is refused rather than guessed at.
+        """
+        props = self._json("GET", "/props")
+        templated = self._json("POST", "/apply-template", {"model": self.model, "messages": messages})
+        try:
+            limit = props["default_generation_settings"]["n_ctx"]
+            prompt = templated["prompt"]
+        except (KeyError, TypeError):
+            raise InferenceError("bad_response", "The server did not report its context or template") from None
+        if type(limit) is not int or limit < 1 or not isinstance(prompt, str):
+            raise InferenceError("bad_response", "The server did not report its context or template")
+        answer = self._json("POST", "/tokenize", {"content": prompt, "add_special": True, "parse_special": True})
+        tokens = answer.get("tokens") if isinstance(answer, dict) else None
+        if not isinstance(tokens, list) or not tokens:
+            raise InferenceError("bad_response", "The server did not count the prompt")
+        if len(tokens) + max_tokens >= limit:
+            raise InferenceError("rejected", "Prompt (%d tokens) plus %d new tokens does not fit the %d-token context"
+                                 % (len(tokens), max_tokens, limit))
 
     def complete(self, prompt, max_tokens=256, seconds=120, cancelled=lambda: False):
         """Stream one chat completion. Cancel, deadline and the output cap return the text so far."""
@@ -139,8 +171,12 @@ class LocalModel:
         if cancelled():
             return InferenceResult("", "cancelled", self.model)
         self.available()
+        messages = [{"role": "user", "content": prompt}]
+        self.check_context(messages, max_tokens)
+        if cancelled():
+            return InferenceResult("", "cancelled", self.model)
         body = json.dumps({"model": self.model, "stream": True, "max_tokens": max_tokens,
-                           "messages": [{"role": "user", "content": prompt}]}).encode()
+                           "messages": messages}).encode()
         # The socket timeout is only a backstop; the watchdog enforces the deadline and names the reason.
         conn, sock = self._open("POST", "/v1/chat/completions", body, timeout=seconds + 5)
         parts, size, finish = [], 0, None
