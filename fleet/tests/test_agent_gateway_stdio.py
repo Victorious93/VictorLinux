@@ -53,12 +53,12 @@ class AgentStdioSmoke(unittest.TestCase):
                             },
                         )
 
-                        other_token = service.clients.create({
+                        other_client = service.clients.create({
                             "name": "other-stdio-fixture", "project": "fixture", "operations": ["hash_files"],
-                        })["credential"]
+                        })
                         other_file = Path(work) / "other-proposal.credential"
                         with os.fdopen(os.open(other_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
-                            stream.write(other_token + "\n")
+                            stream.write(other_client["credential"] + "\n")
                         other_params = StdioServerParameters(
                             command=params.command, args=params.args, cwd=params.cwd,
                             env={**params.env, "VICTOR_AGENT_CREDENTIAL_FILE": str(other_file)},
@@ -92,6 +92,30 @@ class AgentStdioSmoke(unittest.TestCase):
                                     for item in refused.content:
                                         self.assertNotIn(plan, getattr(item, "text", ""))
                                         self.assertNotIn("Synthetic proposal", getattr(item, "text", ""))
+                                    # Revoke through the owner-side service while the SDK
+                                    # session stays open. A cached credential is not a grant.
+                                    own = await other.call_tool("submit_proposal", request)
+                                    self.assertFalse(own.is_error)
+                                    other_plan = own.structured_content["plan"]
+                                    self.assertNotEqual(other_plan, plan)
+                                    self.assertEqual(own.structured_content["state"], "proposed")
+                                    service.clients.revoke(other_client["client_id"])
+                                    for tool, arguments in (
+                                        ("get_proposal_status", {"plan_id": other_plan}),
+                                        ("withdraw_proposal", {"plan_id": other_plan}),
+                                        ("submit_proposal", {**request, "request_id": "after-revoke"}),
+                                    ):
+                                        with self.subTest(tool=tool):
+                                            rejected = await other.call_tool(tool, arguments)
+                                            self.assertTrue(rejected.is_error)
+                                            self.assertIsNone(rejected.structured_content)
+                                    cancelled = service.store.one(
+                                        "SELECT state FROM plans WHERE id=?", (other_plan,),
+                                    )
+                                    self.assertEqual(cancelled["state"], "cancelled")
+                                    self.assertEqual(service.store.one(
+                                        "SELECT COUNT(*) AS n FROM plans",
+                                    )["n"], 2)
                                 unchanged = await client.call_tool("get_proposal_status", {"plan_id": plan})
                                 self.assertFalse(unchanged.is_error)
                                 self.assertEqual(unchanged.structured_content, status.structured_content)
