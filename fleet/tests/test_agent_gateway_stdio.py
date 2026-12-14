@@ -53,6 +53,17 @@ class AgentStdioSmoke(unittest.TestCase):
                             },
                         )
 
+                        other_token = service.clients.create({
+                            "name": "other-stdio-fixture", "project": "fixture", "operations": ["hash_files"],
+                        })["credential"]
+                        other_file = Path(work) / "other-proposal.credential"
+                        with os.fdopen(os.open(other_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+                            stream.write(other_token + "\n")
+                        other_params = StdioServerParameters(
+                            command=params.command, args=params.args, cwd=params.cwd,
+                            env={**params.env, "VICTOR_AGENT_CREDENTIAL_FILE": str(other_file)},
+                        )
+
                         async def exercise():
                             async with Client(params, read_timeout_seconds=10) as client:
                                 tools = await client.list_tools()
@@ -72,6 +83,18 @@ class AgentStdioSmoke(unittest.TestCase):
                                 status = await client.call_tool("get_proposal_status", {"plan_id": plan})
                                 self.assertFalse(status.is_error)
                                 self.assertEqual(status.structured_content["state"], "proposed")
+                                # Two real gateway processes, same project and permission,
+                                # but independent proposal clients. Only the creator may read.
+                                async with Client(other_params, read_timeout_seconds=10) as other:
+                                    refused = await other.call_tool("get_proposal_status", {"plan_id": plan})
+                                    self.assertTrue(refused.is_error)
+                                    self.assertIsNone(refused.structured_content)
+                                    for item in refused.content:
+                                        self.assertNotIn(plan, getattr(item, "text", ""))
+                                        self.assertNotIn("Synthetic proposal", getattr(item, "text", ""))
+                                unchanged = await client.call_tool("get_proposal_status", {"plan_id": plan})
+                                self.assertFalse(unchanged.is_error)
+                                self.assertEqual(unchanged.structured_content, status.structured_content)
                                 service.coord.tick()
                                 row = service.store.one("SELECT state FROM jobs WHERE plan_id=?", (plan,))
                                 self.assertEqual(row["state"], "queued")
