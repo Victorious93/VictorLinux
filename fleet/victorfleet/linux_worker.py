@@ -30,6 +30,8 @@ INFERENCE_OP = "inference.run"
 MAX_INFERENCE_PROMPT = 8192     # characters
 MAX_INFERENCE_RESULT = 2000     # characters
 INFERENCE_SECONDS = 120
+# Opt-in: hashes the one input artifact the assignment names, then deletes the downloaded copy.
+INPUT_OP = "linux.hash_input"
 MAX_FILE = 16 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 # Finished attempts are kept this long past their lease; a replay after that is refused by the lease check.
@@ -180,7 +182,7 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
-def capabilities(workspace=None, model=None):
+def capabilities(workspace=None, model=None, inputs=False):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
     if model is not None:
         try:
@@ -190,6 +192,8 @@ def capabilities(workspace=None, model=None):
             ops[INFERENCE_OP] = {"available": False, "granted": True, "reason": str(e)[:200]}
     if workspace is not None:
         ops[OPS[2]] = {"available": True, "granted": True}
+    if inputs:
+        ops[INPUT_OP] = {"available": True, "granted": True}
     return {"operations": ops, "root": {"available": False, "granted": False},
             "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
             "platform": "linux"}
@@ -298,9 +302,9 @@ def enroll(j, url, pin, name, secret):
     return p["device_id"]
 
 class Worker:
-    def __init__(self, j, transport, device, workspace=None, model=None):
+    def __init__(self, j, transport, device, workspace=None, model=None, inputs=False):
         self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
-        self.model = model
+        self.model, self.inputs = model, inputs
         self.revoked = False
         self.started = False
 
@@ -350,7 +354,7 @@ class Worker:
             raise WorkerError("Device was revoked")
         if not self.started:
             with db:
-                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace, self.model),
+                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace, self.model, self.inputs),
                     "app_version": "victor-linux-worker-1", "running": self.running()})
             self.started = True
         with db:
@@ -432,6 +436,26 @@ class Worker:
             raise out["error"]
         return out["result"]
 
+    def hash_input(self, p):
+        """Fetch the assignment's one input, hash the verified bytes and delete them again.
+
+        ConnectionLost is passed up so the attempt stays ready and is tried again.
+        """
+        from . import linux_inputs  # it imports this module
+        refs = p.get("inputs")
+        if (p.get("requires_root") or p.get("ui_exclusive") or p.get("args") != {}
+                or not isinstance(refs, list) or len(refs) != 1):
+            raise WorkerError("Exactly one input and no arguments are accepted")
+        staging = self.j.path / "input-staging"
+        shutil.rmtree(staging, ignore_errors=True)  # left by a killed process; one attempt runs at a time
+        try:
+            path = linux_inputs.fetch_input(self.transport, refs[0], staging)
+            with path.open("rb") as stream:
+                digest = hashlib.sha256(stream.read()).hexdigest()
+            return {"sha256": digest, "bytes": path.stat().st_size}
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
     def cycle(self):
         self.exchange()
         db = self.j.db
@@ -449,12 +473,14 @@ class Worker:
                     raise WorkerError("Attempt lease, deadline or fence invalid")
                 if p.get("op") == INFERENCE_OP and self.model is not None:
                     result["result"] = self.infer(p, row["job"], row["n"])
+                elif p.get("op") == INPUT_OP and self.inputs:
+                    result["result"] = self.hash_input(p)
                 else:
                     result["result"] = execute(p, self.workspace)
                 typ = "complete"
             except Fatal as e:
                 raise e.args[0] from None
-            except sqlite3.Error:
+            except (ConnectionLost, sqlite3.Error):
                 raise
             except Refused as e:
                 result.update(error={"code": e.code, "message": str(e)[:512]}, side_effects="none")
@@ -479,6 +505,8 @@ def main(argv=None):
     r.add_argument("--model-port", type=int, help="offer inference.run using the llama-server on 127.0.0.1:PORT")
     r.add_argument("--model", help="the one model alias coordinator jobs may use")
     r.add_argument("--model-key-file", type=Path, help="file holding that server's API key")
+    r.add_argument("--accept-inputs", action="store_true",
+                   help="offer linux.hash_input, which downloads one job input from the coordinator")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     j = None
@@ -515,7 +543,7 @@ def main(argv=None):
                     model = local_inference.LocalModel(a.model_port, a.model, key)
                 except local_inference.InferenceError as e:
                     raise WorkerError(str(e)) from None
-            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model)
+            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model, a.accept_inputs)
             if model is not None:
                 print("Local inference offered with model " + model.model + " (checked once, at first connection).")
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
@@ -535,4 +563,5 @@ def main(argv=None):
             j.close()
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from .linux_worker import main as package_main  # one module, so linux_inputs raises the same exception classes
+    sys.exit(package_main())
