@@ -61,7 +61,7 @@ Configure your MCP host to launch this stdio command using absolute paths:
 }
 ```
 
-This is a generic stdio configuration example, not a tested per-host config.
+This is a generic stdio configuration example. The isolated Codex discovery check below does not modify your live host configuration.
 Use the actual coordinator port and a separately verified SHA-256 **DER
 certificate** fingerprint (the same value the existing Linux worker uses);
 do not trust a fingerprint obtained solely from the untrusted connection.
@@ -94,9 +94,23 @@ python3 -m unittest discover -s fleet/tests -p 'test_agent_gateway.py' -v
 VICTOR_TEST_MCP=1 .venv-agent/bin/python -m unittest discover -s fleet/tests -p 'test_agent_gateway.py' -v
 ```
 
-Real local HTTPS/SQLite integration tests and optional SDK tool tests are added.
-CI must pass before merge; physical-host and real third-party agent tests are
-not yet established.
+The SDK integration tests cover the real stdio process and a synthetic local
+HTTPS/SQLite coordinator. They do not establish compatibility with a
+particular agent host.
+
+For an optional check with an installed Codex CLI:
+
+```sh
+.venv-agent/bin/python fleet/tests/smoke_codex_gateway.py "$(command -v codex)"
+```
+
+The smoke starts the actual Codex app-server with temporary configuration and
+credentials, lists only the three proposal tools, and checks that no job was
+created. It does not use your Codex sign-in or start a model turn, invoke a
+tool, or operate a real coordinator or phone. Verified with Codex CLI
+`0.172.0-alpha.2`; older versions may lack the tool discovery API. Claude Code
+and other hosts are not verified by this test. This is opt-in and CI does not
+install the Codex CLI.
 
 ## Remaining stages (not implemented here)
 
