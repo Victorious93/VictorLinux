@@ -1,4 +1,6 @@
 """linux_inputs against a real local coordinator (TLS + SQLite); the producing and consuming workers are simulated."""
+import hashlib
+import json
 import os
 import stat
 import unittest
@@ -88,6 +90,77 @@ class InputFetchTests(Base):
         with self.assertRaises(lw.WorkerError):
             inputs.fetch_input(self.transport(), self.ref, self.staging)
         self.assertEqual(os.listdir(real), [])
+
+
+class HashInputTests(Base):
+    """A real Worker consumes an input that a simulated producer uploaded."""
+
+    def setUp(self):
+        super().setUp()
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        self.a = self.worker("a", ops={"produce": {"available": True}})
+        self.j = lw.Journal(Path(self.dir) / "linux-worker")
+        self.addCleanup(self.j.close)
+        url = f"https://127.0.0.1:{self.svc.port}"
+        device = lw.enroll(self.j, url, self.svc.fingerprint, "linux",
+                           self.svc.pairing_payload()["pairing_secret"])
+        transport = lw.Transport(url, self.svc.fingerprint, self.j.identity()["credential"])
+        self.linux = lw.Worker(self.j, transport, device, inputs=True)
+        self.linux.exchange()
+
+    def submit(self, args):
+        pid = self.plan(workflows.handoff_plan("produce", {}, lw.INPUT_OP, args)["jobs"], auto_approve=True)
+        pid = pid["plan_id"] if isinstance(pid, dict) else pid
+        self.tick()
+        self.a.exchange()
+        asg = self.a.take("assignment")[0]["payload"]
+        ids = {"job_id": asg["job_id"], "attempt": asg["attempt"]}
+        self.a.exchange([self.a.msg("ack", ids)])
+        st, body, sha = self.a.upload(asg["job_id"], asg["attempt"], "output", DATA)
+        self.assertEqual(st, 200, body)
+        self.a.exchange([self.a.msg("complete", dict(ids, result={}, artifacts=[
+            {"name": "output", "size": len(DATA), "sha256": sha}]))])
+        self.tick()
+        self.linux.exchange()  # receives the assignment; the next cycle acknowledges and runs it
+        return pid
+
+    def finish(self, pid):
+        self.linux.cycle()
+        self.linux.exchange()
+        self.tick()
+        return self.job(pid, "consume")
+
+    def test_input_is_hashed_and_the_copy_is_deleted(self):
+        pid = self.submit({})
+        stale = self.j.path / "input-staging"  # as left by a process killed mid-download
+        stale.mkdir(mode=0o700)
+        (stale / "output").write_bytes(b"stale")
+        job = self.finish(pid)
+        self.assertEqual(job["state"], "succeeded")
+        row = self.svc.store.one("SELECT result_json FROM jobs WHERE id=?", (job["id"],))
+        self.assertEqual(json.loads(row["result_json"]),
+                         {"sha256": hashlib.sha256(DATA).hexdigest(), "bytes": len(DATA)})
+        self.assertFalse(stale.exists())
+
+    def test_interrupted_download_keeps_the_attempt_for_a_retry(self):
+        pid = self.submit({})
+        with patch.object(inputs, "fetch_input", side_effect=lw.ConnectionLost("cut")):
+            with self.assertRaises(lw.ConnectionLost):
+                self.linux.cycle()
+        self.assertEqual([r["status"] for r in self.j.db.execute("SELECT status FROM attempts")], ["ready"])
+        self.assertEqual(self.finish(pid)["state"], "succeeded")
+
+    def test_arguments_are_refused_without_downloading(self):
+        pid = self.submit({"path": "x"})
+        with patch.object(inputs, "fetch_input") as fetch:
+            job = self.finish(pid)
+        fetch.assert_not_called()
+        self.assertNotEqual(job["state"], "succeeded")
+
+    def test_not_offered_without_the_opt_in(self):
+        self.assertNotIn(lw.INPUT_OP, lw.capabilities()["operations"])
+        self.assertIn(lw.INPUT_OP, lw.capabilities(inputs=True)["operations"])
 
 
 if __name__ == "__main__":
