@@ -1,7 +1,7 @@
 """Fetch one job input from the coordinator into a private staging directory.
 
-Not wired into the worker: it still refuses every assignment that lists inputs. The reference must come
-from the coordinator's own assignment, which is what names the size and SHA-256 that are enforced.
+The worker uses it only for linux.hash_input (opt-in). The reference must come from the coordinator's own
+assignment, which is what names the size and SHA-256 that are enforced.
 """
 import hashlib
 import http.client
