@@ -25,7 +25,7 @@ Replace the example IP, port and fingerprint with the primary PC's actual values
 | `linux.hash_text` | `{"text":"example"}` (max 16 KiB UTF-8) | SHA-256 and byte count |
 | `linux.hash_file` | `{"path":"relative/file.txt"}` | SHA-256 and byte count (optional workspace, 16 MiB maximum, no symlink or hardlink traversal) |
 
-No operation has side effects on the PC. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload or development builds are supported by this worker yet. Model inference is opt-in (below). GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
+No operation has side effects on the PC. No arbitrary code, root, remote shell, artifact input, Android UI operations, file content upload or development builds are supported by this worker yet. Model inference is opt-in (below). A verified input download helper exists (`victorfleet/linux_inputs.py`) but the worker does not use it yet. GPU IDs are not proof of inference readiness. Linux operations are named distinctly, so an Android phone that does not report them will not be selected.
 
 Example plan to submit on the coordinator:
 

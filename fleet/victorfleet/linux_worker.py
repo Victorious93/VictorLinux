@@ -72,18 +72,25 @@ class Transport:
         self.pin = fingerprint.lower()
         self.credential = credential
 
-    def request(self, path, body):
-        # A pinned self-signed peer is checked BEFORE any secret, header or payload is sent.
+    def connection(self):
+        """An unconnected HTTPS client; call connect_pinned() on it before sending anything."""
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        c = http.client.HTTPSConnection(self.host, self.port, context=ctx, timeout=20)
+        return http.client.HTTPSConnection(self.host, self.port, context=ctx, timeout=20)
+
+    def connect_pinned(self, c):
+        # A pinned self-signed peer is checked BEFORE any secret, header or payload is sent.
+        c.connect()
+        got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
+        if not hmac.compare_digest(got, self.pin):
+            raise WorkerError("Coordinator certificate fingerprint changed; stop and verify independently")
+
+    def request(self, path, body):
+        c = self.connection()
         try:
-            c.connect()
-            got = hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
-            if not hmac.compare_digest(got, self.pin):
-                raise WorkerError("Coordinator certificate fingerprint changed; stop and verify independently")
+            self.connect_pinned(c)
             headers = {"Content-Type": "application/json"}
             if self.credential:
                 headers["Authorization"] = "Bearer " + self.credential
