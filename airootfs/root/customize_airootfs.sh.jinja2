@@ -70,6 +70,7 @@ systemctl disable victor-input.service 2>/dev/null || true
 # Victorious Mesh is off by default: tailscaled only runs after the owner joins (victor-mesh / Control Center).
 systemctl disable tailscaled.service 2>/dev/null || true
 systemctl enable victor-boot-setup.service
+systemctl enable victor-luks-close.service
 systemctl enable systemd-networkd.service
 
 {% if platform == "cuda" %}
