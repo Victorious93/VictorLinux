@@ -6,7 +6,7 @@ Both flag pairs mean the same thing: `--encrypt` / `--encrypt-data`, and `--encr
 
 Creating the partition formats it. The tools refuse any device other than the one you confirmed, and they refuse the disk the running system booted from.
 
-At boot the initramfs asks for the passphrase (Arch mkinitcpio hook and Debian live-boot `local-bottom`). Enter, or no answer before the timeout (`victordata.timeout`, otherwise 120 seconds), continues with a temporary session and says that nothing will be saved. If the disk shows up only after the initramfs, `victor-datacrypt-console.service` asks the same question and does not take the console when no encrypted VICTORDATA is attached.
+At boot the initramfs asks for the passphrase (Arch mkinitcpio hook and Debian `init-bottom`, which live-boot actually runs). Enter, or no answer before the timeout (`victordata.timeout`, otherwise 120 seconds), continues with a temporary session and says that nothing will be saved. If the disk shows up only after the initramfs, `victor-datacrypt-console.service` asks the same question and does not take the console when no encrypted VICTORDATA is attached.
 
 - Arch: `victor-storage unlock`, `victor-storage passphrase`, `victor-storage encrypt-existing DEVICE --confirm 'ENCRYPT DEVICE'`
 - Debian and Pi: `victor-ctl storage unlock`, `victor-ctl storage passphrase`, `victor-ctl storage encrypt-existing DEVICE --confirm 'ENCRYPT DEVICE'`
