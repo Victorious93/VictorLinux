@@ -4,7 +4,7 @@ The passphrase is read from stdin (one line) or typed at a hidden prompt, never 
 """
 import json, os, sys
 from ..common import VictorError, data_path
-from .. import chatvault
+from .. import chatvault, llama, vision
 
 NAME = "chats"
 
@@ -16,7 +16,8 @@ def register(sp):
     s.add_parser("init")
     s.add_parser("list")
     s.add_parser("show").add_argument("id")
-    snd = s.add_parser("send"); snd.add_argument("message"); snd.add_argument("--id", default="")
+    snd = s.add_parser("send"); snd.add_argument("message", nargs="?", default=""); snd.add_argument("--id", default="")
+    snd.add_argument("--image", action="append", default=[], help="PNG, JPEG, WEBP or GIF already on this PC")
     ex = s.add_parser("export"); ex.add_argument("--format", choices=("md", "json"), default="md"); ex.add_argument("--out", required=True)
     cl = s.add_parser("clear"); cl.add_argument("--yes", action="store_true"); cl.add_argument("--forget-vault", action="store_true")
     st = s.add_parser("settings"); st.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
@@ -40,8 +41,17 @@ def _vault(unlock=True):
     return v
 
 
+def vision_ready(running, runtime, messages):
+    """Refuse pictures unless this boot recorded that llama-server was started with an mmproj."""
+    if not vision.messages_have_images(messages):
+        return
+    if not running or not (runtime or {}).get("vision"):
+        raise VictorError(vision.NO_VISION)
+
+
 def _ask(messages, s):
-    from .. import api, llama
+    from .. import api
+    vision_ready(llama.is_running(), (llama.status().get("runtime") or {}), messages)
     c = llama.load_config()
     key = open(llama.key_path()).read().strip() if os.path.exists(llama.key_path()) else None
     body = {"model": "local", "messages": messages, "temperature": s["temperature"], "max_tokens": s["max_tokens"]}
@@ -76,8 +86,15 @@ def handle(a):
                 new[k] = val
             return v.set_settings(new) if new else v.get_settings()
         if a.cmd == "send":
+            try:
+                images = [vision.file_to_data_url(p) for p in (a.image or [])]
+            except vision.VisionError as exc:
+                raise VictorError(str(exc)) from None
+            text = a.message or ""
+            if not text.strip() and not images:
+                raise VictorError("Type a message or pass --image.")
             cid = a.id or v.new()["id"]
-            v.add_message(cid, "user", a.message)
+            v.add_message(cid, "user", text, images=images or None)
             return v.add_message(cid, "assistant", _ask(v.history(cid), v.settings_cache or v.get_settings()))
         if a.cmd == "export":
             text = v.export(a.format)

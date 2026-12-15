@@ -31,6 +31,7 @@ DEFAULT_SETTINGS = {
     "memory_limit_mb": 0,         # 0 = no cap (systemd-run/ulimit style soft cap enforced by estimate check)
     "idle_unload_s": 0,           # 0 = never
     "extra_model_dirs": [],
+    "mmproj": "",                 # "" = auto-detect a sibling, "off" = text only, or a full path the owner picked
     "remote": {"enabled": False, "bind": "127.0.0.1", "port": 8080, "tls": False},
 }
 
