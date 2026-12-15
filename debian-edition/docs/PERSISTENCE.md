@@ -13,7 +13,11 @@
 | Owner password hash, API key, TLS key/cert | `secrets/` (0700; password hash 0600) |
 | Bounded logs | `logs/` (≤ 10 snapshots × ≤ 1 MB); the journal itself is RAM-only (64 MB cap) |
 
-**Does not survive:** installed packages, files outside the data partition (including `/home/victor` — keep work in `~/VictorData`/`documents/`), Wi-Fi passwords, desktop customisation, running services.
+**Does not survive:** installed packages, files outside the data partition (including `/home/victor` — keep work in `~/VictorData`/`documents/`), Wi-Fi passwords, desktop customisation, running services, and any LUKS volume you unlocked (it is closed on shutdown and is not application state).
+
+## Existing LUKS drives
+
+`victor-ctl luks list`, `victor-ctl luks unlock DRIVE` and `victor-ctl luks lock DRIVE` (also the Tk **Encrypted drives** tab) open a LUKS1 or LUKS2 drive you already have. The passphrase is typed or read with `--passphrase-stdin`, or you pass `--keyfile` instead. The filesystem inside is mounted under `/mnt/victor-vol/<uuid>` for this session. Nothing is formatted and the LUKS header is not edited. Pick files from that folder with the Models tab's file chooser; importing a model copies it onto `VICTORDATA`.
 
 ## Discovery (by UUID, never `/dev/sdX`)
 At boot, if the only data partition is LUKS2 labelled `VICTORDATA` or `TORIDATA`, the initramfs (and, if the disk appears later, `victor-datacrypt-console.service`) asks for the passphrase on the console. The passphrase is not written to disk or the journal. Enter, or no answer before the timeout (`victordata.timeout` on the kernel command line, otherwise 120 seconds), records a skip or a timeout and `storage-auto` starts a **temporary session**. The state message says it is temporary and that nothing is saved. A wrong passphrase three times does the same. An existing plain ext4 `VICTORDATA` never takes this path.

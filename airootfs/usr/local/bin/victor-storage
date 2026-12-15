@@ -8,16 +8,22 @@
   victor-storage clear ROLE [DRIVE]                    stop using a destination (files are left untouched)
   victor-storage state DRIVE | state --temporary       where application state (settings, chats, keys) lives
   victor-storage mount DRIVE [--read-only] | eject DRIVE
+  victor-storage unlock                                 unlock the encrypted VICTORDATA skipped at boot
+  victor-storage unlock DRIVE [--read-only] [--keyfile FILE] [--passphrase-stdin]
+        unlock some other existing LUKS1/LUKS2 volume and mount it (the passphrase is asked for without echo, or read from
+        stdin; never taken from the command line). Use the filesystem inside it like any other drive.
+  victor-storage lock DRIVE                            unmount and close an unlocked encrypted drive (it is also done at shutdown)
   victor-storage apply                                 re-mount the saved drives (also runs at boot)
   victor-storage check ROLE SIZE_OR_FILE               would this file fit? (FAT32 4 GiB limit, free space)
-  victor-storage unlock                                 unlock an encrypted VICTORDATA skipped at boot
-  victor-storage passphrase                             change that passphrase (asks on this terminal)
+  victor-storage passphrase                             change the VICTORDATA passphrase (asks on this terminal)
   victor-storage encrypt-existing DEVICE --confirm 'ENCRYPT DEVICE'
                                                         encrypt an existing plain VICTORDATA in place
 
 Selecting a drive never formats, repartitions, relabels or erases it; only the requested folder is created.
-encrypt-existing is separate: it rewrites that one named VICTORDATA partition and asks for a typed confirmation."""
+encrypt-existing is separate: it rewrites that one named VICTORDATA partition and asks for a typed confirmation.
+Unlocking any other existing LUKS volume only opens it: its header is never written, and keys are never added or changed."""
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -41,7 +47,11 @@ def cmd_list(a):
     for v in vols:
         flags = []
         if v["locked"]:
-            flags.append("LOCKED")
+            flags.append("LOCKED (encrypted; victor-storage unlock)" if v.get("luks") else "LOCKED")
+        elif v.get("luks"):
+            flags.append("UNLOCKED (use the volume inside)")
+        elif v.get("via_luks"):
+            flags.append("encrypted (unlocked)")
         if v["mounted_ro"] or v["device_ro"]:
             flags.append("read-only")
         if v.get("duplicate_uuid"):
@@ -123,6 +133,38 @@ def cmd_eject(a):
     sys.exit(rc)
 
 
+def cmd_unlock_drive(a):
+    if a.keyfile:
+        secret = None
+    elif a.passphrase_stdin:
+        secret = sys.stdin.readline().rstrip("\r\n")                  # one line from a pipe; never from argv
+    elif sys.stdin.isatty():
+        secret = getpass.getpass("Passphrase (not shown): ")
+    else:
+        sys.exit("error: give the passphrase on stdin with --passphrase-stdin, or use --keyfile FILE")
+    if not a.keyfile and not secret:
+        secret = None
+        sys.exit("error: empty passphrase")
+    try:
+        r = tc.luks_unlock(a.drive, passphrase=secret, keyfile=a.keyfile, readonly=a.read_only)
+    except vs.StorageError as e:
+        sys.exit(f"error: {e}")
+    finally:
+        secret = None
+    i = r["inner"]
+    print(f"Unlocked (LUKS{r['version']}{', read-only' if r['readonly'] else ''}): {i['path']}  {i['fstype']}  {i.get('label') or ''}")
+    print(f"Mounted {'read-write' if r['rw'] else 'read-only'} at {r['mountpoint']}  ({r['message']})")
+    print(f"Use it like any drive, e.g.: victor-storage use models {i['uuid']} --folder models")
+
+
+def cmd_lock(a):
+    try:
+        r = tc.luks_lock(a.drive)
+    except vs.StorageError as e:
+        sys.exit(f"error: {e}")
+    print("Locked. Unmounted: " + (", ".join(r["unmounted"]) or "nothing was mounted") + ". Safe to disconnect.")
+
+
 def cmd_apply(_a):
     rc, out = tc.priv(["dest-apply"])
     tc.link_destinations()
@@ -152,7 +194,12 @@ def exec_priv(args):
     os.execvp(cmd[0], cmd)
 
 
-def cmd_unlock(_a):
+def cmd_unlock(a):
+    """No drive: the encrypted VICTORDATA skipped at boot. A drive: some other existing LUKS volume."""
+    if a.drive:
+        return cmd_unlock_drive(a)
+    if a.keyfile or a.read_only or a.passphrase_stdin:
+        sys.exit("error: name the drive. Unlocking the encrypted VICTORDATA partition takes no options.")
     exec_priv(["datacrypt-unlock"])
 
 
@@ -181,8 +228,10 @@ def main():
     m = sub.add_parser("mount"); m.add_argument("drive"); m.add_argument("--read-only", action="store_true")
     sub.add_parser("eject").add_argument("drive")
     sub.add_parser("apply")
+    ul = sub.add_parser("unlock"); ul.add_argument("drive", nargs="?"); ul.add_argument("--read-only", action="store_true")
+    ul.add_argument("--keyfile", metavar="FILE"); ul.add_argument("--passphrase-stdin", action="store_true")
+    sub.add_parser("lock").add_argument("drive")
     k = sub.add_parser("check"); k.add_argument("role", choices=vs.ROLES); k.add_argument("size")
-    sub.add_parser("unlock")
     sub.add_parser("passphrase")
     enc = sub.add_parser("encrypt-existing")
     enc.add_argument("device")
@@ -190,8 +239,8 @@ def main():
     a = ap.parse_args()
     try:
         {"list": cmd_list, "status": cmd_status, "use": cmd_use, "clear": cmd_clear, "state": cmd_state, "mount": cmd_mount,
-         "eject": cmd_eject, "apply": cmd_apply, "check": cmd_check, "unlock": cmd_unlock, "passphrase": cmd_passphrase,
-         "encrypt-existing": cmd_encrypt_existing}[a.cmd](a)
+         "eject": cmd_eject, "apply": cmd_apply, "check": cmd_check, "unlock": cmd_unlock, "lock": cmd_lock,
+         "passphrase": cmd_passphrase, "encrypt-existing": cmd_encrypt_existing}[a.cmd](a)
     except vs.StorageError as e:
         sys.exit(f"error: {e}")
 

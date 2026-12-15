@@ -7,6 +7,7 @@ import types
 
 import pytest
 
+import luksunlock
 import victorcommon as tc
 import victorstorage as vs
 from test_common import make_gguf
@@ -319,11 +320,18 @@ def test_mount_options_never_force_and_never_allow_exec_or_suid(priv):
     assert "fmask=0133" in priv.mount_options("vfat", False)          # files are never executable
 
 
+def test_luks_mount_options_match_the_shared_helper(priv):
+    for fs, ro in (("ext4", False), ("exfat", False), ("ntfs", True), ("vfat", False), ("btrfs", False), ("xfs", True)):
+        assert priv.mount_options(fs, ro) == luksunlock.mount_options(fs, ro, 1000, 1000)
+
+
 def test_priv_exposes_storage_commands_but_no_format_or_partition_command(priv):
-    assert {"list-storage", "volume-mount", "volume-umount", "dest-prepare", "dest-apply"} <= set(priv.COMMANDS)
+    assert {"list-storage", "volume-mount", "volume-umount", "dest-prepare", "dest-apply",
+            "luks-unlock", "luks-lock", "luks-close-all"} <= set(priv.COMMANDS)
     assert not [c for c in priv.COMMANDS if any(w in c for w in ("format", "mkfs", "wipe", "partition", "label", "chown", "repair", "fsck"))]
     src = open(priv.__file__).read()
-    for forbidden in ("mkfs", "wipefs", "sgdisk", "parted", "fsck", "-o\", \"force", "chown -R", "e2label", "tune2fs"):
+    for forbidden in ("mkfs", "wipefs", "sgdisk", "parted", "fsck", "-o\", \"force", "chown -R", "e2label", "tune2fs",
+                      "luksFormat", "luksAddKey", "luksRemoveKey", "luksChangeKey", "luksConvertKey", "luksKillSlot", "reencrypt"):
         assert forbidden not in src, forbidden
 
 
