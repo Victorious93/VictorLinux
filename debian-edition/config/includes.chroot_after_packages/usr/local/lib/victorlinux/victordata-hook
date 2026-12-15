@@ -69,7 +69,7 @@ collect() {
 }
 
 main() {
-    # A second copy of this script (init-bottom and a later service) must not ask again.
+    # init-bottom and the userspace service both call this. The first decision stands.
     if [ -f "$STATE" ]; then
         exit 0
     fi
