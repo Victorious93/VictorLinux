@@ -69,6 +69,10 @@ collect() {
 }
 
 main() {
+    # A second copy of this script (init-bottom and a later service) must not ask again.
+    if [ -f "$STATE" ]; then
+        exit 0
+    fi
     command -v cryptsetup >/dev/null 2>&1 || exit 0
     command -v blkid >/dev/null 2>&1 || exit 0
     if [ -e "/dev/mapper/$MAPPER" ]; then

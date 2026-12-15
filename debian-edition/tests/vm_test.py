@@ -122,12 +122,27 @@ class VM:
                 raise RuntimeError("QEMU rejected a console keystroke")
 
     def screenshot(self, path):
-        ppm = path + ".ppm"; self.qmp_cmd("screendump", filename=ppm); time.sleep(1)
+        ppm = path + ".ppm"
+        if os.path.exists(ppm):
+            os.unlink(ppm)
+        self.qmp_cmd("screendump", filename=os.path.abspath(ppm))
+        # screendump finishes after the QMP reply. Reading a partial PPM counts garbage colours.
+        last = -1
+        for _ in range(20):
+            if os.path.exists(ppm):
+                size = os.path.getsize(ppm)
+                if size > 64 and size == last:
+                    break
+                last = size
+            time.sleep(0.25)
         self.last_colors = ppm_colors(ppm) if os.path.exists(ppm) else 0
         if os.path.exists(ppm):
-            if shutil.which("convert"): subprocess.run(["convert", ppm, path])
-            else: shutil.move(ppm, path)
-            if os.path.exists(ppm): os.unlink(ppm)
+            if shutil.which("convert"):
+                subprocess.run(["convert", ppm, path], check=False)
+            if not os.path.exists(path):
+                shutil.move(ppm, path)
+            if os.path.exists(ppm):
+                os.unlink(ppm)
 
     def poweroff(self):
         try: self.sh("systemctl poweroff", 20)
@@ -164,7 +179,9 @@ def make_encrypted_data_disk(path, passphrase=FIXTURE_PASS):
     """Whole-disk LUKS2 VICTORDATA for the encrypted-boot test. The cheap KDF is test-only."""
     crypt_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
                             "airootfs", "usr", "local", "lib", "victorlinux", "victordatacrypt.py")
-    subprocess.run(["truncate", "-s", "256M", path], check=True)
+    # Debian treats a data filesystem with under 256 MiB free as "full", so the fixture has to be
+    # larger than the LUKS header plus that reserve or the unlocked volume never reports mounted-rw.
+    subprocess.run(["truncate", "-s", "1024M", path], check=True)
     dev = subprocess.check_output(["losetup", "--find", "--show", path], text=True).strip()
     mp = None
     try:
@@ -363,13 +380,25 @@ def bootloader(iso, out):
                "-cdrom", iso, "-boot", "d", "-qmp", f"unix:{sock},server=on,wait=off", "-serial", f"file:{w}/{mode}.serial"]
         if mode == "uefi": cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}"]
         p = subprocess.Popen(cmd, stderr=subprocess.DEVNULL)
-        time.sleep(45)
+        time.sleep(20)
         v = VM.__new__(VM); v.qmp = sock
-        png = f"{out}/bootmenu-{mode}.png"; v.screenshot(png); time.sleep(20); v.screenshot(f"{out}/bootmenu-{mode}-later.png")
+        png = f"{out}/bootmenu-{mode}.png"
+        later = f"{out}/bootmenu-{mode}-later.png"
+        # KVM can still be on a black frame at the first sample, then the menu or the desktop.
+        # Either is a drawn screen. A firmware that never leaves black stays under the size threshold.
+        ok = False
+        colors = 0
+        deadline = time.time() + 70
+        while time.time() < deadline:
+            v.screenshot(png)
+            colors = getattr(v, "last_colors", 0)
+            if os.path.exists(png) and os.path.getsize(png) > 2000 and colors >= 4:
+                ok = True
+                break
+            time.sleep(5)
+        v.screenshot(later)
         p.kill(); p.wait()
-        # A blank/black screen has 1 colour; a boot menu with text has many. The threshold is a heuristic, not a measured value.
-        rec(f"{mode.upper()} boot: bootloader drew a non-blank screen ({getattr(v, 'last_colors', 0)} colours; inspect the PNG)",
-            os.path.exists(png) and os.path.getsize(png) > 2000 and getattr(v, "last_colors", 0) >= 4, png)
+        rec(f"{mode.upper()} boot: bootloader drew a non-blank screen ({colors} colours; inspect the PNG)", ok, png)
     json.dump(RESULTS, open(f"{out}/bootloader-report.json", "w"), indent=1)
     return 0 if all(r["ok"] for r in RESULTS) else 1
 
