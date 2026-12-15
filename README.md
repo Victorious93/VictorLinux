@@ -162,7 +162,8 @@ refuses 4Kn media for boot (512e is fine) and verifies the image payload afterwa
 | exFAT | ✅ | ❌ | no Unix permissions |
 | NTFS | ✅ | ❌ | read-only if Windows left it hibernated or unclean; never forced |
 | FAT32 | ⚠️ files < 4 GiB | ❌ | per-file limit; a large drive can still be unable to hold a large model |
-| LUKS / BitLocker | locked | – | unlock elsewhere; VictorLinux cannot unlock yet |
+| LUKS1 / LUKS2 | ✅ after unlock | ❌ | [unlock, use in place, lock](docs/encrypted-drives.md) with a passphrase or key file (`victor-storage unlock`) |
+| BitLocker | locked | – | unlock elsewhere; VictorLinux cannot unlock it |
 
 Support for exFAT, NTFS, FAT32, Btrfs and XFS relies on the stock kernel and packaged tools and was **not run** in the development sandbox (only ext4 could be mounted): see the [test report](docs/2026-11-15-storage-testing.md).
 
