@@ -20,6 +20,7 @@
 * **Local UI.** The Control Center listens on loopback only, requires a per-session token, and rejects foreign
   `Host` headers (DNS rebinding).
 * **Offline by design.** No telemetry, no auto-update, no cloud fallback. Downloading models is a manual act.
+* **Offline proof.** The Privacy tab, `victor-diag privacy`, and `victor-ctl diag privacy` / `victor-ctl netproof status` count distinct non-loopback destinations since boot. LAN, mesh, and fleet stay in their own groups. The count is local nftables plus /proc; it does not phone home. Limits: [offline proof](offline-proof.md).
 
 Known limits: a self-signed certificate protects against passive snooping only if the client pins it; the RAM cap
 is estimate-based, not a kernel limit; Secure Boot is not supported by this ISO.

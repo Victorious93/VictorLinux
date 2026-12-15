@@ -4,6 +4,7 @@ import argparse, json, os, sys
 sys.path.insert(0, "/usr/local/lib/victorlinux")
 from victorlib.common import *
 from victorlib import hw, storage, models, llama, api, bench, kali, diag, pccheck, modellib, docchat
+import netproof
 from victorlib import diskhealth, vbackup
 import victorinput
 
@@ -301,7 +302,7 @@ def main():
     dc["add"].add_argument("path"); dc["remove"].add_argument("path")
     for n in ("search", "ask"):
         dc[n].add_argument("question"); dc[n].add_argument("-k", type=int, default=6, choices=range(1, 13), metavar="1-12")
-    dg = g("diag", "show", "save-log", "check")
+    dg = g("diag", "show", "save-log", "check", "privacy")
     dg["check"].add_argument("--no-save", action="store_true")
     g("versions", "show")
     inn = g("input", "status", "enable", "disable", "pair-start", "pair-cancel", "revoke")
@@ -397,6 +398,8 @@ def main():
         elif a.grp == "diag":
             if a.cmd == "check":
                 out(a, pc_check(not a.no_save))
+            elif a.cmd == "privacy":
+                out(a, netproof.read_report())
             else:
                 out(a, diag.collect() if a.cmd == "show" else diag.save_log_snapshot())
         elif a.grp == "backup":

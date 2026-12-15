@@ -89,6 +89,7 @@ Security audit status (see [SECURITY_AUDIT.md](SECURITY_AUDIT.md)): F-12 (#79), 
 - [ ] Generate reproducible, separately named Arch portable, Debian portable, Debian installer and Pi artifacts with hashes, build provenance and documented dependencies. Verify release signing and update policy before distribution; distinguish CI artifacts from actual published releases.
 - [ ] Document the supported boot modes, install/recovery, LAN/VPN security, node/worker pairing, scoped AI jobs, known limitations and troubleshooting in the manual. Keep the fleet's standalone applications usable without the coordinator.
 - [ ] Coordinate actual app compatibility with DroidCommand-AI, VictorSuite, VictorBots, File-Manager, Victorious Mesh, RustDeskV and Victorious Flash; use authoritative repo status and existing protocols instead of inventing integrations. Keep APK signing/credentials out of Git.
+- [ ] Physically verify the Privacy offline-proof panel on a booted PC: internet stays 0 while offline, and a deliberate outbound connection appears under Internet with destination, protocol, port, user, and program. LAN, mesh, and fleet must not increase the internet count. Software and namespace tests do not close this. See `docs/offline-proof.md`.
 - [ ] Produce a final acceptance report listing each tested OS, device, artifact SHA-256, exact commit, scenario, observed result, known failure, and manual-only steps. Publish only the capabilities supported by evidence.
 
 ## Rules for every contributor and coding agent

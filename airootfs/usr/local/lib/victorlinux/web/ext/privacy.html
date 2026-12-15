@@ -1,0 +1,12 @@
+<section id="t-privacy" data-tab="privacy" data-icon="net" data-label="Privacy">
+ <div class="hero"><div><div class="eyebrow">Offline proof</div><h2 id="pvTitle">Checking this PC.</h2><p id="pvLead">Distinct destinations since boot. Loopback is ignored. Local network, mesh, and fleet stay out of the internet count.</p></div><span class="hero-badge" id="pvBadge">…</span></div>
+ <div class="tiles" id="pvTiles">
+  <div class="tile" id="pvInternet" data-state="warn"><div class="k">Internet</div><div class="v">…</div><div class="sub">outbound</div></div>
+  <div class="tile" id="pvLan" data-state="warn"><div class="k">Local network</div><div class="v">…</div><div class="sub">LAN and link-local</div></div>
+  <div class="tile" id="pvMesh" data-state="warn"><div class="k">Mesh</div><div class="v">…</div><div class="sub">Tailscale ranges</div></div>
+  <div class="tile" id="pvInbound" data-state="warn"><div class="k">Inbound</div><div class="v">…</div><div class="sub">new attempts</div></div>
+ </div>
+ <div class="row"><button class="b s" id="pvRefresh" type="button">Refresh</button></div>
+ <div id="pvTables"></div>
+ <details class="card"><summary>What this count does not claim</summary><ul id="pvLimits"></ul></details>
+</section>

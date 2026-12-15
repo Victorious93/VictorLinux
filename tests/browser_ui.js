@@ -313,6 +313,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
      return {el: el.tagName + '#' + el.id + '.' + el.className, r, g, b, a}; }).filter(c => c.a > 0.3 && c.r > 200 && c.g > 200 && c.b > 200).map(c => c.el));
    assert.deepEqual(light, [], `light background on ${tab}`);
   }
+  await page.locator('[data-t="privacy"]').click();
+  await page.waitForFunction(() => /not proven|Offline is not proven|sampler has not written/i.test(
+    document.getElementById('pvTitle').textContent + ' ' + document.getElementById('pvBadge').textContent));
+  assert.equal(await page.locator('#pvTiles .tile').count(), 4);
+  for (const label of ['Internet', 'Local network', 'Mesh', 'Inbound'])
+    assert.match(await page.locator('#pvTiles').innerText(), new RegExp(label, 'i'));
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 15, 26)');
+  console.log('PASS privacy tab: four groups, no offline claim without a ledger');
   console.log('PASS brand palette (#0B0F1A / #00E5FF / #FF2BD6), no light backgrounds on any tab');
   // Status dashboard: six live tiles (model, backend, API + bind, storage + drives, RAM, VRAM), no loading placeholders left.
   await page.locator('[data-t="dash"]').click();
