@@ -1,14 +1,67 @@
 #!/bin/sh
 # Add the encrypted-VICTORDATA prompt to the Debian live initramfs.
-set -e
+# cryptsetup and blkid may already have been copied by another hook. A missing dm-crypt
+# module (it is built into some kernels) must not fail the image build.
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
-case "$1" in
+case "${1:-}" in
     prereqs) prereqs; exit 0 ;;
 esac
+
+# shellcheck disable=SC1091
 . /usr/share/initramfs-tools/hook-functions
-copy_exec /usr/sbin/cryptsetup /sbin/cryptsetup 2>/dev/null || copy_exec cryptsetup /sbin/cryptsetup
-copy_exec blkid /sbin/blkid
-copy_file script /usr/local/lib/victorlinux/victordata-hook /usr/lib/victorlinux/victordata-hook
-manual_add_modules dm-crypt
+
+if [ -z "${DESTDIR:-}" ]; then
+    echo "E: victordata: DESTDIR is not set" >&2
+    exit 1
+fi
+
+installed() {
+    [ -e "${DESTDIR}$1" ] || [ -e "${DESTDIR}/usr$1" ]
+}
+
+copy_bin() {
+    src=$1
+    dest=$2
+    if installed "$dest"; then
+        return 0
+    fi
+    if [ -x "$src" ]; then
+        copy_exec "$src" "$dest" || true
+    fi
+    installed "$dest"
+}
+
+if ! copy_bin /usr/sbin/cryptsetup /sbin/cryptsetup \
+    && ! copy_bin /sbin/cryptsetup /sbin/cryptsetup; then
+    echo "E: victordata: cryptsetup was not added to the initramfs" >&2
+    exit 1
+fi
+
+if ! installed /sbin/blkid; then
+    if [ -x /usr/sbin/blkid ]; then
+        copy_exec /usr/sbin/blkid /sbin/blkid || true
+    elif [ -x /sbin/blkid ]; then
+        copy_exec /sbin/blkid /sbin/blkid || true
+    fi
+fi
+
+src=/usr/local/lib/victorlinux/victordata-hook
+if [ ! -f "$src" ]; then
+    echo "E: victordata: missing $src" >&2
+    exit 1
+fi
+if ! copy_file script "$src" /usr/lib/victorlinux/victordata-hook; then
+    mkdir -p "${DESTDIR}/usr/lib/victorlinux"
+    cp -a "$src" "${DESTDIR}/usr/lib/victorlinux/victordata-hook"
+fi
+if [ ! -f "${DESTDIR}/usr/lib/victorlinux/victordata-hook" ]; then
+    echo "E: victordata: could not install the boot prompt" >&2
+    exit 1
+fi
+chmod 755 "${DESTDIR}/usr/lib/victorlinux/victordata-hook"
+
+# dm-crypt is a module on some kernels and built-in on others.
+manual_add_modules dm-crypt >/dev/null 2>&1 || true
+manual_add_modules dm-mod >/dev/null 2>&1 || true
 exit 0
