@@ -103,6 +103,7 @@ xz -dc out/pi/VictorLinux-pi-*.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync sta
   `raspi-utils`, `raspberrypi-sys-mods`, `raspi-config`, `rpi-eeprom` and their Pi-only dependencies.
 * Image layout (MBR): p1 FAT32 `bootfs` 512 MiB (`/boot/firmware`), p2 ext4 `rootfs`, p3 ext4 `VICTORDATA` (256 MiB,
   grown to fill the card on first boot by `victor-pi-grow-data`). Built without loop devices (`mke2fs -d`, `mcopy`).
+  The image is plain ext4. `victor-pi-grow-data` resizes partition 3 only while it is still an ext4 filesystem labelled `VICTORDATA`, so leave it unencrypted until that first boot has grown it. After that, `victor-ctl storage encrypt-existing` can encrypt it if you confirm the device and it has free space. With no LUKS `VICTORDATA` attached, the boot passphrase prompt does nothing.
 * Policy changes vs. Raspberry Pi OS: `sshswitch` (SSH via a file on the boot partition), `rpi-resize` and automatic
   `rpi-eeprom-update` are masked. Update the EEPROM yourself with `sudo rpi-eeprom-update -a` when you choose to.
 * Kernels: `kernel_2712.img` (Pi 5, 16K pages) and `kernel8.img` (Pi 4/Zero 2 W) are both installed; the firmware picks.

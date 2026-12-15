@@ -30,6 +30,7 @@ Planner output for an 1800 MiB hybrid image (default options; measured drive siz
 | 20 TB | 18,626.5 GiB | **GPT** | 18,623.7 GiB |
 
 The data partition is formatted ext4 and labelled `VICTORDATA`. ext4 itself can address 1 EiB. Practical limits are those of the drive, the USB bridge, the firmware and the kernel.
+On a **new** stick you can opt in to LUKS2 instead of plain ext4: `write --encrypt --encrypt-confirm 'ENCRYPT /dev/sdX'`. That confirmation has to name the disk you are erasing. The passphrase is typed at the prompt (or, in a test, read from `--passphrase-fd`); it is not written to a file, the command line, or the log. cryptsetup uses argon2id when it supports it. The LUKS label and the ext4 filesystem inside are both `VICTORDATA`. An existing plain `VICTORDATA` is left as it is. Encrypting one later is a separate command, `victor-storage encrypt-existing DEVICE --confirm 'ENCRYPT DEVICE'`, and it refuses when the filesystem does not have enough free space for the header (at least 288 MiB). Boot asks for the passphrase. Enter, or no answer before the timeout, continues as a temporary session and says that nothing will be saved. `victor-storage passphrase` changes it. `victor-storage unlock` opens a volume that was skipped at boot.
 Boot-media creation is not the place to put a 16 TB archive; you can pick `--data-gib N` and keep the rest unallocated, or leave the large drive as a plain data drive and boot from a small stick ([storage.md](storage.md)).
 
 ## Why GPT, and what is preserved

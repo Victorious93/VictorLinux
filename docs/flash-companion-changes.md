@@ -1,6 +1,6 @@
 # Victorious Flash: companion changes still needed
 
-The [Victorious Flash source and design audit](https://github.com/Victorious93/victorious-flash/blob/main/docs/design/victorlinux-integration.md) documents the current baseline: desktop and Android OTG are raw writers; neither adds a `VICTORDATA` partition today. The proposed opt-in persistent layout below is not implemented. For persistent VictorLinux boot media, use the native tools listed in the [boot checklist](BOOT_CHECKLIST.md).
+The [Victorious Flash source and design audit](https://github.com/Victorious93/victorious-flash/blob/main/docs/design/victorlinux-integration.md) documents the current baseline: desktop and Android OTG are raw writers; neither adds a `VICTORDATA` partition today, encrypted or not. A phone-hosted read-only ISO has no data partition and does not ask for a VICTORDATA passphrase. The proposed opt-in persistent layout below is not implemented. For a persistent stick, including an opt-in LUKS2 `VICTORDATA`, use the native tools listed in the [boot checklist](BOOT_CHECKLIST.md).
 
 | # | Change | Why |
 |---|---|---|

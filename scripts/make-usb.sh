@@ -4,6 +4,8 @@
 #   scripts/make-usb.sh list
 #   scripts/make-usb.sh plan  --iso out/X.iso --device /dev/sdX
 #   scripts/make-usb.sh write --iso out/X.iso --device /dev/sdX --confirm-serial SERIAL [--layout raw|ventoy] [--ventoy DIR]
+#                       [--encrypt --encrypt-confirm 'ENCRYPT /dev/sdX']
+#                       (--encrypt-data and --confirm-encrypt are the same flags)
 #   scripts/make-usb.sh verify --iso out/X.iso --device /dev/sdX                    (read-only check of a written stick)
 #   scripts/make-usb.sh update --iso out/NEW.iso --device /dev/sdX --confirm-serial SERIAL
 #                       (raw layout: new OS image, VICTORDATA kept in place; refuses if the new image would reach the data)
@@ -41,8 +43,12 @@ EFI_MIB=32          # Ventoy's EFI partition
 HEADROOM_MIB=1024   # unallocated space deliberately left at the end of the drive
 MIN_DATA_GIB=8
 repo=$(cd "$(dirname "$0")/.." && pwd)
+crypt_py="$repo/airootfs/usr/local/lib/victorlinux/victordatacrypt.py"
+encrypt=0
+encrypt_confirm=""
+passphrase_fd=""
 
-die() { echo "ERROR: $*" >&2; exit 1; }
+die() { unset VICTOR_DATA_PASS; echo "ERROR: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing tool: $1"; }
 
 # --- identity & safety ------------------------------------------------------------------
@@ -98,51 +104,45 @@ cmd_list() {
 
 # --- raw hybrid layout helpers ---------------------------------------------------------------
 layout_py="$repo/scripts/victor_layout.py"
-crypt_py="$repo/airootfs/usr/local/lib/victorlinux/victordatacrypt.py"
-encrypt_data=0; confirm_encrypt=""; passphrase_fd=""; data_pass=""
+table_opt=auto; data_gib=""; reserve_mib=1024; min_data_gib=2; allow_mbr_cap=0; headroom_mib=2048
 
 # --- encrypted VICTORDATA (opt-in) ---------------------------------------------------------
-collect_encryption() {   # BEFORE anything is erased: typed confirmation naming the device, then the passphrase
-  (( encrypt_data )) || return 0
-  need cryptsetup; need python3
-  local want="ENCRYPT $device" again=""
-  if [[ -z "$confirm_encrypt" && -r /dev/tty ]]; then
-    printf 'The data partition on %s will be FORMATTED as encrypted VICTORDATA (LUKS2).\nType exactly  %s  to continue: ' "$device" "$want" >/dev/tty
-    IFS= read -r confirm_encrypt </dev/tty || true
-  fi
-  [[ "$confirm_encrypt" == "$want" ]] || die "encryption not confirmed: type exactly '$want' (or pass --confirm-encrypt '$want'). Nothing written."
+read_new_passphrase() {   # interactive only. Held in memory until format, then unset. Never printed.
+  set +x
+  local p1 p2
+  IFS= read -r -s -p "New passphrase for encrypted VICTORDATA (at least 8 characters): " p1 || die "no passphrase. Nothing written."
+  printf '\n' >&2
+  IFS= read -r -s -p "Type it again: " p2 || die "no passphrase. Nothing written."
+  printf '\n' >&2
+  [[ "$p1" == "$p2" ]] || die "The two passphrases do not match. Nothing written."
+  [[ ${#p1} -ge 8 && ${#p1} -le 512 ]] || die "Passphrase must be 8 to 512 characters. Nothing written."
+  VICTOR_DATA_PASS=$p1
+  unset p1 p2
+}
+
+format_data_partition() {   # $1 partition node that THIS script just created on $device. $2 arch|none
+  local part=$1 tree=$2 parent
+  parent=$(lsblk -no PKNAME "$part" 2>/dev/null | head -n1 | tr -d ' ')
+  [[ -n "$parent" && "$parent" == "$(basename "$(readlink -f "$device")")" ]] \
+    || die "$part is not a partition of $device. Refusing to encrypt anything else."
+  echo "Encrypting only $part (the new VICTORDATA partition on $device). No other drive is touched."
+  local rc=0
   if [[ -n "$passphrase_fd" ]]; then
-    IFS= read -r -u "$passphrase_fd" data_pass || [[ -n "$data_pass" ]] || die "no passphrase on fd $passphrase_fd"
+    python3 "$crypt_py" format --device "$part" --confirm "ENCRYPT $part" --tree "$tree" --passphrase-fd "$passphrase_fd" || rc=$?
   else
-    [[ -r /dev/tty ]] || die "no terminal to ask for the passphrase (use --passphrase-fd N)"
-    printf 'New passphrase for the encrypted VICTORDATA (at least 8 characters): ' >/dev/tty
-    IFS= read -rs data_pass </dev/tty || true; echo >/dev/tty
-    printf 'Type it again: ' >/dev/tty
-    IFS= read -rs again </dev/tty || true; echo >/dev/tty
-    [[ "$data_pass" == "$again" ]] || { data_pass=""; die "the two passphrases do not match. Nothing written."; }
-    again=""
+    printf '%s' "$VICTOR_DATA_PASS" | python3 "$crypt_py" format --device "$part" --confirm "ENCRYPT $part" --tree "$tree" --passphrase-fd 0 || rc=$?
+    unset VICTOR_DATA_PASS
   fi
-  (( ${#data_pass} >= 8 )) || { data_pass=""; die "passphrase too short (at least 8 characters). Nothing written."; }
-  echo "Encrypted VICTORDATA confirmed for $device (passphrase kept in memory only)."
+  (( rc == 0 )) || die "encryption of $part failed. It was not formatted as plain ext4. Nothing else was touched."
 }
 
-format_data() {   # partition -> ext4 VICTORDATA (plain) or LUKS2 + ext4 VICTORDATA, with the data tree
-  local part=$1
-  if (( encrypt_data )); then
-    python3 "$crypt_py" format --device "$part" --confirm "ENCRYPT $part" --passphrase-fd 3 --tree arch 3< <(printf '%s' "$data_pass") \
-      || { data_pass=""; die "creating the encrypted data partition failed"; }
-    data_pass=""
-    return
+data_kind_words() {
+  if (( encrypt )); then
+    printf "%s" "LUKS2 encrypted 'VICTORDATA' (argon2id where cryptsetup supports it; ext4 inside)"
+  else
+    printf "%s" "ext4 'VICTORDATA'"
   fi
-  mkfs.ext4 -q -F -L VICTORDATA -m 0 -E lazy_itable_init=1 "$part"
-  local mnt; mnt=$(mktemp -d); mount "$part" "$mnt"
-  mkdir -p "$mnt/victorlinux"/{models,chats,config,images,outputs,documents,logs,server}
-  chown -R 1000:1000 "$mnt/victorlinux"; chmod 700 "$mnt/victorlinux/config"
-  sync; umount "$mnt"; rmdir "$mnt"
 }
-
-data_desc() { if (( encrypt_data )); then echo "LUKS2 (argon2id) + ext4 'VICTORDATA', encrypted"; else echo "ext4 'VICTORDATA'"; fi; }
-table_opt=auto; data_gib=""; reserve_mib=1024; min_data_gib=2; allow_mbr_cap=0; headroom_mib=2048
 
 layout_args() {
   local a=(--iso "$1" --device "$2" --table "$table_opt" --reserve-mib "$reserve_mib" --min-data-gib "$min_data_gib" --image-headroom-mib "$headroom_mib")
@@ -193,7 +193,7 @@ ISO    : $iso ($(stat -c %s "$iso") bytes)
 Layout (raw hybrid ISO, partition table: $plan_table):
   -  ISO9660 hybrid image + its own EFI partition   ($(( plan_image_end / 1048576 )) MiB, partition table of the image kept as is)
   -  ${headroom_mib} MiB free after the image for future in-place updates (\`update\` keeps VICTORDATA where it is)
-  +  $(data_desc)  LBA $plan_start..$plan_end  $(python3 -c "print(f'{$plan_data_bytes/2**30:.2f}')") GiB  persistent: models, chats, settings, images, outputs, documents, logs
+  +  $(data_kind_words)  LBA $plan_start..$plan_end  $(python3 -c "print(f'{$plan_data_bytes/2**30:.2f}')") GiB  persistent: models, chats, settings, images, outputs, documents, logs
   -  unallocated $(python3 -c "print(f'{$plan_unalloc/2**30:.2f}')") GiB left free on purpose$( [[ "$plan_table" == gpt ]] && echo ' (plus the backup GPT at the end of the drive)' )
 ${plan_note}Plan check: all offsets are validated with 64-bit arithmetic against the measured device size before anything is written.
 The partition table is intentionally changed, so the drive is NOT byte-identical to the ISO; the ISO payload is verified separately.
@@ -208,7 +208,7 @@ ISO    : $iso ($(stat -c %s "$iso") bytes)
 Layout (GPT, Ventoy $VENTOY_VERSION):
   1  exFAT  'Ventoy'   $(( p1_mib / 1024 )) GiB   holds the ISO (and any other ISOs you add)
   2  FAT    'VTOYEFI'  $EFI_MIB MiB     Ventoy boot/EFI
-  3  $(data_desc) $(( data_mib / 1024 )) GiB   persistent: models, chats, settings, images, outputs, documents, logs
+  3  $(data_kind_words) $(( data_mib / 1024 )) GiB   persistent: models, chats, settings, images, outputs, documents, logs
   -  unallocated  ~$(( HEADROOM_MIB / 1024 )) GiB   left free on purpose (wear levelling / future repartitioning)
 Marketed vs real capacity: the plan uses the measured byte size above, not the label on the box.
 PLAN
@@ -250,7 +250,15 @@ write_raw() {
          [[ -r "$sp" && "$(cat "$sp")" == "$plan_start" ]] && echo "/dev/$(basename "$(dirname "$sp")")"
        done | head -n1)
   [[ -n "$p3" && -b "$p3" ]] || die "data partition did not appear after the table write"
-  format_data "$p3"
+  if (( encrypt )); then
+    format_data_partition "$p3" arch
+  else
+    mkfs.ext4 -q -F -L VICTORDATA -m 0 -E lazy_itable_init=1 "$p3"
+    local mnt; mnt=$(mktemp -d); mount "$p3" "$mnt"
+    mkdir -p "$mnt/victorlinux"/{models,chats,config,images,outputs,documents,logs,server}
+    chown -R 1000:1000 "$mnt/victorlinux"; chmod 700 "$mnt/victorlinux/config"
+    sync; umount "$mnt"; rmdir "$mnt"
+  fi
   sync; blockdev --flushbufs "$device"
   echo; echo "=== Result ==="; lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID "$device"
   echo "Done. ISO verified by read-back; drive is unmounted and safe to remove."
@@ -265,8 +273,20 @@ cmd_write() {
   [[ "$confirm_serial" == "$serial" ]] || die "serial mismatch: you approved '$confirm_serial' but $device reports '$serial'. Nothing written."
   [[ -f "$iso.sha256" ]] || die "missing $iso.sha256"
   ( cd "$(dirname "$iso")" && sha256sum -c "$(basename "$iso").sha256" ) || die "ISO checksum does not match its .sha256"
+  if (( encrypt )); then
+    if [[ -z "$encrypt_confirm" && -r /dev/tty ]]; then
+      printf 'The data partition on %s will be FORMATTED as encrypted VICTORDATA (LUKS2).\nType exactly  ENCRYPT %s  to continue: ' "$device" "$device" >/dev/tty
+      IFS= read -r encrypt_confirm </dev/tty || true
+    fi
+    [[ "$encrypt_confirm" == "ENCRYPT $device" ]] || die "Encryption formats the new VICTORDATA partition on $device and nothing else. Pass --encrypt-confirm 'ENCRYPT $device'. Nothing written."
+    need cryptsetup
+    need python3
+    [[ -f "$crypt_py" ]] || die "missing $crypt_py"
+  fi
   show_plan "$iso" "$device"
-  collect_encryption
+  if (( encrypt )) && [[ -z "$passphrase_fd" ]]; then
+    read_new_passphrase
+  fi
   local sig_before; sig_before="$(dev_field "$device" MODEL)|$serial|$(dev_bytes "$device")"
 
   if [[ "$layout_kind" == raw ]]; then write_raw; return; fi
@@ -292,7 +312,11 @@ cmd_write() {
   local p; p() { if [[ "$device" == *[0-9] ]]; then echo "${device}p$1"; else echo "${device}$1"; fi; }
   sgdisk -n "3:0:+${data_mib}M" -t 3:8300 -c 3:VICTORDATA "$device"
   partprobe "$device" 2>/dev/null || true; udevadm settle --timeout=20 2>/dev/null || true; sleep 2
-  format_data "$(p 3)"
+  if (( encrypt )); then
+    format_data_partition "$(p 3)" arch
+  else
+    mkfs.ext4 -q -F -L VICTORDATA -m 0 -E lazy_itable_init=1 "$(p 3)"
+  fi
 
   # copy ISO to the Ventoy partition and verify it
   local mnt; mnt=$(mktemp -d)
@@ -301,6 +325,13 @@ cmd_write() {
   cp "$iso" "$mnt/"; cp "$iso.sha256" "$mnt/" ; sync
   ( cd "$mnt" && sha256sum -c "$(basename "$iso").sha256" ) || { umount "$mnt"; die "copied ISO FAILED checksum verification"; }
   umount "$mnt"; rmdir "$mnt"
+  # initialise the data tree so first boot finds it ready. An encrypted partition already has the tree inside LUKS.
+  if (( ! encrypt )); then
+    mnt=$(mktemp -d); mount "$(p 3)" "$mnt"
+    mkdir -p "$mnt/victorlinux"/{models,chats,config,images,outputs,documents,logs,server}
+    chown -R 1000:1000 "$mnt/victorlinux"; chmod 700 "$mnt/victorlinux/config"
+    sync; umount "$mnt"; rmdir "$mnt"
+  fi
   sync; blockdev --flushbufs "$device"
   echo; echo "=== Result ==="; sgdisk -p "$device"; lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID "$device"
   echo "Done. ISO verified on the drive; drive is unmounted and safe to remove."
@@ -331,15 +362,17 @@ cmd_verify() {   # read-only: never writes, never mounts read-write
     part=$(data_part_dev "$device" "$start")
     echo "OK    data partition entry ($(sed -n 's/^TABLE=//p' <<<"$cur"), starts at sector $start)"
     if [[ -n "$part" ]]; then
-      local label; label=$(blkid -o value -s LABEL "$part" 2>/dev/null || true)
-      [[ -n "$label" ]] || label=$(blkid -p -o value -s LABEL "$part" 2>/dev/null || true)
-      [[ "$label" == VICTORDATA || "$label" == TORIDATA ]] && echo "OK    $part is labelled $label" || { echo "FAIL  $part label is '$label', expected VICTORDATA"; fail=1; }
-      if [[ "$(blkid -p -o value -s TYPE "$part" 2>/dev/null || true)" == crypto_LUKS ]]; then
-        if cryptsetup isLuks "$part" 2>/dev/null; then echo "OK    $part is encrypted (LUKS); filesystem check skipped (verify never unlocks it)"
-        else echo "FAIL  $part claims LUKS but cryptsetup cannot read its header"; fail=1; fi
-      elif lsblk -nro MOUNTPOINTS "$part" | grep -q '[^[:space:]]'; then echo "SKIP  $part is mounted; filesystem check skipped"
-      elif e2fsck -n "$part" >/dev/null 2>&1; then echo "OK    filesystem check (read-only) passed"
-      else echo "FAIL  filesystem check (read-only) reported problems: run e2fsck on $part"; fail=1; fi
+      local label fstype
+      label=$(blkid -p -o value -s LABEL "$part" 2>/dev/null || true)
+      fstype=$(blkid -p -o value -s TYPE "$part" 2>/dev/null || true)
+      if [[ "$fstype" == crypto_LUKS && ( "$label" == VICTORDATA || "$label" == TORIDATA ) ]]; then
+        echo "OK    $part is encrypted LUKS2 labelled $label (filesystem check needs the passphrase and was not run)"
+      elif [[ "$label" == VICTORDATA || "$label" == TORIDATA ]]; then
+        echo "OK    $part is labelled $label"
+        if lsblk -nro MOUNTPOINTS "$part" | grep -q '[^[:space:]]'; then echo "SKIP  $part is mounted; filesystem check skipped"
+        elif e2fsck -n "$part" >/dev/null 2>&1; then echo "OK    filesystem check (read-only) passed"
+        else echo "FAIL  filesystem check (read-only) reported problems: run e2fsck on $part"; fail=1; fi
+      else echo "FAIL  $part label is '$label', expected VICTORDATA"; fail=1; fi
     else echo "WARN  partition node for sector $start not found (run partprobe)"; fi
   else echo "FAIL  no VICTORDATA partition entry found"; fail=1; fi
   (( fail == 0 )) && echo "Verified: nothing was written." || die "verification failed (nothing was written)"
@@ -405,10 +438,10 @@ while [[ $# -gt 0 ]]; do
     --keep-start) keep_start=$2; shift 2; [[ "$keep_start" =~ ^[0-9]+$ ]] || die "--keep-start must be a sector number";;
     --keep-len) keep_len=$2; shift 2; [[ "$keep_len" =~ ^[0-9]+$ ]] || die "--keep-len must be a sector count";;
     --keep-table) keep_table=$2; shift 2; [[ "$keep_table" == mbr || "$keep_table" == gpt ]] || die "--keep-table must be mbr or gpt";;
-    --encrypt-data) encrypt_data=1; shift;;
-    --confirm-encrypt) confirm_encrypt=$2; shift 2;;
-    --passphrase-fd) passphrase_fd=$2; shift 2; [[ "$passphrase_fd" =~ ^[0-9]+$ ]] || die "--passphrase-fd must be a number";;
     --layout) layout_kind=$2; shift 2; [[ "$layout_kind" == raw || "$layout_kind" == ventoy ]] || die "--layout must be raw or ventoy";;
+    --encrypt|--encrypt-data) encrypt=1; shift;;
+    --encrypt-confirm|--confirm-encrypt) encrypt_confirm=$2; shift 2;;
+    --passphrase-fd) passphrase_fd=$2; shift 2; [[ "$passphrase_fd" =~ ^[0-9]+$ ]] || die "--passphrase-fd must be a number";;
     *) die "unknown argument $1";;
   esac
 done

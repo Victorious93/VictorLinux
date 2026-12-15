@@ -6,6 +6,8 @@
   arch_vm_test.py bootloader ISO OUTDIR  # BIOS (syslinux) + UEFI (systemd-boot) menus drawn from the real ISO
   arch_vm_test.py full ISO MODEL.gguf OUTDIR  # offline chat, authentication and a reboot after a USB update
 
+    arch_vm_test.py encrypted ISO OUTDIR  # LUKS VICTORDATA: skip falls back to a temporary session, then a passphrase unlocks it
+
 The smoke boot adds TEST-ONLY kernel arguments (serial console, systemd debug shell on ttyS1). They are not part of
 the shipped boot entries. This is a VM boot, NOT a real-hardware boot: no Secure Boot, real GPUs, or physical drives.
 Requires root, qemu-system-x86_64, xorriso, e2fsprogs, OVMF (UEFI).
@@ -15,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "debian-edition", "tests"))
 import vm_test  # noqa: E402  (shared harness)
-from vm_test import VM, RESULTS, rec, accel_args, make_data_disk  # noqa: E402
+from vm_test import VM, RESULTS, rec, accel_args, make_data_disk, make_encrypted_data_disk  # noqa: E402
 
 CC_PORT = 8787
 REPO = Path(__file__).resolve().parents[1]
@@ -24,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 class ArchVM(VM):
     """Same driver as the Debian VM, but with archiso boot arguments."""
 
-    def __init__(self, iso, workdir, name, disks=(), mem=4096, kernel=None, boot_disk=None, boot_options=None):
+    def __init__(self, iso, workdir, name, disks=(), mem=4096, kernel=None, boot_disk=None, boot_options=None, extra_append=""):
         self.w, self.name, self.iso = workdir, name, iso
         self.sock = f"{workdir}/{name}.shell.sock"; self.qmp = f"{workdir}/{name}.qmp"
         self.console = f"{workdir}/{name}.console.log"
@@ -35,6 +37,8 @@ class ArchVM(VM):
             raise ValueError("The USB lifecycle needs the boot options from the built ISO")
         ap = (boot_options or f"archisobasedir={install_dir} archisodevice=/dev/sr0 cow_spacesize=2G")
         ap += " console=tty0 console=ttyS0 systemd.debug_shell=/dev/ttyS1"
+        if extra_append:
+            ap += " " + extra_append
         cmd = ["qemu-system-x86_64", *accel_args(), "-machine", "q35", "-cpu", "max", "-smp", "4", "-m", str(mem), "-display", "none", "-vga", "std",
                "-kernel", k, "-initrd", i, "-append", ap,
                "-netdev", "user,id=n0,restrict=on", "-device", "virtio-net-pci,netdev=n0",
@@ -269,11 +273,47 @@ def full(iso, model, out):
     return 0 if RESULTS and all(r["ok"] for r in RESULTS) else 1
 
 
+def encrypted(iso, out):
+    """Boot with an encrypted VICTORDATA disk. Skipping the passphrase is a temporary session; unlocking keeps the files."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    w = out / "vm-enc"
+    w.mkdir(parents=True, exist_ok=True)
+    kern = extract_kernel(iso, str(w / "k"))
+    disk = w / "luks.img"
+    make_encrypted_data_disk(str(disk))
+    secret = vm_test.FIXTURE_PASS.decode()
+    vm = ArchVM(iso, str(w), "encrypted", disks=[(str(disk), False)], kernel=kern, mem=2048,
+                extra_append="victordata.timeout=2")
+    try:
+        vm.connect()
+        _rc, o = vm.sh(vm_test.encrypted_session_script("/run/victor/persist.json"), 120)
+        rec("skip or timeout is a temporary session with no persistence",
+            any(s in o for s in ("timeout", "skipped", "failed")) and "TEMPORARY SESSION" in o, o[:500])
+        rc, o = vm.sh(f"printf '%s' {shlex.quote(secret)} | /usr/local/bin/victor-datacrypt unlock --passphrase-fd 0", 180)
+        rec("the passphrase unlocks VICTORDATA", rc == 0 and "Not unlocked" not in o, o[:400])
+        _rc, o = vm.sh("cat /mnt/victordata/marker.txt; echo; cat /run/victor/persist.json")
+        rec("the file written before boot is on the unlocked partition", "encrypted-marker" in o and '"mode": "persistent"' in o, o[:400])
+        _rc, o = vm.sh("journalctl -b --no-pager -o cat | grep -F " + shlex.quote(secret) + " && echo LEAKED || echo clean")
+        rec("the passphrase is not in the journal", "LEAKED" not in o and "clean" in o.split(), o[:200])
+        console = open(vm.console, errors="replace").read()
+        rec("the passphrase is not on the boot console", secret not in console)
+    except Exception as e:
+        rec("encrypted Arch boot completed", False, e)
+    finally:
+        vm.poweroff()
+    (out / "encrypted-report.json").write_text(json.dumps(RESULTS, indent=2) + "\n")
+    print(f"RESULT pass={sum(r['ok'] for r in RESULTS)} fail={sum(not r['ok'] for r in RESULTS)}")
+    return 0 if RESULTS and all(r["ok"] for r in RESULTS) else 1
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "smoke":
         sys.exit(smoke(sys.argv[2], sys.argv[3]))
     if len(sys.argv) == 4 and sys.argv[1] == "bootloader":
         sys.exit(vm_test.bootloader(sys.argv[2], sys.argv[3]))
+    if len(sys.argv) == 4 and sys.argv[1] == "encrypted":
+        sys.exit(encrypted(sys.argv[2], sys.argv[3]))
     if len(sys.argv) == 5 and sys.argv[1] == "full":
         sys.exit(full(sys.argv[2], sys.argv[3], sys.argv[4]))
     sys.exit(__doc__)

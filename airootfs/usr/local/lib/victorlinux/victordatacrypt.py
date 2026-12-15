@@ -22,11 +22,13 @@ CLI (root): victor-datacrypt status|console|unlock|lock|change-passphrase|format
 import argparse
 import json
 import os
+import re
 import select
 import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 
 LABEL = "VICTORDATA"
@@ -39,6 +41,9 @@ MAX_PASSPHRASE = 512
 HEADER_MIB = 32                      # space given to the LUKS2 header by an in-place migration (cryptsetup's own advice)
 MIGRATE_MIN_FREE = 256 * 1024 * 1024  # free space the filesystem must keep beyond the header before it is shrunk
 BOOT_MOUNTS = ("/run/archiso/bootmnt", "/run/archiso/copytoram", "/run/live/medium", "/run/initramfs/live")
+SYSTEM_MOUNTS = ("/", "/usr", "/boot", "/home", "/var", "/var/tmp", "/tmp")
+DEV_RE = re.compile(r"^/dev/[A-Za-z0-9_./-]+$")
+DECIDED = ("unlocked", "skipped", "timeout", "failed", "ambiguous")
 ARCH_TREE = ("models", "chats", "config", "images", "outputs", "documents", "logs", "server")
 STATE_KEYS = ("state", "device", "uuid", "mapper", "message", "time")
 
@@ -181,24 +186,49 @@ def run(cmd, data=None, timeout=600, pass_fds=()):
     return p
 
 
-def _err(p):
-    return (p.stderr or b"").decode(errors="replace").strip()[-400:] or f"exit status {p.returncode}"
+def _err(p, secret=None):
+    text = (p.stderr or b"").decode(errors="replace").strip()[-400:] or f"exit status {p.returncode}"
+    if secret:
+        text = text.replace(secret, "[redacted]")
+    return text
 
 
 def pbkdf():
     return pbkdf_from_help(run(["cryptsetup", "--help"], timeout=30).stdout.decode(errors="replace"))
 
 
-def boot_devices():
+def _mount_sources(mounts):
     devs = set()
-    for mp in BOOT_MOUNTS:
-        if not os.path.ismount(mp):
-            continue
+    for mp in mounts:
         p = run(["findmnt", "-n", "-o", "SOURCE", "--target", mp], timeout=15)
         src = p.stdout.decode().strip()
         if p.returncode == 0 and src.startswith("/dev/"):
             devs.add(os.path.realpath(src))
     return devs
+
+
+def boot_devices():
+    return _mount_sources(BOOT_MOUNTS)
+
+
+def system_disks():
+    """Whole disks that hold the running system. Never a format or migration target."""
+    return _mount_sources(SYSTEM_MOUNTS)
+
+
+def cmdline_timeout(default):
+    try:
+        text = open("/proc/cmdline").read()
+    except OSError:
+        return default
+    match = re.search(r"(?:^|\s)victordata\.timeout=(\d+)", text)
+    return int(match.group(1)) if match else default
+
+
+def check_device_path(device):
+    if not isinstance(device, str) or not DEV_RE.match(device) or ".." in device.split("/"):
+        raise CryptError("Device path must name one node under /dev, with no '..'.")
+    return device
 
 
 def lsblk():
@@ -207,7 +237,7 @@ def lsblk():
         raise CryptError("lsblk failed: " + _err(p))
     devs = flatten(json.loads(p.stdout.decode()))
     for d in devs:   # early boot: the udev database may still be empty, so probe the device itself
-        if d.get("fstype") or d.get("children") or d.get("type") not in ("part", "disk", "loop"):
+        if d.get("fstype") or d.get("children") or d.get("type") not in ("part", "disk", "loop", "crypt"):
             continue
         b = run(["blkid", "-p", "-o", "export", d.get("path") or ""], timeout=15)
         if b.returncode == 0:
@@ -218,7 +248,12 @@ def lsblk():
 
 
 def candidates():
-    return encrypted_candidates(lsblk(), boot_devices())
+    """Encrypted VICTORDATA partitions, including one on the stick the system booted from.
+
+    Formatting that stick is refused separately. Discovery must still see it, or the boot
+    passphrase prompt would never find the data partition that lives beside the live image.
+    """
+    return encrypted_candidates(lsblk(), ())
 
 
 def read_state():
@@ -256,7 +291,7 @@ def open_device(device, passphrase, name=MAPPER):
     if p.returncode == 2:
         return None
     if p.returncode != 0:
-        raise CryptError("Unlock failed: " + _err(p))
+        raise CryptError("Unlock failed: " + _err(p, passphrase))
     run(["udevadm", "settle", "--timeout=10"], timeout=20)
     return f"/dev/mapper/{name}"
 
@@ -271,7 +306,7 @@ def luks_format(device, passphrase):
     check_passphrase(passphrase)
     p = run(format_cmd(device, pbkdf()), data=passphrase.encode(), timeout=600)
     if p.returncode != 0:
-        raise CryptError("luksFormat failed: " + _err(p))
+        raise CryptError("luksFormat failed: " + _err(p, passphrase))
 
 
 def change_passphrase(device, old, new):
@@ -298,7 +333,7 @@ def change_passphrase(device, old, new):
     if p.returncode == 2:
         raise CryptError("The current passphrase is wrong. Nothing was changed.")
     if p.returncode != 0:
-        raise CryptError("Changing the passphrase failed: " + _err(p))
+        raise CryptError("Changing the passphrase failed: " + _err(p, new))
 
 
 def dump(device):
@@ -326,16 +361,21 @@ def mounted(path):
 
 
 def require_safe_target(device):
+    """Refuse anything except the one named block device, and never the running system."""
+    check_device_path(device)
     try:
         if not stat.S_ISBLK(os.stat(device).st_mode):
             raise CryptError(f"{device} is not a block device.")
     except FileNotFoundError:
         raise CryptError(f"{device} does not exist.")
     real = os.path.realpath(device)
-    boot = boot_devices()
-    chain = run(["lsblk", "-nso", "PATH", real], timeout=15).stdout.decode().split()
-    if real in boot or any(os.path.realpath(c) in boot for c in chain):
-        raise CryptError(f"{device} is (on) the live boot medium. Refusing.")
+    if not real.startswith("/dev/"):
+        raise CryptError(f"{device} does not resolve under /dev. Nothing was changed.")
+    forbidden = boot_devices() | system_disks()
+    chain = [real]
+    chain += [os.path.realpath(c) for c in run(["lsblk", "-nso", "PATH", real], timeout=15).stdout.decode().split()]
+    if any(c in forbidden for c in chain):
+        raise CryptError(f"{device} is on the running system or the live boot medium. Refusing. Nothing was changed.")
     if mounted(real):
         raise CryptError(f"{device} is mounted. Unmount it first; nothing was changed.")
 
@@ -351,15 +391,14 @@ def read_secret(prompt, timeout=None, fin=None, fout=None):
     fd = fin.fileno()
     old = None
     if os.isatty(fd):
-        import termios
         old = termios.tcgetattr(fd)
         new = termios.tcgetattr(fd)
         new[3] &= ~termios.ECHO
         termios.tcsetattr(fd, termios.TCSAFLUSH, new)
     try:
         if timeout is not None:
-            r, _, _ = select.select([fd], [], [], timeout)
-            if not r:
+            ready, _, _ = select.select([fd], [], [], timeout)
+            if not ready:
                 return None
         line = fin.readline()
         if line == "":
@@ -367,7 +406,6 @@ def read_secret(prompt, timeout=None, fin=None, fout=None):
         return line.rstrip("\r\n")
     finally:
         if old is not None:
-            import termios
             termios.tcsetattr(fd, termios.TCSAFLUSH, old)
         fout.write("\n")
         fout.flush()
@@ -465,8 +503,25 @@ def unlock_interactive(c, tries, timeout, fin=None, fout=None):
     return "failed"
 
 
+def open_console():
+    """The physical console, opened only when there is actually a question to ask."""
+    for path in ("/dev/tty1", "/dev/console"):
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+        except OSError:
+            continue
+        return os.fdopen(fd, "r+", buffering=1)
+    return None
+
+
 def cmd_console(args):
-    """Boot prompt on the physical console. Never fails the boot."""
+    """Boot prompt on the physical console. Never fails the boot.
+
+    If the initramfs hook already recorded a decision in /run, this does not ask again.
+    """
+    prior = read_state()
+    if prior.get("state") in DECIDED and not args.force:
+        return 0
     try:
         cs = candidates()
     except CryptError as e:
@@ -483,17 +538,28 @@ def cmd_console(args):
         print("Several encrypted VICTORDATA drives are attached; not guessing. Using a temporary session.", file=sys.stderr)
         return 0
     c = locked[0]
-    sys.stderr.write(f"\n{CYAN}VictorLinux{RESET}: your data partition is {MAGENTA}encrypted{RESET}.\n")
+    con = open_console()
+    fin = fout = con
+    timeout = cmdline_timeout(args.timeout)
     try:
-        res = unlock_interactive(c, args.tries, args.timeout)
-    except CryptError as e:
-        sys.stderr.write(str(e) + "\n")
-        res = "failed"
-    write_state(state=res, device=c["path"], uuid=c["uuid"], mapper=f"/dev/mapper/{MAPPER}" if res == "unlocked" else None)
-    sys.stderr.write({"unlocked": f"{CYAN}Unlocked.{RESET} Your data will be used.\n",
-                      "skipped": "Skipped. Temporary session: nothing will be saved.\n",
-                      "timeout": "No answer. Temporary session: nothing will be saved.\n",
-                      "failed": "Not unlocked. Temporary session: nothing will be saved.\n"}[res])
+        (fout or sys.stderr).write(f"\n{CYAN}VictorLinux{RESET}: your data partition is {MAGENTA}encrypted{RESET}.\n")
+        try:
+            res = unlock_interactive(c, args.tries, timeout, fin, fout)
+        except CryptError as e:
+            (fout or sys.stderr).write(str(e) + "\n")
+            res = "failed"
+        write_state(state=res, device=c["path"], uuid=c["uuid"], mapper=f"/dev/mapper/{MAPPER}" if res == "unlocked" else None,
+                    message={"unlocked": "Encrypted VICTORDATA unlocked.",
+                             "skipped": "Passphrase skipped. Temporary session: nothing will be saved.",
+                             "timeout": "No passphrase entered. Temporary session: nothing will be saved.",
+                             "failed": "Passphrase not accepted. Temporary session: nothing will be saved."}[res])
+        (fout or sys.stderr).write({"unlocked": f"{CYAN}Unlocked.{RESET} Your data will be used.\n",
+                                    "skipped": "Skipped. Temporary session: nothing will be saved.\n",
+                                    "timeout": "No answer. Temporary session: nothing will be saved.\n",
+                                    "failed": "Not unlocked. Temporary session: nothing will be saved.\n"}[res])
+    finally:
+        if con is not None:
+            con.close()
     return 0
 
 
@@ -504,7 +570,13 @@ def cmd_unlock(args):
         return 0
     if len(cs) > 1:
         raise CryptError("Several encrypted VICTORDATA partitions are attached; pick one with --device.")
-    res = unlock_interactive(cs[0], args.tries, None)
+    if args.passphrase_fd is not None:
+        pw = passphrase_from_fd(args.passphrase_fd)
+        opened = open_device(cs[0]["path"], pw)
+        del pw
+        res = "unlocked" if opened else "failed"
+    else:
+        res = unlock_interactive(cs[0], args.tries, None)
     if res != "unlocked":
         print("Not unlocked; nothing changed.")
         return 1
@@ -571,6 +643,7 @@ def mkfs_and_tree(mapper, tree, uid):
 
 def cmd_format(args):
     """Turn a NEW, empty data partition into LUKS2 + ext4 VICTORDATA. Called by the stick-creation tools."""
+    check_device_path(args.device)
     check_confirmation(args.confirm, args.device)
     require_safe_target(args.device)
     pw = new_passphrase(args)
@@ -606,6 +679,7 @@ def fs_sizes(device):
 def cmd_migrate(args):
     """Encrypt an EXISTING unencrypted VICTORDATA in place (explicit, separate, needs free space). Back up first."""
     dev = args.device
+    check_device_path(dev)
     check_confirmation(args.confirm, dev)
     require_safe_target(dev)
     b = run(["blkid", "-p", "-o", "export", dev], timeout=30)
@@ -630,7 +704,7 @@ def cmd_migrate(args):
           f"'cryptsetup reencrypt --resume-only {dev}' with the same passphrase.", file=sys.stderr)
     p = run(migrate_cmd(dev, pbkdf()), data=pw.encode(), timeout=None)
     if p.returncode != 0:
-        raise CryptError("In-place encryption failed: " + _err(p) + f". Try: cryptsetup reencrypt --resume-only {dev}")
+        raise CryptError("In-place encryption failed: " + _err(p, pw) + f". Try: cryptsetup reencrypt --resume-only {dev}")
     name = f"victordata-mig-{os.getpid()}"
     m = open_device(dev, pw, name)
     del pw
@@ -658,10 +732,12 @@ def main(argv=None):
     s = sub.add_parser("console", help="boot prompt on the physical console (used by the boot service)")
     s.add_argument("--timeout", type=int, default=120)
     s.add_argument("--tries", type=int, default=3)
+    s.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     s = sub.add_parser("unlock", help="ask for the passphrase and start using the data partition")
     s.add_argument("--device")
     s.add_argument("--tries", type=int, default=3)
     s.add_argument("--no-mount", action="store_true")
+    s.add_argument("--passphrase-fd", type=int, help=argparse.SUPPRESS)
     s = sub.add_parser("lock", help="lock an unlocked, unmounted encrypted VICTORDATA")
     s.add_argument("--device")
     s = sub.add_parser("change-passphrase", help="change the passphrase (needs the current one)")

@@ -1,6 +1,6 @@
 [Unit]
 Description=VictorLinux: locate persistent data (VICTORDATA by UUID)
-After=local-fs.target systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service victor-datacrypt-console.service
 Wants=systemd-udev-settle.service
 Before=victor-access.service display-manager.service
 

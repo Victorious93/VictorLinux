@@ -41,6 +41,8 @@ cryptsetup-bin
 smartmontools
 gdisk
 e2fsprogs
+# LUKS2 for the opt-in encrypted VICTORDATA partition (argon2id). Not used unless the owner asks.
+cryptsetup
 dosfstools
 exfatprogs
 ntfs-3g
