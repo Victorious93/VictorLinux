@@ -201,6 +201,33 @@ def test_gateway_refuses_images_without_vision_and_forwards_canonical_ones(tmp_p
         assert caps["vision"] == "enabled"
 
 
+def test_linked_device_image_uses_the_body_model_link_already_read(tmp_path, monkeypatch, upstream):
+    """Model Link reads a POST body before the proxy. Vision must check that same body, not read the socket again."""
+    monkeypatch.setenv("VICTOR_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(gateway.tc, "RUN_DIR", str(tmp_path))
+    key = "victor-link-vision-key"
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    tc.save_secrets({"api_keys": [digest], "api_key_meta": {digest: {
+        "name": "Phone", "created": 1, "expires": None, "rpm": 0,
+        "link": {"models": "*", "scope": "private", "paused": False},
+    }}})
+    gateway.State.sec_cache = {"mtime": None, "sec": {}}
+    _gateway(monkeypatch, tmp_path, upstream.server_port, require_auth=True)
+    auth = {"Authorization": "Bearer " + key}
+    picture = {"model": "victor-local", "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": PNG_URL}}]}]}
+    text = {"model": "victor-local", "messages": [{"role": "user", "content": "hello from a linked phone"}]}
+    with serving(gateway.Handler) as port:
+        status, raw = request(port, "POST", "/v1/chat/completions", picture, auth)
+        assert status == 400 and b"vision_unsupported" in raw and upstream.bodies == []
+        (tmp_path / "runtime.json").write_text(json.dumps({"running": True, "vision": True, "model": "chat.gguf"}))
+        assert request(port, "POST", "/v1/chat/completions", picture, auth)[0] == 200
+        forwarded = json.loads(upstream.bodies[-1])
+        assert forwarded["messages"][0]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,")
+        assert request(port, "POST", "/v1/chat/completions", text, auth)[0] == 200
+        assert json.loads(upstream.bodies[-1])["messages"][0]["content"] == "hello from a linked phone"
+
+
 def test_gateway_image_request_still_requires_the_api_key(tmp_path, monkeypatch, upstream):
     monkeypatch.setenv("VICTOR_DATA", str(tmp_path / "data"))
     _gateway(monkeypatch, tmp_path, upstream.server_port, require_auth=True)

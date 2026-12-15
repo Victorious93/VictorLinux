@@ -4,6 +4,7 @@ from . import persistence, tlsutil
 from .protocol import (ProtocolError, envelope, new_id, validate_envelope, validate_worker_payload, MAX_MESSAGE_BYTES, MAX_BATCH)
 from .scheduler import Coordinator
 from .client_api import ClientAPI, MAX_BODY, RequestConflict, parse_body, token_hash
+from .model_link import apply as apply_model_link, listing as model_link_listing, parse as parse_model_link
 from .store import Store, sha256_hex
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
@@ -161,7 +162,7 @@ class FleetService:
                          "connected": self.coord.online(d) if d["state"] == "paired" else False, "last_seen_ms": d["last_seen_ms"],
                          "key_fingerprint": d["key_fpr"], "device_state": json.loads(d["device_state_json"] or "{}"),
                          "capabilities": json.loads(d["caps_json"] or "{}"), "active_jobs": [a["job_id"] for a in act],
-                         "features": self.coord.features(d)})
+                         "features": self.coord.features(d), "model_link": parse_model_link(d["model_link_json"])})
         counts = {r["state"]: r["c"] for r in s.q("SELECT state, COUNT(*) c FROM jobs GROUP BY state")}
         return {"running": True, "bind": f"{self.bind}:{self.port}", "network_enabled": self.cfg["network_enabled"],
                 "fingerprint_sha256": self.fingerprint, "spki_sha256": self.spki, "persistence": self.persistence, "data_dir": self.dir,
@@ -490,6 +491,7 @@ class AdminHandler(Base):
         body = json.loads(self._body(4 << 20) or b"{}") if method == "POST" else {}
         k = (method, parts[0] if parts else "")
         if k == ("GET", "status"): return s.status()
+        if k == ("GET", "model-link") and len(parts) == 1: return model_link_listing(s.store)
         if k == ("GET", "clients") and len(parts) == 1: return s.clients.list()
         if k == ("POST", "clients") and len(parts) == 1: return s.clients.create(body)
         if k == ("POST", "clients") and len(parts) == 3 and parts[2] == "revoke": return s.clients.revoke(parts[1])
@@ -509,6 +511,7 @@ class AdminHandler(Base):
         if k == ("POST", "devices") and len(parts) == 3:
             did, act = parts[1], parts[2]
             if act == "revoke": c.revoke_device(did, body.get("reason", "owner revoked")); return {"ok": True}
+            if act == "model-link": return apply_model_link(s.store, did, body)
             if act in ("pause", "resume", "enable", "disable"):
                 col, val = {"pause": ("paused", 1), "resume": ("paused", 0), "enable": ("enabled", 1), "disable": ("enabled", 0)}[act]
                 with s.store.tx() as db:
