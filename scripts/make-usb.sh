@@ -60,6 +60,37 @@ dev_field() {
 }
 dev_bytes() { blockdev --getsize64 "$1"; }
 
+dev_sha() {   # device skip_bytes count_bytes -> sha256 of that range, read from the device rather than the page cache.
+  # GNU dd with O_DIRECT first. Some loop/USB stacks refuse O_DIRECT reads, and some dd builds (the uutils dd on
+  # newer distributions) reject skip_bytes/count_bytes, so the fallback reads the range with Python after
+  # blockdev --flushbufs has dropped that device's cached blocks.
+  local h
+  if h=$(set -o pipefail; dd if="$1" bs=4M iflag=direct,skip_bytes,count_bytes skip="$2" count="$3" status=none 2>/dev/null | sha256sum); then
+    echo "${h%% *}"; return 0
+  fi
+  blockdev --flushbufs "$1" 2>/dev/null || true
+  h=$(python3 - "$1" "$2" "$3" <<'PY'
+import hashlib, os, sys
+path, skip, left = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+fd = os.open(path, os.O_RDONLY)
+try:
+    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    os.lseek(fd, skip, os.SEEK_SET)
+    h = hashlib.sha256()
+    while left > 0:
+        b = os.read(fd, min(left, 4 << 20))
+        if not b:
+            sys.exit("short read")
+        h.update(b)
+        left -= len(b)
+finally:
+    os.close(fd)
+print(h.hexdigest())
+PY
+) || return 1
+  echo "${h%% *}"
+}
+
 backing_disks() {   # whole-disk devices underlying a path (resolves partitions / LVM / dm)
   local src; src=$(findmnt -n -o SOURCE --target "$1" 2>/dev/null || true)
   [[ "$src" == /dev/* ]] || return 0
@@ -230,7 +261,7 @@ write_raw() {
   # verify the bytes on the device match the ISO (read back, not the page cache)
   local isob want got; isob=$(stat -c %s "$iso"); want=$(awk '{print $1}' "$iso.sha256")
   blockdev --flushbufs "$device"
-  got=$(dd if="$device" bs=4M iflag=direct,count_bytes count="$isob" status=none | sha256sum | awk '{print $1}')
+  got=$(dev_sha "$device" 0 "$isob")
   [[ "$got" == "$want" ]] || die "ISO read back from the device does NOT match its checksum"
   echo "ISO read back from $device matches $want"
   # write ONLY the partition table (MBR slot 3, or a GPT that keeps the image's own entries), re-validating the plan first
@@ -240,7 +271,7 @@ write_raw() {
   # the image payload (everything after the 32 KiB system area that holds the partition tables) must be unchanged
   local pay_want pay_got
   pay_want=$(tail -c +32769 "$iso" | sha256sum | awk '{print $1}')
-  pay_got=$(dd if="$device" bs=4M iflag=direct,skip_bytes,count_bytes skip=32768 count=$((isob - 32768)) status=none | sha256sum | awk '{print $1}')
+  pay_got=$(dev_sha "$device" 32768 $((isob - 32768)))
   [[ "$pay_want" == "$pay_got" ]] || die "image payload changed while adding the data partition"
   echo "Image payload (after the system area) re-verified; partition table intentionally changed (table: $plan_table)."
   partprobe "$device" 2>/dev/null || true; udevadm settle --timeout=20 2>/dev/null || true; sleep 2
@@ -348,7 +379,7 @@ data_part_dev() {   # device start_lba -> partition node with that start sector 
 payload_ok() {   # iso device -> 0 when the image payload after the 32 KiB system area matches the ISO byte for byte
   local isob want got; isob=$(stat -c %s "$1")
   want=$(tail -c +32769 "$1" | sha256sum | awk '{print $1}')
-  got=$(dd if="$2" bs=4M iflag=direct,skip_bytes,count_bytes skip=32768 count=$((isob - 32768)) status=none 2>/dev/null | sha256sum | awk '{print $1}')
+  got=$(dev_sha "$2" 32768 $((isob - 32768)) 2>/dev/null || true)
   [[ "$want" == "$got" ]]
 }
 
@@ -394,7 +425,7 @@ cmd_update() {   # raw layout only: rewrite the OS image area and the table; VIC
   local part; part=$(data_part_dev "$device" "$start")
   [[ -n "$part" ]] || die "data partition node not found; nothing written"
   local uuid_before sb_before; uuid_before=$(blkid -o value -s UUID "$part" 2>/dev/null || true)
-  sb_before=$(dd if="$part" bs=1M count=1 iflag=direct status=none | sha256sum | awk '{print $1}')
+  sb_before=$(dev_sha "$part" 0 1048576)
   cat <<PLAN
 Update : $device  model='$(dev_field "$device" MODEL)' serial='$serial'
 New OS : $iso ($(stat -c %s "$iso") bytes)
@@ -416,7 +447,7 @@ PLAN
   part=$(data_part_dev "$device" "$start")
   [[ -n "$part" ]] || die "data partition did not reappear at sector $start (re-run update with --keep-start $start --keep-len $len --keep-table $table)"
   [[ "$(blkid -o value -s UUID "$part" 2>/dev/null || true)" == "$uuid_before" ]] || die "data partition UUID changed - check the drive before using it"
-  [[ "$(dd if="$part" bs=1M count=1 iflag=direct status=none | sha256sum | awk '{print $1}')" == "$sb_before" ]] || die "data partition start changed unexpectedly"
+  [[ "$(dev_sha "$part" 0 1048576)" == "$sb_before" ]] || die "data partition start changed unexpectedly"
   echo "Done. New OS image verified by read-back; VICTORDATA kept at the same sectors with the same UUID."
 }
 

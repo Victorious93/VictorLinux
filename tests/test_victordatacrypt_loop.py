@@ -5,6 +5,7 @@ Needs root, losetup, cryptsetup and mkfs.ext4. A cheap argon2id cost is used onl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -99,7 +100,7 @@ def test_format_unlock_change_and_refuse_the_wrong_device(loops):
     info = sh("blkid", "-p", "-o", "export", disk.dev).stdout
     assert "TYPE=crypto_LUKS" in info and "LABEL=VICTORDATA" in info
     dump = sh("cryptsetup", "luksDump", disk.dev).stdout
-    assert "LUKS2" in dump or "Version:        2" in dump
+    assert re.search(r"^Version:\s+2\s*$", dump, re.M), dump[:200]
     assert "argon2id" in dump
 
     wrong = crypt("unlock", "--device", disk.dev, "--no-mount", "--passphrase-fd", "0",
