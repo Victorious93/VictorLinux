@@ -609,11 +609,9 @@ def _load(path):
 
 def write_ledger(path, report):
     directory = os.path.dirname(path) or "."
+    # mode applies only to directories this call creates. Never chmod an existing parent:
+    # a ledger path under /tmp would otherwise remove the sticky write bit for everyone else.
     os.makedirs(directory, mode=0o755, exist_ok=True)
-    try:
-        os.chmod(directory, 0o755)
-    except OSError:
-        pass
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".ledger.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

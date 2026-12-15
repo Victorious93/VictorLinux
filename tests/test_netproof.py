@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -199,6 +200,22 @@ def _unprivileged(result):
     return any(n in blob for n in needles)
 
 
+def test_write_ledger_leaves_an_existing_directory_alone(tmp_path):
+    parent = tmp_path / "shared"
+    parent.mkdir(mode=0o777)
+    os.chmod(parent, 0o777)
+    netproof.write_ledger(str(parent / "ledger.json"), netproof.unknown_report("fixture"))
+    assert (parent.stat().st_mode & 0o777) == 0o777
+    fresh = tmp_path / "run" / "netproof" / "ledger.json"
+    saved = os.umask(0o022)
+    try:
+        netproof.write_ledger(str(fresh), netproof.unknown_report("fixture"))
+    finally:
+        os.umask(saved)
+    assert (fresh.parent.stat().st_mode & 0o777) == 0o755
+    assert (fresh.stat().st_mode & 0o777) == 0o644
+
+
 def test_nft_namespace_records_outbound_and_skips_loopback():
     if shutil.which("nft") is None or shutil.which("unshare") is None:
         pytest.skip("nft or unshare is not installed")
@@ -213,7 +230,6 @@ def test_nft_namespace_records_outbound_and_skips_loopback():
 
 def probe(conf):
     """Run inside a fresh network namespace as root. Prints OK or FAIL."""
-    import tempfile
     subprocess.run(["nft", "-f", conf], check=True)
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
     subprocess.run(["ip", "link", "add", "veth0", "type", "veth", "peer", "name", "veth1"], check=True)
@@ -246,16 +262,12 @@ def probe(conf):
     connect(socket.AF_INET6, "2001:db8::5", 443)
     if shutil.which("ping"):
         subprocess.run(["ping", "-c", "1", "-W", "1", "1.2.3.4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    ledger = tempfile.mktemp(prefix="victor-netproof-")
-    try:
-        report = netproof.sample(proc_root="/proc", ledger=ledger, users=users)
-    finally:
-        for sock in held:
-            sock.close()
+    with tempfile.TemporaryDirectory(prefix="victor-netproof-") as directory:
         try:
-            os.unlink(ledger)
-        except OSError:
-            pass
+            report = netproof.sample(proc_root="/proc", ledger=os.path.join(directory, "ledger.json"), users=users)
+        finally:
+            for sock in held:
+                sock.close()
     peers = {r["peer"] for group in report["groups"].values() for r in group}
     problems = []
     if "127.0.0.1" in peers or "::1" in peers:
