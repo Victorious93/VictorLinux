@@ -15,6 +15,11 @@ import re
 import secrets
 import time
 
+try:
+    from . import vision  # Debian package layout (victorlib.chatvault)
+except ImportError:
+    import vision  # Arch layout: this directory is on sys.path
+
 VERSION = 1
 MIN_PASS = 10
 ID_RE = re.compile(r"^[a-z0-9]{12}$")
@@ -184,17 +189,37 @@ class Vault:
         if not ID_RE.match(chat.get("id") or ""):
             raise VaultError("Unknown chat.")
         msgs = chat.get("messages", [])
-        if len(msgs) > MAX_MESSAGES or any(m.get("role") not in ("user", "assistant") or len(str(m.get("content", ""))) > MAX_TEXT for m in msgs):
+        if len(msgs) > MAX_MESSAGES:
             raise VaultError("The chat is too long or has an invalid message.")
+        for m in msgs:
+            if m.get("role") not in ("user", "assistant") or len(str(m.get("content", ""))) > MAX_TEXT:
+                raise VaultError("The chat is too long or has an invalid message.")
+            images = m.get("images") or []
+            if not images:
+                continue
+            if m.get("role") != "user":
+                raise VaultError("Only your messages can include images.")
+            try:
+                vision.normalize_attachments(images)
+            except vision.VisionError as exc:
+                raise VaultError(str(exc)) from None
         chat["updated"] = int(self.clock())
         self._seal(chat["id"] + ".vlc", chat)
         return chat
 
-    def add_message(self, chat_id, role, content):
+    def add_message(self, chat_id, role, content, images=None):
+        try:
+            images = vision.normalize_attachments(images)
+        except vision.VisionError as exc:
+            raise VaultError(str(exc)) from None
         c = self.get(chat_id)
-        c["messages"].append({"role": role, "content": str(content), "t": int(self.clock())})
+        msg = {"role": role, "content": str(content), "t": int(self.clock())}
+        if images:
+            msg["images"] = images
+        c["messages"].append(msg)
         if role == "user" and c.get("title") in (None, "", "New chat"):
-            c["title"] = " ".join(str(content).split())[:60] or "New chat"
+            label = " ".join(str(content).split()) or ("Image" if images else "")
+            c["title"] = label[:60] or "New chat"
         return self.save(c)
 
     def delete(self, chat_id):
@@ -249,13 +274,25 @@ class Vault:
         self._touch()
         chats = [self.get(i) for i in ([chat_id] if chat_id else self._ids())]
         if fmt == "json":
-            return json.dumps({"exported": int(self.clock()), "chats": chats}, indent=2)
+            safe = []
+            for c in chats:
+                copy = {k: v for k, v in c.items() if k != "messages"}
+                copy["messages"] = []
+                for m in c.get("messages") or []:
+                    item = {k: v for k, v in m.items() if k != "images"}
+                    count = len(m.get("images") or [])
+                    if count:
+                        item["images_omitted"] = count
+                    copy["messages"].append(item)
+                safe.append(copy)
+            return json.dumps({"exported": int(self.clock()), "chats": safe,
+                               "note": "Image data was omitted from this plain-text export."}, indent=2)
         if fmt != "md":
             raise VaultError("Export format must be md or json.")
         out = []
         for c in chats:
             out.append(f"# {c.get('title') or 'Untitled'}\n")
-            out += [f"**{m['role'].title()}:** {m['content']}\n" for m in c.get("messages", [])]
+            out += [f"**{m['role'].title()}:** {vision.export_body(m)}\n" for m in c.get("messages", [])]
         return "\n".join(out)
 
     def history(self, chat_id):
@@ -263,4 +300,4 @@ class Vault:
         c = self.get(chat_id)
         s = self.settings_cache or self.get_settings()
         msgs = [{"role": "system", "content": s["system_prompt"]}] if s.get("system_prompt") else []
-        return msgs + [{"role": m["role"], "content": m["content"]} for m in c["messages"]]
+        return msgs + [{"role": m["role"], "content": vision.openai_content(m.get("content") or "", m.get("images"))} for m in c["messages"]]

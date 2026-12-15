@@ -21,6 +21,10 @@ the **VictorLinux gateway** (`gateway.py`):
 
 Clients may therefore speak **OpenAI, Ollama or llama.cpp** protocols to the same address and key.
 
+`POST /v1/chat/completions` accepts OpenAI `image_url` parts only as `data:image/...;base64,...` (PNG, JPEG, WEBP, GIF),
+and only while the loaded model was started with a local mmproj. Remote URLs and file paths are refused. Ollama
+`images` are refused with a pointer to `/v1/chat/completions`. See [vision chat](vision-chat.md).
+
 Only these inference paths are exposed. The gateway has no shell/file/tool-execution endpoints, and llama-server is
 started **without** `--tools` and with the MCP proxy disabled: remote inference never grants tool execution on the PC.
 
