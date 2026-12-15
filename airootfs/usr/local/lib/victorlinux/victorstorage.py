@@ -33,6 +33,12 @@ FILESYSTEMS = {
              "note": "FAT32 cannot hold any single file of 4 GiB or more, however large the drive is"},
 }
 LOCKED_TYPES = ("crypto_LUKS", "BitLocker")
+LUKS_TYPE = "crypto_LUKS"
+LUKS_PREFIX = "victor-luks-"                 # mapping names VictorLinux itself creates (see luksunlock.py)
+LUKS_LOCKED_NOTE = "locked (LUKS): unlock it with `victor-storage unlock DRIVE` or the Encrypted drives tab"
+LUKS_OPEN_NOTE = "unlocked: use the volume inside this container"
+BITLOCKER_NOTE = "locked (BitLocker): VictorLinux cannot unlock it; unlock it in Windows first"
+LUKS_STATE_NOTE = "on an encrypted drive: fine for models and files, not for application state (it cannot unlock itself at boot)"
 IGNORED_TYPES = ("swap", "iso9660", "squashfs", "LVM2_member", "linux_raid_member", "zfs_member")
 STORAGE_ROLE_NAMES = {"state": "Application state", "models": "Models", "downloads": "Downloads", "documents": "Documents",
                       "outputs": "Outputs", "backups": "Backups"}
@@ -141,7 +147,7 @@ def volumes_from_tree(devs, mounts, boot_devices=frozenset(), free=None):
         while disk and disk.get("_parent"):
             disk = disk["_parent"]
         disk = disk or d
-        if d["type"] == "disk" and d.get("children"):
+        if d["type"] == "disk" and d.get("children") and fs != LUKS_TYPE:
             continue                                                    # a partitioned disk's own signature is the table
         p = d
         is_boot = False
@@ -153,6 +159,18 @@ def volumes_from_tree(devs, mounts, boot_devices=frozenset(), free=None):
         rw_mount = next((m for m in mts if not m["ro"]), None)
         mt = rw_mount or (mts[0] if mts else None)
         locked = fs in LOCKED_TYPES
+        luks, via_luks, note_override = None, None, None
+        if fs == LUKS_TYPE:                                              # an encrypted container: locked unless a mapping sits on it
+            kids = [c for c in (d.get("children") or []) if c.get("type") == "crypt"]
+            luks = {"unlocked": bool(kids), "mapper": kids[0].get("name") if kids else None,
+                    "ours": bool(kids) and (kids[0].get("name") or "").startswith(LUKS_PREFIX),
+                    "inner": kids[0].get("path") if kids else None}
+            locked = not kids
+            note_override = LUKS_LOCKED_NOTE if locked else LUKS_OPEN_NOTE
+        elif fs == "BitLocker":
+            note_override = BITLOCKER_NOTE
+        elif d["type"] == "crypt" and par and par.get("fstype") == LUKS_TYPE:
+            via_luks = par.get("uuid") or par.get("path")               # a filesystem inside an unlocked LUKS container
         cap = FILESYSTEMS.get(fs, {})
         total = int(d.get("size") or 0)
         used_free = free(mt["mountpoint"]) if mt else None
@@ -177,10 +195,11 @@ def volumes_from_tree(devs, mounts, boot_devices=frozenset(), free=None):
             "mountpoints": [m["mountpoint"] for m in mts], "mounted": bool(mts), "mountpoint": mt["mountpoint"] if mt else None,
             "mounted_ro": bool(mts) and rw_mount is None, "device_ro": bool(d.get("ro")),
             "free": used_free[0] if used_free else None, "used": used_free[1] if used_free else None,
-            "locked": locked, "boot_medium": is_boot,
+            "locked": locked, "luks": luks, "via_luks": via_luks, "luks_mapper": d.get("name") if via_luks else None,
+            "boot_medium": is_boot,
             "posix": bool(cap.get("posix")), "supported": fs in FILESYSTEMS,
-            "max_file": cap.get("max_file"), "note": cap.get("note") or ("locked: unlock it first (VictorLinux does not unlock drives itself yet)" if locked else None),
-            "state_ok": bool(cap.get("posix")) and not locked,
+            "max_file": cap.get("max_file"), "note": note_override or (LUKS_STATE_NOTE if via_luks else None) or cap.get("note"),
+            "state_ok": bool(cap.get("posix")) and not locked and not via_luks,
         })
     flag_duplicates(vols)
     return vols
@@ -208,7 +227,10 @@ def flag_duplicates(vols):
 
 def identity(v):
     """What is stored to find this volume again. Never the device path (it changes between boots)."""
-    return {k: v.get(k) for k in ("uuid", "partuuid", "label", "fstype", "serial", "model") if v.get(k)}
+    ref = {k: v.get(k) for k in ("uuid", "partuuid", "label", "fstype", "serial", "model") if v.get(k)}
+    if v.get("via_luks"):
+        ref["luks_uuid"] = v["via_luks"]                # lets a locked drive be reported as "locked", not "not connected"
+    return ref
 
 
 def resolve_volume(volumes, ref):
@@ -226,6 +248,11 @@ def resolve_volume(volumes, ref):
         narrowed = [v for v in hits if v.get("serial") == ref["serial"]]
         if narrowed:
             hits = narrowed
+    if not hits and ref.get("luks_uuid"):
+        box = [v for v in volumes if (v.get("uuid") or "").lower() == str(ref["luks_uuid"]).lower() and v.get("luks")]
+        if len(box) == 1 and box[0]["locked"]:
+            return None, "locked", (f"The encrypted drive holding {ref.get('label') or ref.get('uuid')} is connected but locked. "
+                                    f"Unlock it with `victor-storage unlock {box[0]['uuid']}` or the Encrypted drives tab.")
     if not hits:
         return None, "missing", f"The drive with filesystem {ref.get('uuid')} ({ref.get('label') or 'no label'}) is not connected."
     if len(hits) > 1:
