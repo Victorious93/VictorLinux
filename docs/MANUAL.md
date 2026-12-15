@@ -56,7 +56,7 @@ The admin UI is local only. On Arch it is a web app at `http://127.0.0.1:8787/` 
 
 ### Arch (web) tabs
 
-Built-in: **Dashboard**, **Models**, **Documents**, **Storage**, **Server & Access**, **Fleet**, **Logs & Diagnostics**. Extra feature screens (from `web/ext`) appear in the same sidebar: **Chat**, **Coral TPU**, **Hotspot**, **Images**, **Mesh**, **Privacy**, **Tune**, **Voice**. Model hot-swap is a card on **Models** (*Switch model*), not its own tab.
+Built-in: **Dashboard**, **Models**, **Documents**, **Storage**, **Server & Access**, **Fleet**, **Logs & Diagnostics**. Extra feature screens (from `web/ext`) appear in the same sidebar: **Chat**, **Coral TPU**, **Hotspot**, **Images**, **Linked devices**, **Mesh**, **Privacy**, **Tune**, **Voice**. Model hot-swap is a card on **Models** (*Switch model*), not its own tab.
 
 | Tab | What it is for |
 |---|---|
@@ -67,6 +67,7 @@ Built-in: **Dashboard**, **Models**, **Documents**, **Storage**, **Server & Acce
 | Server & Access | Inference API bind address, API keys, phone pairing QR, microphone, Bluetooth and Wi-Fi keyboard, SSH |
 | Mesh | Join your Headscale, share, mesh SSH and related options |
 | Fleet | Optional coordinator for DroidCommand phones; off until you start it |
+| Linked devices | Which phones may use this PC's models, with a per-phone allowlist, rate limit, pause and revoke. Stays on this PC. Contract: [model-link.md](model-link.md) |
 | Chat | Encrypted chat history on the data partition |
 | Tune | One benchmark to pick fast settings for this PC and this model |
 | Voice / Images / Coral TPU / Hotspot | Optional features; off until you turn them on and supply their files |

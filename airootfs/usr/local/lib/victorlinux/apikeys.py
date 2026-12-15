@@ -23,6 +23,10 @@ import urllib.parse
 NAME_RE = re.compile(r"^[\w .:@()-]{1,48}$")
 PAIR_TTL = 600
 PAIR_MAX_ATTEMPTS = 3
+# Model Link (modellink.py): a phone paired with Pair phone becomes a linked device with these limits. The owner
+# narrows them in Control Center > Linked devices.
+LINK_DEFAULT = {"models": "*", "scope": "private", "paused": False}
+LINK_DEFAULT_RPM = 60
 B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 
@@ -259,7 +263,9 @@ def redeem(sec, token, device, now=None):
         raise PairError("bad_token")
     cancel_pairing(sec)                         # single use: consumed before the key is minted
     dev = re.sub(r"[^\w .:@()-]", "", str(device or "Phone"))[:40].strip() or "Phone"
-    return create(sec, "Phone: " + dev, now=now)
+    key, pub = create(sec, "Phone: " + dev, rpm=LINK_DEFAULT_RPM, now=now)
+    sec["api_key_meta"][sha(key)]["link"] = dict(LINK_DEFAULT)
+    return key, pub
 
 
 class PairError(Exception):

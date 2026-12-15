@@ -5,6 +5,7 @@ claim: delivery is at-least-once, results are fenced by (job_id, attempt), and u
 parked in `needs_review` instead of being replayed.
 """
 import json, sqlite3, threading, time
+from .model_link import allow as model_link_allow
 from .vos_resources import inference_eligible, is_inference_op, placement_key
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
@@ -239,10 +240,14 @@ class Coordinator:
         if is_inference_op(j["op"]) and caps.get("_vos_resources_missing"):
             return False, "VictoriousOS resource telemetry unavailable"
         vos = caps.get("vos_resources")
-        valid, reason = inference_eligible(j["op"], json.loads(j["args_json"] or "{}"), vos,
-                                           self.cfg["blocked_thermal"])
+        args = json.loads(j["args_json"] or "{}")
+        valid, reason = inference_eligible(j["op"], args, vos, self.cfg["blocked_thermal"])
         if not valid:
             return False, reason
+        if is_inference_op(j["op"]):
+            ok_link, why = model_link_allow(d, args, self.now(), self.s)
+            if not ok_link:
+                return False, why
         return True, ""
 
     # ------------------------------------------------------------------- tick
