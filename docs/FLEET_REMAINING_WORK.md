@@ -10,6 +10,21 @@ Owner: Victorious. Scope: VictorLinux coordinator, DroidCommand-AI workers, Vict
 - [x] VictorSuite [#128](https://github.com/Victorious93/VictorSuite/pull/128): explicit process termination and late approval expiry checks merged after successful Build.
 - [x] VictorLinux [#71](https://github.com/Victorious93/VictorLinux/pull/71): four-worker synthetic readiness tests. Merged as `418f2c5` (rechecked 2026-12-03); Validate and Pi image green, Build ISO green on later `main` `b687a43`.
 
+## Model Link (phone uses the PC's models), 2026-12-15
+
+Branch `feat/fleet-model-link`. Reuses the optional OpenAI-compatible gateway and *Pair phone*; no new protocol, no relay. See [model-link.md](model-link.md).
+
+- [x] Implemented (Arch edition): per-device link policy on gateway keys (model allowlist, scope private or mesh, pause), existing per-key rate limit and revocation, transport rule (pinned HTTPS, Mesh address or loopback; plain LAN HTTP and public addresses refused), inference-only paths, `GET /victor/link`, **Linked devices** Control Center tab, client contract v1.
+- [x] Fixed on the way: an early gateway refusal (401, 403) left the request body unread, so a kept-alive connection parsed it as the next request. Small bodies are now drained before the reply.
+- [x] Tested: `fleet/tests/test_model_link.py`, simulated phones over real pinned TLS against a fake llama-server (Validate workflow step "Model Link simulated phones").
+- [ ] Phone side: implement the contract in DroidCommand-AI, VictorSuite and Victorious Browser (pin `gfp`, `/victor/link`, error codes). Not started; separate repos.
+- [ ] Debian edition: it has no gateway (llama-server serves the API directly), so it has no pairing or Model Link yet.
+- [ ] Mesh-only bind helper: one button that binds the gateway to the Mesh address (`tailscale ip`) and turns on HTTPS. Today the owner types the address.
+- [ ] Per-device concurrency and token budgets (today only requests per minute).
+- [ ] Owner-approved remote model switching for phones (today phones get `model_not_loaded`).
+- [ ] Browser (Playwright) check for the Linked devices tab; only the API behind it is tested.
+- [ ] Real acceptance: a real phone app over a real Headscale/Victorious Mesh to a booted VictorLinux PC with a real llama-server. Nothing was run on hardware.
+
 ## P0 — security and session lifecycle (no physical PC needed)
 
 - [x] VictorLinux: fix pending input surviving terminal finalization in `fleet/victorfleet/terminal.py`. **Merged** as [#74](https://github.com/Victorious93/VictorLinux/pull/74) (`3f40dfa`) with regression tests across final states. Android-side handling of the close sequence gap still needs the cross-repo check noted in #74. Source inspection indicates `TerminalHub._finish` appends a close chunk without purging queued input. Reproduce first; preserve sequence/ack semantics and ensure the worker receives termination even when queued sequence numbers are discarded. Preserve legitimate output and exit status; do not replay input on reconnect.
