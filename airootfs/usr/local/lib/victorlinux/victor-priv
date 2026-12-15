@@ -19,6 +19,7 @@ import diskhealth  # noqa: E402
 import victorssh  # noqa: E402
 import hotspot  # noqa: E402
 import safefs  # noqa: E402
+import victordatacrypt  # noqa: E402
 
 RUN = "/run/victor"
 STATE = f"{RUN}/persist.json"
@@ -372,6 +373,22 @@ def has_victor_tree(d):
 def cmd_persist_auto(_a):
     vols = flatten(lsblk())
     cands = [d for d in vols if d.get("label") in ("VICTORDATA", "TORIDATA") and d.get("fstype") in PERSIST_FS and not is_boot_dev(d)]
+    if not cands:
+        # An encrypted VICTORDATA that is still locked: the boot prompt's answer decides (skip = temporary session).
+        try:
+            locked = [c for c in victordatacrypt.encrypted_candidates(list(flatten(lsblk())), boot_devices()) if not c["open"]]
+        except Exception:   # never let the encryption check break discovery of plain drives
+            locked = []
+        action, msg = victordatacrypt.fallback_decision(locked, victordatacrypt.read_state())
+        if action == "session":
+            cmd_persist_temp([])
+            write_state({"mode": "temporary", "data_root": TEMP, "locked": True, "message": msg})
+            print("temporary session (encrypted VICTORDATA locked)")
+            return
+        if action == "locked":
+            write_state({"mode": "locked", "data_root": None, "message": msg})
+            print("locked")
+            return
     if not cands:
         # No labelled drive: accept exactly one Linux-filesystem volume that already holds a VictorLinux data folder.
         cands = [d for d in flatten(lsblk()) if d["type"] in FS_TYPES and d.get("fstype") in PERSIST_FS and d.get("uuid")
