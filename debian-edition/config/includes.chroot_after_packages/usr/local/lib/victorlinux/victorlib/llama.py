@@ -1,13 +1,17 @@
 """llama.cpp service control (transient user unit; single instance; no tools/MCP flags ever passed)."""
 import ipaddress, os, secrets, shlex, json
 from .common import *
-from . import hw, models
+from . import hw, models, vision
 
 UNIT = "victor-llama"
 DEFAULTS = {"model": "", "backend": "auto", "ctx": 4096, "mem_limit_gb": 0.0, "port": 8080, "bind": "127.0.0.1",
             "parallel": 1, "cache_ram_mb": "auto", "sleep_idle_minutes": 15, "jinja": False, "threads": 0, "autotune_apply": True,
+            "mmproj": "",
             "remote": {"enabled": False, "tls": True, "vpn_plain_http_ack": False}}
-FORBIDDEN_FLAGS = ("--tools", "--webui-mcp-proxy", "--ui-mcp-proxy", "--mcp-servers", "--models-dir")
+FORBIDDEN_FLAGS = ("--tools", "--webui-mcp-proxy", "--ui-mcp-proxy", "--mcp-servers", "--models-dir",
+                   "--mmproj-url", "-mmu", "-hf", "--hf-repo", "-hfr")
+# The Debian and Pi images pin llama.cpp b12375, whose llama-server --help lists these flags.
+PINNED_SERVER_HELP = "--mmproj\n--no-mmproj\n"
 
 
 def cfg_path():
@@ -53,6 +57,12 @@ def validate(c):
             errs.append("remote access without TLS needs the explicit VPN-only acknowledgement (vpn_plain_http_ack)")
     if r["enabled"] and ip is not None and ip.is_loopback:
         errs.append("remote access is enabled but bind is loopback; choose the LAN/VPN address to listen on")
+    proj = (c.get("mmproj") or "").strip()
+    if proj and proj.lower() != "off":
+        try:
+            vision.check_explicit_mmproj(proj)
+        except vision.VisionError as exc:
+            errs.append(str(exc))
     return errs
 
 
@@ -139,7 +149,7 @@ def resolve_cache_ram_mb(c, model_bytes, mem_available_bytes):
     return int(max(0, min(8192, spare // 4 // (1 << 20))))
 
 
-def build_command(c, backend, model_path, key_file=None, tls=None, cache_ram_mb=None):
+def build_command(c, backend, model_path, key_file=None, tls=None, cache_ram_mb=None, mmproj=None):
     """Pure: returns llama-server argv. Never includes tool/MCP flags."""
     a = [LLAMA_SERVER, "-m", model_path, "-c", str(int(c["ctx"])), "--host", c["bind"], "--port", str(int(c["port"])),
          "-np", str(int(c["parallel"])), "--no-warmup"]
@@ -159,6 +169,8 @@ def build_command(c, backend, model_path, key_file=None, tls=None, cache_ram_mb=
         a += ["--api-key-file", key_file]
     if tls:
         a += ["--ssl-cert-file", tls[0], "--ssl-key-file", tls[1]]
+    resolved = {"path": mmproj or None, "source": "file" if mmproj else "none", "note": ""}
+    a += vision.llama_mmproj_args(resolved, PINNED_SERVER_HELP)[0]
     for bad in FORBIDDEN_FLAGS:
         assert bad not in a
     return a
@@ -232,14 +244,20 @@ def start():
     key_file = ensure_key() if remote else None
     tls = ensure_tls(c["bind"]) if (remote and c["remote"]["tls"]) else None
     cache_mb = resolve_cache_ram_mb(c, info["size"], mem_info().get("available"))
-    argv = build_command(c, backend, mp, key_file, tls, cache_ram_mb=cache_mb)
+    try:
+        resolved = vision.resolve_mmproj(mp, c.get("mmproj") or "")
+    except vision.VisionError as exc:
+        raise VictorError(str(exc)) from None
+    argv = build_command(c, backend, mp, key_file, tls, cache_ram_mb=cache_mb, mmproj=resolved.get("path"))
     props = ["-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0", "-p", "NoNewPrivileges=yes", "-p", "PrivateTmp=yes",
              "-p", "ProtectSystem=strict", "-p", f"ReadWritePaths={RUN}"]
     r = run(["systemd-run", "--user", f"--unit={UNIT}", "--collect", "--quiet", *props, "--", *argv], timeout=30)
     if r.returncode != 0:
         raise VictorError("Could not start the service: " + (r.stderr.strip() or r.stdout.strip()))
     write_json_atomic(f"{RUN}/llama.runtime.json", {"backend": backend, "model": c["model"], "bind": c["bind"],
-                      "port": c["port"], "tls": bool(tls), "memory_limit": limit, "warnings": warn}, 0o644)
+                      "port": c["port"], "tls": bool(tls), "memory_limit": limit, "warnings": warn,
+                      "running": True, "vision": bool(resolved.get("path")), "mmproj": resolved.get("path"),
+                      "vision_note": resolved.get("note")}, 0o644)
     return {"started": True, "backend": backend, "warnings": warn, "argv_redacted": [shlex.quote(x) for x in argv]}
 
 
