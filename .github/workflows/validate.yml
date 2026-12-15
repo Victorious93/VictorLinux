@@ -16,7 +16,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck python3-jinja2 python3-pytest
+          sudo apt-get install -y shellcheck python3-jinja2 python3-pytest cryptsetup e2fsprogs
       - name: Render every profile (templates must always render)
         run: |
           for p in "amd headless" "amd gui" "amd empty" "cuda headless" "cuda gui" "rocm headless"; do
@@ -42,7 +42,8 @@ jobs:
       - name: Python
         run: |
           python3 -m py_compile airootfs/usr/local/bin/victor-rustdeskv airootfs/usr/local/lib/victorlinux/victor-rustdeskv-priv airootfs/usr/local/lib/victorlinux/*.py airootfs/usr/local/lib/victorlinux/victor-priv airootfs/usr/local/lib/victorlinux/victor-mesh-priv airootfs/usr/local/bin/victor-mesh airootfs/usr/local/bin/victor-storage airootfs/usr/local/bin/victor-check airootfs/usr/local/bin/victor-input airootfs/usr/local/bin/victor-bt-pair scripts/victor_layout.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorinput.py debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-input debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-bt-pair airootfs/usr/local/bin/victor-phone-gui airootfs/usr/local/bin/victor-phone-headless airootfs/usr/local/bin/victor-mic airootfs/usr/local/bin/victor-pc debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-gui debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-headless debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorphone.py
-          python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tests/test_layout.py
+          python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tests/test_layout.py debian-edition/tests/test_luks.py
+          python3 -m py_compile debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/ctl_ext/luks.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/tk_ext/luks.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victor-priv
           python3 -m py_compile fleet/victorfleet/cli.py
           python3 -m unittest discover -s fleet/tests -p "test_terminal_doctor.py"
           python3 -m unittest discover -s fleet/tests -p "test_shell_verify.py"
@@ -91,8 +92,13 @@ jobs:
           test -x "$dest/usr/local/bin/victor-install-check"
           PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.node --help
           PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.install_preflight --help
+      - name: Encrypted drives, real LUKS1 and LUKS2 on loop devices (unlock, mount, lock, header untouched)
+        run: |
+          sudo modprobe dm_crypt || true
+          sudo env "PATH=$PATH" VICTOR_REQUIRE_LUKS_LOOP=1 VICTOR_LUKS_LOOP_REQUIRED=1 python3 -m pytest -q -p no:cacheprovider tests/test_luks_loop.py tests/test_luks_loop_roundtrip.py
       - name: Browser regression checks
         run: |
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           node tests/browser_ui.js
+          node tests/browser_luks.js
