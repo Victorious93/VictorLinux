@@ -32,6 +32,19 @@ def show(obj):
     print(json.dumps(obj, indent=2, default=str))
 
 
+def model_aliases(text):
+    """'*', 'none', or a comma-separated alias list for `victor-fleet model-link set`."""
+    text = (text or "").strip()
+    if text == "*":
+        return "*"
+    if text == "none":
+        return []
+    names = [part.strip() for part in text.split(",")]
+    if not names or any(not part for part in names):
+        raise ValueError("use *, none, or comma-separated model aliases")
+    return names
+
+
 def data_dir():
     return os.environ.get("VICTOR_FLEET_DIR") or persistence.resolve()["path"]
 
@@ -319,6 +332,16 @@ def main(argv=None):
     issue.add_argument("--op", action="append", required=True, help="allowed phone operation (repeatable)")
     csp.add_parser("list")
     revoke = csp.add_parser("revoke"); revoke.add_argument("client_id")
+    ml = sp.add_parser("model-link", help="per-device allowlist and rate limit for inference.run")
+    mlp = ml.add_subparsers(dest="ml", required=True)
+    mlp.add_parser("list")
+    mls = mlp.add_parser("set")
+    mls.add_argument("device")
+    mls.add_argument("--models", required=True, help="*, none, or comma-separated aliases such as victor-local")
+    mls.add_argument("--rpm", type=int, default=60, help="requests per minute (0 = no limit)")
+    for _name in ("pause", "resume", "clear"):
+        _p = mlp.add_parser(_name)
+        _p.add_argument("device")
     dr = sp.add_parser("doctor", help="read-only VictorSuite terminal/one-shot readiness check for paired phones")
     dr.add_argument("--device", help="check one paired phone ID; defaults to every paired phone")
     for n in ("pause", "resume", "enable", "disable", "revoke", "unpair"):
@@ -387,6 +410,22 @@ def main(argv=None):
     elif a.cmd == "devices":
         rows = call("GET", "/status")["devices"]
         show(rows) if not os.environ.get("VICTOR_FLEET_BRIEF") else print_features(rows)
+    elif a.cmd == "model-link":
+        if a.ml == "list":
+            show(call("GET", "/model-link"))
+        elif a.ml == "set":
+            try:
+                models = model_aliases(a.models)
+            except ValueError as exc:
+                print("ERROR: %s" % exc, file=sys.stderr)
+                sys.exit(2)
+            show(call("POST", "/devices/%s/model-link" % a.device, {"models": models, "rpm": a.rpm}))
+        elif a.ml == "pause":
+            show(call("POST", "/devices/%s/model-link" % a.device, {"paused": True}))
+        elif a.ml == "resume":
+            show(call("POST", "/devices/%s/model-link" % a.device, {"paused": False}))
+        else:
+            show(call("POST", "/devices/%s/model-link" % a.device, {"clear": True}))
     elif a.cmd == "doctor":
         return terminal_doctor(call("GET", "/status")["devices"], a.device)
     elif a.cmd == "terminals": show(call("GET", "/terminal"))

@@ -49,4 +49,6 @@ Plain HTTP over a LAN is readable by anyone on the network. Prefer:
 * Health check: `GET /victor/health`; capabilities: `GET /victor/capabilities`
 * Model name: `victor-local` (llama.cpp ignores it, but it is accepted)
 
+Phones paired with *Pair phone* are linked devices with their own limits; see [Model Link](model-link.md).
+
 This repository does not modify DroidCommand-AI. Configure the URL and key manually, or use the opt-in *Pair phone* QR described in [API keys and phone pairing](api-keys-and-pairing.md).
