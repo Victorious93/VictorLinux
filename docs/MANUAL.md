@@ -56,7 +56,7 @@ The admin UI is local only. On Arch it is a web app at `http://127.0.0.1:8787/` 
 
 ### Arch (web) tabs
 
-Built-in: **Dashboard**, **Models**, **Documents**, **Storage**, **Server & Access**, **Fleet**, **Logs & Diagnostics**. Extra feature screens (from `web/ext`) appear in the same sidebar: **Chat**, **Coral TPU**, **Hotspot**, **Images**, **Linked devices**, **Mesh**, **Tune**, **Voice**. Model hot-swap is a card on **Models** (*Switch model*), not its own tab.
+Built-in: **Dashboard**, **Models**, **Documents**, **Storage**, **Server & Access**, **Fleet**, **Logs & Diagnostics**. Extra feature screens (from `web/ext`) appear in the same sidebar: **Chat**, **Coral TPU**, **Hotspot**, **Images**, **Linked devices**, **Mesh**, **Privacy**, **Tune**, **Voice**. Model hot-swap is a card on **Models** (*Switch model*), not its own tab.
 
 | Tab | What it is for |
 |---|---|
@@ -71,11 +71,12 @@ Built-in: **Dashboard**, **Models**, **Documents**, **Storage**, **Server & Acce
 | Chat | Encrypted chat history on the data partition |
 | Tune | One benchmark to pick fast settings for this PC and this model |
 | Voice / Images / Coral TPU / Hotspot | Optional features; off until you turn them on and supply their files |
+| Privacy | Since-boot proof of where this PC has connected. Loopback is ignored. Local network, mesh, and fleet are separate from the internet count ([offline proof](offline-proof.md)) |
 | Logs & Diagnostics | Check this PC, logs, `Collect` diagnostics, reboot / power off |
 
 ### Debian and Pi desktop (Tk) tabs
 
-Built-in: **Status**, **Models**, **Remote access**, **SSH**, **Mesh**, **Microphone**, **Phone keyboard**, **Kali (optional)**, **Fleet**, **Storage**, **Documents**, **Diagnostics**. Extra tabs: **Chat**, **Coral TPU**, **Hotspot**, **Images**, **Switch model**, **Tune**, **Voice**.
+Built-in: **Status**, **Models**, **Remote access**, **SSH**, **Mesh**, **Microphone**, **Phone keyboard**, **Kali (optional)**, **Fleet**, **Storage**, **Documents**, **Diagnostics**. Extra tabs: **Chat**, **Coral TPU**, **Hotspot**, **Images**, **Privacy**, **Switch model**, **Tune**, **Voice**.
 
 Storage on this edition is the `VICTORDATA` layout only (mount, temporary session, repair). Kali is a Debian-only optional rootless container. Headless Pi has no Tk app.
 
@@ -91,7 +92,8 @@ Run these as `victor` in a terminal on the booted system. Several need `sudo -n`
 | `victor-control-center` | The web UI server itself (usually started by `victor-open`) |
 | `victor-storage` | `list`, `status`, `use ROLE DRIVE --folder DIR`, `unlock` / `lock` (existing LUKS), `state DRIVE`, `eject` — multi-drive storage |
 | `victor-hardware` | JSON: measured hardware and estimated model advice |
-| `victor-diag` | Human-readable diagnostics (GPU, Vulkan, backend, storage, log tails). Safe-ish to paste; key-like tokens are redacted |
+| `victor-diag` | Human-readable diagnostics (GPU, Vulkan, backend, storage, log tails) plus a one-line offline proof. Safe-ish to paste; key-like tokens are redacted |
+| `victor-diag privacy` | Full offline-proof ledger. `--json` for the same object the Privacy tab shows |
 | `victor-check` | Same checks as *Full PC check*, plus a short speed test if a model is already loaded |
 | `victor-model-import FILE.gguf` | Copy a GGUF (or a split set) into storage; `--to-storage` for a chosen models drive |
 | `victor-bench [backend] model.gguf` | llama-bench on that file |
@@ -116,7 +118,7 @@ Run these as `victor` in a terminal on the booted system. Several need `sudo -n`
 | `victor-chat` | Helper around local chat (the Chat tab / `victor-ctl chats` is the encrypted vault) |
 | `victor-input`, `victor-mic`, `victor-bt-pair`, `victor-phone*` , `victor-pc` | Same roles as on Arch |
 
-Useful `victor-ctl` examples: `storage status`, `hw snapshot`, `hw backend`, `hw recommend`, `model import FILE`, `llama start`, `api connection`, `diag show`, `diag check`, `tune run`, `switch FILE.gguf`.
+Useful `victor-ctl` examples: `storage status`, `hw snapshot`, `hw backend`, `hw recommend`, `model import FILE`, `llama start`, `api connection`, `diag show`, `diag check`, `diag privacy`, `netproof status`, `tune run`, `switch FILE.gguf`.
 
 ### Raspberry Pi only
 
