@@ -39,6 +39,8 @@ udisks2
 parted
 smartmontools
 gdisk
+# unlock existing LUKS1/LUKS2 drives (victor-ctl luks); never used to format
+cryptsetup
 e2fsprogs
 dosfstools
 exfatprogs
