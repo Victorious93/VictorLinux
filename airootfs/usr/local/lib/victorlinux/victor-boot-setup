@@ -1,6 +1,7 @@
 #!/bin/bash
 # Boot-time storage discovery. USB media can enumerate slowly, so retry briefly before concluding "missing".
-# Never formats or modifies partitions; never falls back to temporary mode on its own.
+# Never formats a partition. The one automatic temporary session is an encrypted VICTORDATA whose passphrase
+# the owner skipped, timed out, or failed: that choice is recorded by the console prompt before this runs.
 set -u
 priv=/usr/local/lib/victorlinux/victor-priv
 install -d -m 755 /run/victor

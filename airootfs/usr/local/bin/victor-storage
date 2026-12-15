@@ -8,15 +8,20 @@
   victor-storage clear ROLE [DRIVE]                    stop using a destination (files are left untouched)
   victor-storage state DRIVE | state --temporary       where application state (settings, chats, keys) lives
   victor-storage mount DRIVE [--read-only] | eject DRIVE
+  victor-storage unlock                                 unlock the encrypted VICTORDATA skipped at boot
   victor-storage unlock DRIVE [--read-only] [--keyfile FILE] [--passphrase-stdin]
-        unlock an EXISTING encrypted LUKS1/LUKS2 drive and mount it (the passphrase is asked for without echo, or read from
-        stdin; never taken from the command line). Use the volume inside it like any other drive.
+        unlock some other existing LUKS1/LUKS2 volume and mount it (the passphrase is asked for without echo, or read from
+        stdin; never taken from the command line). Use the filesystem inside it like any other drive.
   victor-storage lock DRIVE                            unmount and close an unlocked encrypted drive (it is also done at shutdown)
   victor-storage apply                                 re-mount the saved drives (also runs at boot)
   victor-storage check ROLE SIZE_OR_FILE               would this file fit? (FAT32 4 GiB limit, free space)
+  victor-storage passphrase                             change the VICTORDATA passphrase (asks on this terminal)
+  victor-storage encrypt-existing DEVICE --confirm 'ENCRYPT DEVICE'
+                                                        encrypt an existing plain VICTORDATA in place
 
 Selecting a drive never formats, repartitions, relabels or erases it; only the requested folder is created.
-Unlocking only opens an existing LUKS volume: its header is never written, keys are never added or changed."""
+encrypt-existing is separate: it rewrites that one named VICTORDATA partition and asks for a typed confirmation.
+Unlocking any other existing LUKS volume only opens it: its header is never written, and keys are never added or changed."""
 import argparse
 import getpass
 import json
@@ -128,7 +133,7 @@ def cmd_eject(a):
     sys.exit(rc)
 
 
-def cmd_unlock(a):
+def cmd_unlock_drive(a):
     if a.keyfile:
         secret = None
     elif a.passphrase_stdin:
@@ -183,6 +188,29 @@ def cmd_check(a):
     print(f"OK: {g(size)} fits in {d}")
 
 
+def exec_priv(args):
+    """Replace this process so the passphrase prompt has the terminal. Secrets are not arguments."""
+    cmd = [tc.PRIV, *args] if os.geteuid() == 0 else ["sudo", "-n", tc.PRIV, *args]
+    os.execvp(cmd[0], cmd)
+
+
+def cmd_unlock(a):
+    """No drive: the encrypted VICTORDATA skipped at boot. A drive: some other existing LUKS volume."""
+    if a.drive:
+        return cmd_unlock_drive(a)
+    if a.keyfile or a.read_only or a.passphrase_stdin:
+        sys.exit("error: name the drive. Unlocking the encrypted VICTORDATA partition takes no options.")
+    exec_priv(["datacrypt-unlock"])
+
+
+def cmd_passphrase(_a):
+    exec_priv(["datacrypt-passphrase"])
+
+
+def cmd_encrypt_existing(a):
+    exec_priv(["datacrypt-migrate", a.device, a.confirm])
+
+
 def shutil_free(p):
     import shutil
     return shutil.disk_usage(p).free
@@ -200,14 +228,19 @@ def main():
     m = sub.add_parser("mount"); m.add_argument("drive"); m.add_argument("--read-only", action="store_true")
     sub.add_parser("eject").add_argument("drive")
     sub.add_parser("apply")
-    ul = sub.add_parser("unlock"); ul.add_argument("drive"); ul.add_argument("--read-only", action="store_true")
+    ul = sub.add_parser("unlock"); ul.add_argument("drive", nargs="?"); ul.add_argument("--read-only", action="store_true")
     ul.add_argument("--keyfile", metavar="FILE"); ul.add_argument("--passphrase-stdin", action="store_true")
     sub.add_parser("lock").add_argument("drive")
     k = sub.add_parser("check"); k.add_argument("role", choices=vs.ROLES); k.add_argument("size")
+    sub.add_parser("passphrase")
+    enc = sub.add_parser("encrypt-existing")
+    enc.add_argument("device")
+    enc.add_argument("--confirm", required=True)
     a = ap.parse_args()
     try:
         {"list": cmd_list, "status": cmd_status, "use": cmd_use, "clear": cmd_clear, "state": cmd_state, "mount": cmd_mount,
-         "eject": cmd_eject, "unlock": cmd_unlock, "lock": cmd_lock, "apply": cmd_apply, "check": cmd_check}[a.cmd](a)
+         "eject": cmd_eject, "apply": cmd_apply, "check": cmd_check, "unlock": cmd_unlock, "lock": cmd_lock,
+         "passphrase": cmd_passphrase, "encrypt-existing": cmd_encrypt_existing}[a.cmd](a)
     except vs.StorageError as e:
         sys.exit(f"error: {e}")
 

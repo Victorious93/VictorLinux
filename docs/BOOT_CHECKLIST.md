@@ -28,7 +28,7 @@ These tools are destructive on purpose. They refuse the system disk and need an 
 
 ### Arch ISO → USB stick (`scripts/make-usb.sh`)
 
-Default layout: hybrid ISO written raw, plus an ext4 `VICTORDATA` partition. UEFI and legacy BIOS are the intended firmware modes. **[Certain]** in the script and [docs/usb.md](usb.md); the VictorLinux ISO itself has not been booted on a real stick.
+Default layout: hybrid ISO written raw, plus an ext4 `VICTORDATA` partition. Add `--encrypt --encrypt-confirm 'ENCRYPT /dev/sdX'` to make that new partition LUKS2 instead. The confirmation has to name the disk, and the passphrase is not stored. An existing plain `VICTORDATA` is not converted unless you later run `victor-storage encrypt-existing` and confirm that device. UEFI and legacy BIOS are the intended firmware modes. **[Certain]** in the script and [docs/usb.md](usb.md); the VictorLinux ISO itself has not been booted on a real stick.
 
 ```sh
 sudo scripts/make-usb.sh list

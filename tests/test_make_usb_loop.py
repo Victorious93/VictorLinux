@@ -26,8 +26,9 @@ def sh(*a, check=True, **kw):
     return subprocess.run(list(a), capture_output=True, text=True, check=check, **kw)
 
 
-def usb(*a, check=False):
-    return subprocess.run(["bash", SCRIPT, *a], capture_output=True, text=True, env=ENV, check=check)
+def usb(*a, check=False, pass_fds=()):
+    env = dict(ENV, VICTOR_DATACRYPT_TEST_KDF="1")
+    return subprocess.run(["bash", SCRIPT, *a], capture_output=True, text=True, env=env, check=check, pass_fds=pass_fds)
 
 
 @pytest.fixture
@@ -146,6 +147,71 @@ def test_mbr_only_image_on_over_2tib_disk_is_refused_unless_cap_is_explicit(tmp_
     assert disk_digest(img) == before
     r = usb("plan", "--iso", iso, "--device", dev, "--allow-mbr-cap")
     assert r.returncode == 0 and "capped" in r.stdout
+
+
+def test_encrypt_refuses_the_wrong_device_name_before_any_write(tmp_path, loopdisk):
+    iso = image_with_sha(tmp_path)
+    img, dev = loopdisk(6 << 30)
+    before = disk_digest(img)
+    plan = usb("plan", "--iso", iso, "--device", dev, "--encrypt")
+    assert plan.returncode == 0 and "LUKS2" in plan.stdout, plan.stdout + plan.stderr
+    assert "correct-horse" not in plan.stdout + plan.stderr
+    assert disk_digest(img) == before
+    bad = usb("write", "--iso", iso, "--device", dev, "--confirm-serial", "LOOPTEST",
+              "--encrypt", "--encrypt-confirm", "ENCRYPT /dev/not-this-disk")
+    assert bad.returncode != 0 and f"ENCRYPT {dev}" in (bad.stdout + bad.stderr)
+    assert disk_digest(img) == before
+
+
+def test_encrypt_names_the_disk_and_writes_only_the_data_partition(tmp_path, loopdisk):
+    """Opt-in encryption formats only the new VICTORDATA partition, and only after ENCRYPT <device>."""
+    if shutil.which("cryptsetup") is None or shutil.which("dmsetup") is None:
+        pytest.skip("cryptsetup not installed")
+    if subprocess.run(["dmsetup", "version"], capture_output=True).returncode != 0:
+        pytest.skip("device-mapper is not available in this kernel")
+    iso = image_with_sha(tmp_path)
+    _img, dev = loopdisk(6 << 30)
+    secret = b"correct-horse"
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, secret)
+    os.close(write_fd)
+    try:
+        made = usb("write", "--iso", iso, "--device", dev, "--confirm-serial", "LOOPTEST",
+                   "--encrypt", "--encrypt-confirm", f"ENCRYPT {dev}", "--passphrase-fd", str(read_fd),
+                   pass_fds=(read_fd,))
+    finally:
+        os.close(read_fd)
+    assert made.returncode == 0, made.stdout + made.stderr
+    assert secret.decode() not in made.stdout + made.stderr
+    info = sh("blkid", "-p", "-o", "export", dev + "p3").stdout
+    assert "TYPE=crypto_LUKS" in info and "LABEL=VICTORDATA" in info
+    sh("cryptsetup", "open", "--key-file", "-", dev + "p3", "victordata-usb", input=secret.decode())
+    try:
+        inside = sh("blkid", "-p", "-o", "export", "/dev/mapper/victordata-usb").stdout
+        assert "TYPE=ext4" in inside and "LABEL=VICTORDATA" in inside
+        mnt = tmp_path / "enc"
+        mnt.mkdir()
+        sh("mount", "/dev/mapper/victordata-usb", str(mnt))
+        assert (mnt / "victorlinux" / "chats").is_dir()
+        (mnt / "victorlinux" / "chats" / "keep.txt").write_text("precious")
+        sh("umount", str(mnt))
+    finally:
+        sh("cryptsetup", "close", "victordata-usb", check=False)
+    verified = usb("verify", "--iso", iso, "--device", dev)
+    assert verified.returncode == 0 and "encrypted LUKS2" in verified.stdout
+    new = image_with_sha(tmp_path, size=180 << 20, name="new.iso")
+    updated = usb("update", "--iso", new, "--device", dev, "--confirm-serial", "LOOPTEST")
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert "TYPE=crypto_LUKS" in sh("blkid", "-p", "-o", "export", dev + "p3").stdout
+    sh("cryptsetup", "open", "--key-file", "-", dev + "p3", "victordata-usb", input=secret.decode())
+    try:
+        mnt = tmp_path / "enc2"
+        mnt.mkdir()
+        sh("mount", "/dev/mapper/victordata-usb", str(mnt))
+        assert (mnt / "victorlinux" / "chats" / "keep.txt").read_text() == "precious"
+        sh("umount", str(mnt))
+    finally:
+        sh("cryptsetup", "close", "victordata-usb", check=False)
 
 
 def test_update_in_place_keeps_victordata_contents_and_verify_is_read_only(tmp_path, loopdisk):

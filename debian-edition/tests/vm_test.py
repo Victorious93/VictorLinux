@@ -7,6 +7,7 @@ Bootloader (BIOS/UEFI) boots are checked separately by `bootloader` mode (screen
 
   vm_test.py full ISO MODEL.gguf OUTDIR      # lifecycle/persistence/offline suite
   vm_test.py smoke ISO OUTDIR                # model-free boot + security-defaults checks (what CI runs)
+  vm_test.py encrypted ISO OUTDIR           # LUKS VICTORDATA: skip is a temporary session, then the passphrase unlocks the files
   vm_test.py bootloader ISO OUTDIR           # BIOS + UEFI boot-menu screenshots; fails on a blank screen
 
 Requires: qemu-system-x86_64, xorriso, OVMF (for UEFI), root (loop-mount disposable data disks).
@@ -121,12 +122,27 @@ class VM:
                 raise RuntimeError("QEMU rejected a console keystroke")
 
     def screenshot(self, path):
-        ppm = path + ".ppm"; self.qmp_cmd("screendump", filename=ppm); time.sleep(1)
+        ppm = path + ".ppm"
+        if os.path.exists(ppm):
+            os.unlink(ppm)
+        self.qmp_cmd("screendump", filename=os.path.abspath(ppm))
+        # screendump finishes after the QMP reply. Reading a partial PPM counts garbage colours.
+        last = -1
+        for _ in range(20):
+            if os.path.exists(ppm):
+                size = os.path.getsize(ppm)
+                if size > 64 and size == last:
+                    break
+                last = size
+            time.sleep(0.25)
         self.last_colors = ppm_colors(ppm) if os.path.exists(ppm) else 0
         if os.path.exists(ppm):
-            if shutil.which("convert"): subprocess.run(["convert", ppm, path])
-            else: shutil.move(ppm, path)
-            if os.path.exists(ppm): os.unlink(ppm)
+            if shutil.which("convert"):
+                subprocess.run(["convert", ppm, path], check=False)
+            if not os.path.exists(path):
+                shutil.move(ppm, path)
+            if os.path.exists(ppm):
+                os.unlink(ppm)
 
     def poweroff(self):
         try: self.sh("systemctl poweroff", 20)
@@ -154,6 +170,58 @@ def make_data_disk(path, size_mb, model=None, label="VICTORDATA"):
         os.makedirs(f"{mp}/models", exist_ok=True); shutil.copy(model, f"{mp}/models/test-model.gguf"); os.chown(f"{mp}/models", 1000, 1000)
         os.chown(f"{mp}/models/test-model.gguf", 1000, 1000)
         subprocess.run(["umount", mp]); os.rmdir(mp)
+
+
+FIXTURE_PASS = b"test-fixture-pass"
+
+
+def make_encrypted_data_disk(path, passphrase=FIXTURE_PASS):
+    """Whole-disk LUKS2 VICTORDATA for the encrypted-boot test. The cheap KDF is test-only."""
+    crypt_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                            "airootfs", "usr", "local", "lib", "victorlinux", "victordatacrypt.py")
+    # Debian treats a data filesystem with under 256 MiB free as "full", so the fixture has to be
+    # larger than the LUKS header plus that reserve or the unlocked volume never reports mounted-rw.
+    subprocess.run(["truncate", "-s", "1024M", path], check=True)
+    dev = subprocess.check_output(["losetup", "--find", "--show", path], text=True).strip()
+    mp = None
+    try:
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, passphrase)
+        os.close(write_fd)
+        env = dict(os.environ, VICTOR_DATACRYPT_TEST_KDF="1")
+        proc = subprocess.run([sys.executable, crypt_py, "format", "--device", dev, "--confirm", f"ENCRYPT {dev}",
+                               "--tree", "none", "--passphrase-fd", str(read_fd)],
+                              pass_fds=(read_fd,), env=env, capture_output=True)
+        os.close(read_fd)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode(errors="replace")[-600:])
+        subprocess.run(["cryptsetup", "open", "--key-file", "-", dev, "victordata-fixture"], input=passphrase, check=True)
+        mp = subprocess.check_output(["mktemp", "-d"], text=True).strip()
+        subprocess.run(["mount", "/dev/mapper/victordata-fixture", mp], check=True)
+        with open(os.path.join(mp, "marker.txt"), "w") as fh:
+            fh.write("encrypted-marker\n")
+        subprocess.run(["umount", mp], check=True)
+        os.rmdir(mp)
+        mp = None
+        subprocess.run(["cryptsetup", "close", "victordata-fixture"], check=True)
+    finally:
+        if mp and os.path.ismount(mp):
+            subprocess.run(["umount", mp], check=False)
+        if mp and os.path.isdir(mp) and not os.path.ismount(mp):
+            os.rmdir(mp)
+        subprocess.run(["cryptsetup", "close", "victordata-fixture"], check=False)
+        subprocess.run(["losetup", "-d", dev], check=False)
+
+
+def encrypted_session_script(state_path):
+    """Wait until the boot prompt has given up and storage has said this is a temporary session."""
+    return (
+        "for i in $(seq 90); do "
+        "grep -Eq 'timeout|skipped|failed' /run/victor/datacrypt.json 2>/dev/null && "
+        f"grep -Eq 'TEMPORARY SESSION' {state_path} 2>/dev/null && break; "
+        "sleep 1; done; echo DATACRYPT; cat /run/victor/datacrypt.json 2>/dev/null || echo missing-datacrypt; "
+        f"echo STATE; cat {state_path} 2>/dev/null || echo missing-state"
+    )
 
 
 def ctl(vm, args, timeout=300):
@@ -312,13 +380,25 @@ def bootloader(iso, out):
                "-cdrom", iso, "-boot", "d", "-qmp", f"unix:{sock},server=on,wait=off", "-serial", f"file:{w}/{mode}.serial"]
         if mode == "uefi": cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={ovmf}"]
         p = subprocess.Popen(cmd, stderr=subprocess.DEVNULL)
-        time.sleep(45)
+        time.sleep(20)
         v = VM.__new__(VM); v.qmp = sock
-        png = f"{out}/bootmenu-{mode}.png"; v.screenshot(png); time.sleep(20); v.screenshot(f"{out}/bootmenu-{mode}-later.png")
+        png = f"{out}/bootmenu-{mode}.png"
+        later = f"{out}/bootmenu-{mode}-later.png"
+        # KVM can still be on a black frame at the first sample, then the menu or the desktop.
+        # Either is a drawn screen. A firmware that never leaves black stays under the size threshold.
+        ok = False
+        colors = 0
+        deadline = time.time() + 70
+        while time.time() < deadline:
+            v.screenshot(png)
+            colors = getattr(v, "last_colors", 0)
+            if os.path.exists(png) and os.path.getsize(png) > 2000 and colors >= 4:
+                ok = True
+                break
+            time.sleep(5)
+        v.screenshot(later)
         p.kill(); p.wait()
-        # A blank/black screen has 1 colour; a boot menu with text has many. The threshold is a heuristic, not a measured value.
-        rec(f"{mode.upper()} boot: bootloader drew a non-blank screen ({getattr(v, 'last_colors', 0)} colours; inspect the PNG)",
-            os.path.exists(png) and os.path.getsize(png) > 2000 and getattr(v, "last_colors", 0) >= 4, png)
+        rec(f"{mode.upper()} boot: bootloader drew a non-blank screen ({colors} colours; inspect the PNG)", ok, png)
     json.dump(RESULTS, open(f"{out}/bootloader-report.json", "w"), indent=1)
     return 0 if all(r["ok"] for r in RESULTS) else 1
 
@@ -353,6 +433,39 @@ def smoke(iso, out):
     return 0 if RESULTS and all(r["ok"] for r in RESULTS) else 1
 
 
+def encrypted(iso, out):
+    """Boot with an encrypted VICTORDATA disk. Skipping the passphrase is a temporary session; unlocking keeps the files."""
+    os.makedirs(out, exist_ok=True)
+    w = f"{out}/vm-enc"
+    os.makedirs(w, exist_ok=True)
+    kern = extract_kernel(iso, f"{w}/k")
+    disk = f"{w}/luks.img"
+    make_encrypted_data_disk(disk)
+    secret = FIXTURE_PASS.decode()
+    vm = VM(iso, w, "encrypted", disks=[(disk, False)], net_restrict=True, kernel=kern,
+            kappend="victordata.timeout=2", mem=2048)
+    try:
+        vm.connect()
+        _rc, o = vm.sh(encrypted_session_script("/run/victor/storage.json"), 120)
+        rec("skip or timeout is a temporary session with no persistence",
+            any(s in o for s in ("timeout", "skipped", "failed")) and "TEMPORARY SESSION" in o, o[:500])
+        rc, o = vm.sh(f"printf '%s' {shlex.quote(secret)} | /usr/local/bin/victor-datacrypt unlock --passphrase-fd 0", 180)
+        rec("the passphrase unlocks VICTORDATA", rc == 0 and "Not unlocked" not in o, o[:400])
+        _rc, o = vm.sh("cat /run/victor/data/marker.txt; echo; cat /run/victor/storage.json")
+        rec("the file written before boot is on the unlocked partition", "encrypted-marker" in o and "mounted-rw" in o, o[:400])
+        _rc, o = vm.sh("journalctl -b --no-pager -o cat | grep -F " + shlex.quote(secret) + " && echo LEAKED || echo clean")
+        rec("the passphrase is not in the journal", "LEAKED" not in o and "clean" in o.split(), o[:200])
+        console = open(vm.console, errors="replace").read()
+        rec("the passphrase is not on the boot console", secret not in console)
+    except Exception as e:
+        rec("encrypted Debian boot completed", False, e)
+    finally:
+        vm.poweroff()
+    json.dump(RESULTS, open(f"{out}/encrypted-report.json", "w"), indent=1)
+    print(f"RESULT pass={sum(r['ok'] for r in RESULTS)} fail={sum(not r['ok'] for r in RESULTS)}")
+    return 0 if RESULTS and all(r["ok"] for r in RESULTS) else 1
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "full":
         sys.exit(full(sys.argv[2], sys.argv[3], sys.argv[4]))
@@ -360,5 +473,7 @@ if __name__ == "__main__":
         sys.exit(smoke(sys.argv[2], sys.argv[3]))
     elif sys.argv[1] == "bootloader":
         sys.exit(bootloader(sys.argv[2], sys.argv[3]))
+    elif sys.argv[1] == "encrypted":
+        sys.exit(encrypted(sys.argv[2], sys.argv[3]))
     else:
         sys.exit(__doc__)

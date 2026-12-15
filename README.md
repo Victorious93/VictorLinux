@@ -133,7 +133,7 @@ FAT32 refuses single files of 4 GiB or more *before* a copy starts. Details, beh
 
 | Method | Status |
 |---|---|
-| **USB stick, raw hybrid image + `VICTORDATA`** (`make-usb.sh`, default) | UEFI + BIOS; layout planner and GPT path tested on loop devices and in QEMU with a generic test image; the VictorLinux ISO on real hardware is **not** verified |
+| **USB stick, raw hybrid image + `VICTORDATA`** (`make-usb.sh`, default; `--encrypt` makes the new data partition LUKS2) | UEFI + BIOS; layout planner and GPT path tested on loop devices and in QEMU with a generic test image; the VictorLinux ISO on real hardware is **not** verified |
 | **USB stick written by [Victorious Flash](https://github.com/Victorious93/victorious-flash)** (desktop or Android OTG) | Raw ISO write only; Flash does **not** create `VICTORDATA` and does not support targets above 2 TiB. Use the native VictorLinux media tool for persistent boot media ([comparison](docs/BOOT_CHECKLIST.md#victorious-flash-writing-a-stick-or-booting-from-a-phone)). |
 | **Phone as read-only boot medium** (rooted Android, USB gadget) | Unchanged. Persistence comes from a **separate** writable drive; any ext4/btrfs/xfs volume can be the state drive |
 | Ventoy (`--layout ventoy`) | Optional. An earlier UEFI boot failure with this ISO is **unresolved** |

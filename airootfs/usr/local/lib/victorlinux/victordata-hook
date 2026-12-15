@@ -1,0 +1,139 @@
+#!/bin/sh
+# Unlock an encrypted VICTORDATA partition during early boot (Arch initramfs and Debian live-boot).
+# The passphrase is read from the console and given to cryptsetup on a pipe.
+# It is never written to a file, the kernel command line, or this script's output.
+# Enter alone, or no answer before the timeout, continues with a session that has no persistence.
+# shellcheck disable=SC3045
+
+set -u
+
+STATE=/run/victor/datacrypt.json
+MAPPER=victordata
+
+msg() {
+    printf '%s\n' "$1" >/dev/console 2>/dev/null || true
+}
+
+write_state() {
+    # $1 state  $2 device  $3 uuid  $4 mapper or empty  $5 message
+    mkdir -p /run/victor
+    mapper=null
+    if [ -n "$4" ]; then
+        mapper="\"$4\""
+    fi
+    umask 022
+    printf '{"state":"%s","device":"%s","uuid":"%s","mapper":%s,"message":"%s"}\n' \
+        "$1" "$2" "$3" "$mapper" "$5" > "$STATE"
+    chmod 644 "$STATE"
+}
+
+timeout_of() {
+    t=120
+    if [ -r /proc/cmdline ]; then
+        hit=$(sed -n 's/.*[[:space:]]victordata\.timeout=\([0-9][0-9]*\).*/\1/p; s/^victordata\.timeout=\([0-9][0-9]*\).*/\1/p' /proc/cmdline | head -n 1)
+        if [ -n "$hit" ]; then
+            t=$hit
+        fi
+    fi
+    printf '%s' "$t"
+}
+
+field() {
+    printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1
+}
+
+is_data_luks() {
+    kind=$(field "$1" TYPE)
+    label=$(field "$1" LABEL)
+    part=$(field "$1" PART_ENTRY_NAME)
+    [ "$kind" = "crypto_LUKS" ] || return 1
+    [ "$label" = "VICTORDATA" ] || [ "$label" = "TORIDATA" ] || [ "$part" = "VICTORDATA" ] || [ "$part" = "TORIDATA" ]
+}
+
+collect() {
+    found=""
+    for sysdev in /sys/class/block/*; do
+        name=$(basename "$sysdev")
+        case "$name" in
+            loop*|ram*|dm-*|sr*|zram*|nbd*|fd*) continue ;;
+        esac
+        node=/dev/$name
+        [ -b "$node" ] || continue
+        blob=$(blkid -p -o export "$node" 2>/dev/null) || continue
+        if is_data_luks "$blob"; then
+            found="${found}${node}
+"
+        fi
+    done
+    printf '%s' "$found"
+}
+
+main() {
+    # init-bottom and the userspace service both call this. The first decision stands.
+    if [ -f "$STATE" ]; then
+        exit 0
+    fi
+    command -v cryptsetup >/dev/null 2>&1 || exit 0
+    command -v blkid >/dev/null 2>&1 || exit 0
+    if [ -e "/dev/mapper/$MAPPER" ]; then
+        write_state unlocked "" "" "/dev/mapper/$MAPPER" "Encrypted VICTORDATA was already open."
+        exit 0
+    fi
+    list=""
+    i=0
+    while [ "$i" -lt 8 ]; do
+        list=$(collect)
+        [ -n "$list" ] && break
+        i=$((i + 1))
+        sleep 1
+    done
+    [ -n "$list" ] || exit 0
+    count=$(printf '%s\n' "$list" | sed '/^$/d' | wc -l)
+    if [ "$count" -gt 1 ]; then
+        write_state ambiguous "" "" "" "Several encrypted VICTORDATA drives are attached. Temporary session: nothing will be saved."
+        msg "VictorLinux: several encrypted VICTORDATA drives are attached. Temporary session: nothing will be saved."
+        exit 0
+    fi
+    node=$(printf '%s\n' "$list" | sed '/^$/d' | head -n 1)
+    case "$node" in
+        /dev/[A-Za-z0-9]*) ;;
+        *) exit 0 ;;
+    esac
+    uuid=$(field "$(blkid -p -o export "$node" 2>/dev/null || true)" UUID)
+    t=$(timeout_of)
+    tries=0
+    while [ "$tries" -lt 3 ]; do
+        msg "VictorLinux: passphrase for encrypted VICTORDATA on ${node}"
+        msg "(press Enter to skip and use a temporary session)"
+        phrase=""
+        if ! IFS= read -r -s -t "$t" phrase </dev/console; then
+            printf '\n' >/dev/console 2>/dev/null || true
+            unset phrase
+            write_state timeout "$node" "$uuid" "" "No passphrase entered. Temporary session: nothing will be saved."
+            msg "No answer. Temporary session: nothing will be saved."
+            exit 0
+        fi
+        printf '\n' >/dev/console 2>/dev/null || true
+        if [ -z "$phrase" ]; then
+            unset phrase
+            write_state skipped "$node" "$uuid" "" "Passphrase skipped. Temporary session: nothing will be saved."
+            msg "Skipped. Temporary session: nothing will be saved."
+            exit 0
+        fi
+        if printf '%s' "$phrase" | cryptsetup open --type luks2 --key-file - "$node" "$MAPPER"; then
+            unset phrase
+            write_state unlocked "$node" "$uuid" "/dev/mapper/$MAPPER" "Encrypted VICTORDATA unlocked."
+            msg "Unlocked. Your data will be used."
+            exit 0
+        fi
+        unset phrase
+        tries=$((tries + 1))
+        left=$((3 - tries))
+        msg "Wrong passphrase. ${left} attempt(s) left."
+    done
+    write_state failed "$node" "$uuid" "" "Passphrase not accepted. Temporary session: nothing will be saved."
+    msg "Not unlocked. Temporary session: nothing will be saved."
+    exit 0
+}
+
+main

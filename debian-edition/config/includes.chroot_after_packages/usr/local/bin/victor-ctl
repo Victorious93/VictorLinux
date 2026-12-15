@@ -275,12 +275,14 @@ def main():
         for n in subs:
             r[n] = s.add_parser(n)
         return r
-    st = g("storage", "status", "list", "select", "session", "check", "repair", "init", "health")
+    st = g("storage", "status", "list", "select", "session", "check", "repair", "init", "health", "unlock", "passphrase", "encrypt-existing")
     bk = g("backup", "list", "create", "inspect", "restore")
     bk["create"].add_argument("--include-secrets", action="store_true", help="also back up the API key and TLS keys")
     bk["inspect"].add_argument("backup"); bk["restore"].add_argument("backup")
     bk["restore"].add_argument("--yes", action="store_true", help="confirm: replace current settings and chats (previous copies are kept)")
     st["select"].add_argument("uuid")
+    st["encrypt-existing"].add_argument("device")
+    st["encrypt-existing"].add_argument("--confirm", required=True)
     hwp = g("hw", "snapshot", "backend", "recommend")
     mo = g("model", "list", "import", "inspect", "select", "remove", "library", "hash", "remember", "accept")
     mo["hash"].add_argument("names", nargs="*"); mo["hash"].add_argument("--expected")
@@ -331,6 +333,12 @@ def main():
                 out(a, storage_health())
             elif a.cmd == "init":
                 storage.ensure_layout(root_dir()); out(a, "layout ready")
+            elif a.cmd == "unlock":
+                os.execvp("sudo", ["sudo", "-n", "/usr/local/lib/victorlinux/victor-priv", "storage-unlock"])
+            elif a.cmd == "passphrase":
+                os.execvp("sudo", ["sudo", "-n", "/usr/local/lib/victorlinux/victor-priv", "storage-passphrase"])
+            elif a.cmd == "encrypt-existing":
+                os.execvp("sudo", ["sudo", "-n", "/usr/local/lib/victorlinux/victor-priv", "storage-migrate", a.device, a.confirm])
         elif a.grp == "hw":
             if a.cmd == "snapshot":
                 out(a, hw.snapshot())
