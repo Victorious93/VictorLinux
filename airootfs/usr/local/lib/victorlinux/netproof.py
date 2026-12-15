@@ -519,3 +519,50 @@ def render_text(s, caveats=True):
     if caveats:
         lines += ["", "How this works:"] + ["- " + c for c in s["caveats"]]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- command line (victor-diag net / victor-ctl net)
+def load_summary(path=SNAPSHOT, now=None):
+    """Summary from the monitor's snapshot. Root with no monitor running may ask the kernel directly."""
+    snap = read_snapshot(path)
+    if snap is None and hasattr(os, "geteuid") and os.geteuid() == 0:
+        snap = Monitor().snapshot(load_rules=False)
+    return summarize(snap, now)
+
+
+def exit_code(s):
+    """0 = measured and nothing reached the internet; 1 = internet connection attempts were seen; 2 = not measuring/unknown."""
+    if s["status"] != "ok" or s["verdict"] == "unknown":
+        return 2
+    return 1 if s["verdict"] == "traffic" else 0
+
+
+def cli_main(argv, prog="victor-diag net", out=print, path=SNAPSHOT):
+    import argparse
+    ap = argparse.ArgumentParser(prog=prog, description="Show what left this PC since boot, counted by the kernel. "
+                                 "Exit status: 0 nothing reached the internet, 1 internet connection attempts seen, 2 not measuring.")
+    ap.add_argument("--json", action="store_true", help="machine-readable summary")
+    ap.add_argument("--brief", action="store_true", help="one line")
+    ap.add_argument("--no-notes", action="store_true", help="leave out the 'How this works' notes")
+    ap.add_argument("--watch", nargs="?", type=float, const=2.0, metavar="SECONDS", help="refresh until Ctrl-C")
+    a = ap.parse_args(argv)
+
+    def once():
+        s = load_summary(path)
+        if a.json:
+            out(json.dumps(s, indent=2))
+        elif a.brief:
+            out(s["headline"] + (" - " + s["message"] if s["status"] != "ok" else ""))
+        else:
+            out(render_text(s, caveats=not a.no_notes))
+        return exit_code(s)
+
+    if not a.watch:
+        return once()
+    try:
+        while True:
+            out("\x1b[2J\x1b[H", end="") if out is print else None
+            code = once()
+            time.sleep(max(1.0, a.watch))
+    except KeyboardInterrupt:
+        return code
