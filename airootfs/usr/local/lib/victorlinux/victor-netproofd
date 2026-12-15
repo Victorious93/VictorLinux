@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""VictorLinux offline-proof monitor (root, observation only).
+
+Loads the counting rules (netproof.RULES) if they are missing, re-reads the kernel counters every couple of seconds,
+adds last-seen times and best-effort program names, and writes /run/victorlinux/netproof/snapshot.json for the
+Control Center, victor-diag/victor-ctl and the Tk tab. It never opens a network connection (the unit denies every
+address family except netlink and local sockets), never changes a packet, and never downloads anything."""
+import os
+import signal
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+try:
+    import netproof
+except ImportError:                    # Debian edition keeps shared code in the victorlib package
+    from victorlib import netproof
+
+
+def main():
+    stop = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.append(1))
+    mon = netproof.Monitor()
+    mon.adopt(netproof.read_snapshot())
+    while not stop:
+        try:
+            netproof.write_snapshot(mon.snapshot())
+        except Exception as e:  # noqa: BLE001 - keep counting; the error is visible in the journal
+            print("victor-netproofd: " + type(e).__name__ + ": " + str(e), file=sys.stderr, flush=True)
+        for _ in range(int(netproof.POLL * 10)):
+            if stop:
+                break
+            time.sleep(0.1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

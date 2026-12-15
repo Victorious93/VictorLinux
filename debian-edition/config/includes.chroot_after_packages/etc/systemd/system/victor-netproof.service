@@ -1,0 +1,30 @@
+[Unit]
+Description=VictorLinux offline proof: count connections leaving this PC (observation only)
+Documentation=https://github.com/Victorious93/VictorLinux/blob/main/docs/offline-proof.md
+After=nftables.service
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/victorlinux/victor-netproofd
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=victorlinux/netproof
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+# Read-only observer: it can talk netlink (to nft) and local sockets, never the network.
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
