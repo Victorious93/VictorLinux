@@ -22,7 +22,7 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.append(1))
     mon = netproof.Monitor()
-    mon.adopt(netproof.read_snapshot())
+    mon.adopt(netproof.read_snapshot(netproof.SNAPSHOT))
     while not stop:
         try:
             netproof.write_snapshot(mon.snapshot())

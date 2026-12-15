@@ -31,6 +31,8 @@ def _unshare_prefix():
 
 
 PREFIX = _unshare_prefix()
+if os.environ.get("VICTOR_REQUIRE_KERNEL_TEST") and PREFIX is None:   # CI must really run this, never skip it
+    raise RuntimeError("VICTOR_REQUIRE_KERNEL_TEST is set but nft or network namespaces are unavailable")
 pytestmark = pytest.mark.skipif(PREFIX is None, reason="needs nft plus a usable network namespace")
 
 

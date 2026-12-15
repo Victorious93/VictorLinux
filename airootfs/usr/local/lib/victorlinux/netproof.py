@@ -247,6 +247,7 @@ class Monitor:
         self.counting_since = None
         self.was_present = False
         self.counters = {}
+        self.error = ""
 
     def boot_time(self):
         try:
@@ -339,7 +340,7 @@ class Monitor:
                 pass
         return {"version": VERSION, "written": now, "boot_time": self.boot_time(), "counting_since": self.counting_since,
                 "table_present": k["present"], "counters": k["counters"], "entries": k["entries"],
-                "procs": self.procs, "resets": self.resets, "error": getattr(self, "error", "")}
+                "procs": self.procs, "resets": self.resets, "error": self.error}
 
 
 def entry_key(e):
@@ -355,7 +356,9 @@ def write_snapshot(snap, path=SNAPSHOT):
     os.replace(tmp, path)
 
 
-def read_snapshot(path=SNAPSHOT):
+def read_snapshot(path=None):
+    """Dev/test override: VICTOR_NETPROOF_SNAPSHOT (the root monitor always passes the real path explicitly)."""
+    path = path or os.environ.get("VICTOR_NETPROOF_SNAPSHOT") or SNAPSHOT
     try:
         with open(path) as f:
             s = json.load(f)
@@ -522,7 +525,7 @@ def render_text(s, caveats=True):
 
 
 # ---------------------------------------------------------------- command line (victor-diag net / victor-ctl net)
-def load_summary(path=SNAPSHOT, now=None):
+def load_summary(path=None, now=None):
     """Summary from the monitor's snapshot. Root with no monitor running may ask the kernel directly."""
     snap = read_snapshot(path)
     if snap is None and hasattr(os, "geteuid") and os.geteuid() == 0:
@@ -537,7 +540,7 @@ def exit_code(s):
     return 1 if s["verdict"] == "traffic" else 0
 
 
-def cli_main(argv, prog="victor-diag net", out=print, path=SNAPSHOT):
+def cli_main(argv, prog="victor-diag net", out=print, path=None):
     import argparse
     ap = argparse.ArgumentParser(prog=prog, description="Show what left this PC since boot, counted by the kernel. "
                                  "Exit status: 0 nothing reached the internet, 1 internet connection attempts seen, 2 not measuring.")

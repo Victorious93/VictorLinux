@@ -91,6 +91,7 @@ Run these as `victor` in a terminal on the booted system. Several need `sudo -n`
 | `victor-storage` | `list`, `status`, `use ROLE DRIVE --folder DIR`, `state DRIVE`, `eject` — multi-drive storage |
 | `victor-hardware` | JSON: measured hardware and estimated model advice |
 | `victor-diag` | Human-readable diagnostics (GPU, Vulkan, backend, storage, log tails). Safe-ish to paste; key-like tokens are redacted |
+| `victor-diag net` (Debian: `victor-ctl net`) | Offline proof: connections that left this PC since boot, counted by the kernel; see [offline proof](offline-proof.md) |
 | `victor-check` | Same checks as *Full PC check*, plus a short speed test if a model is already loaded |
 | `victor-model-import FILE.gguf` | Copy a GGUF (or a split set) into storage; `--to-storage` for a chosen models drive |
 | `victor-bench [backend] model.gguf` | llama-bench on that file |
