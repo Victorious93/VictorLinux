@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import victorcommon as tc  # noqa: E402
 import companion  # noqa: E402
 import apikeys  # noqa: E402
+import modellink  # noqa: E402
 
 OLLAMA_ROUTES = ("/api/version", "/api/tags", "/api/generate", "/api/chat")
 ALLOWED_PREFIXES = ("/v1/", "/completion", "/completions", "/chat/completions", "/models", "/props",
@@ -160,11 +161,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sys.stderr.write("%s %s %s\n" % (tc.now(), self.client_address[0], fmt % a))
 
     # -- helpers
+    def _unread_body(self):
+        """True when the client sent a body that was not read (an early refusal). Keeping the connection open would make
+        the gateway parse that body as the next request on the same connection, so such replies close it."""
+        if getattr(self, "_body_read", True):
+            return False
+        raw = (self.headers.get("Content-Length") or "0").strip() if self.headers else "0"
+        return raw != "0" or bool(self.headers and self.headers.get("Transfer-Encoding"))
+
+    def _discard_body(self, limit=1 << 20):
+        """Read and drop a small unread body so the connection stays in sync (closing a TLS socket with unread input makes
+        the kernel reset it, and the client never sees the refusal). -> False when the body is too large or malformed."""
+        try:
+            n = content_length(self.headers, limit)
+            if self.headers.get("Transfer-Encoding"):
+                return False
+            while n > 0:
+                chunk = self.rfile.read(min(n, 65536))
+                if not chunk:
+                    return False
+                n -= len(chunk)
+            self._body_read = True
+            return True
+        except (ValueError, OSError):
+            return False
+
     def _json(self, code, obj, extra=None):
         b = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
+        if self._unread_body() and not self._discard_body():
+            self.send_header("Connection", "close")
+            self.close_connection = True
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -176,7 +205,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _authed(self):
         """-> None when allowed, else a reason: missing | invalid | expired | rate. Keys are stored as sha256 hashes."""
-        self._key = None
+        self._key, self._meta = None, None
         cfg = self.cfg
         if not cfg["require_auth"]:
             return None
@@ -186,6 +215,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if why:
             return why
         self._key = (apikeys.key_id(kh), meta.get("name"))
+        self._meta = meta
         if not State.limiter.allow(self._key[0], meta.get("rpm") or 0):
             return "rate"
         return None
@@ -203,6 +233,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not 0 < n <= 4096:
             return self._json(400, {"v": 1, "ok": False, "err": "bad_request"})
         try:
+            self._body_read = True
             b = json.loads(self.rfile.read(n))
             assert isinstance(b, dict) and b.get("v") == 1
         except (ValueError, AssertionError):
@@ -224,7 +255,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                 "note": "Store this key in the phone's keystore. It is not shown again."})
 
     def _route(self):
-        self._status, self._key = 0, None
+        self._status, self._key, self._meta, self._body = 0, None, None, None
+        self._body_read = False
         try:
             return self._route_inner()
         finally:
@@ -251,6 +283,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(401, {"error": {"message": "Missing or invalid API key. Send 'Authorization: Bearer <key>'.",
                                               "type": "authentication_error"}},
                               {"WWW-Authenticate": 'Bearer realm="victor"'})
+        pol = modellink.policy(self._meta) if self._meta else None
+        if pol is not None:
+            done = self._model_link(pol, path)
+            if done:
+                return
         if path == "/victor/companion":
             if self.command != "GET":
                 return self._json(405, {"error": {"message": "read-only endpoint"}}, {"Allow": "GET"})
@@ -266,12 +303,62 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(404, {"error": {"message": "path not exposed by gateway"}})
         self._proxy()
 
+    # ---- Model Link: limits for keys that belong to a linked device (modellink.py) -------------------
+    def _link_err(self, d):
+        status, code, msg = d
+        return self._json(status, {"error": {"message": msg, "type": code, "code": code}})
+
+    def _model_link(self, pol, path):
+        """Apply a linked device's transport, path and model rules. True = a response was sent."""
+        d = modellink.denial(pol, self.client_address[0], bool(self.cfg.get("tls")), self.command, path)
+        if d:
+            self._link_err(d)
+            return True
+        wanted = ""
+        if self.command == "POST":
+            try:
+                n = content_length(self.headers, self.cfg["max_body"])
+            except ValueError as e:
+                self._json(413 if "large" in str(e) else 400, {"error": {"message": str(e)}})
+                return True
+            self._body_read = True
+            self._body = self.rfile.read(n) if n else b""
+            try:
+                wanted = modellink.requested_model(json.loads(self._body) if self._body else {})
+            except ValueError:
+                self._json(400, {"error": {"message": "invalid JSON body", "type": "invalid_request_error"}})
+                return True
+            if not self._await_swap():                 # judge the model that will actually answer, not the outgoing one
+                self._switching()
+                return True
+        loaded = modellink.loaded_model(tc.RUN_DIR, self.cfg.get("model_path"))
+        if path == "/victor/link":
+            self._json(200, modellink.link_info(self._key[0], self._meta, loaded, self.cfg.get("tls"), self.client_address[0]))
+            return True
+        if path in modellink.MODEL_LIST_PATHS:
+            self._json(200, modellink.models_list(pol, loaded, int(time.time())))
+            return True
+        if path == "/api/tags" and not modellink.model_allowed(pol, loaded):
+            self._json(200, {"models": []})
+            return True
+        if self.command == "POST":
+            d = modellink.model_denial(pol, loaded, wanted)
+            if d:
+                self._link_err(d)
+                return True
+        return False
+
     # ---- Ollama-compatible subset (so Ollama-only clients can use this PC) -------------------------
     # Translated onto llama-server. Deliberately NOT forwarded: tools/functions, images, model pull/push/delete/create.
     def _read_json(self):
-        n = content_length(self.headers, self.cfg["max_body"])
+        if self._body is not None:                     # already read by the Model Link check
+            raw = self._body
+        else:
+            n = content_length(self.headers, self.cfg["max_body"])
+            self._body_read = True
+            raw = self.rfile.read(n) if n else b""
         try:
-            return json.loads(self.rfile.read(n) or b"{}") if n else {}
+            return json.loads(raw or b"{}")
         except ValueError:
             raise ValueError("invalid JSON body")
 
@@ -416,11 +503,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return False
 
     def _proxy(self):
-        try:
-            n = content_length(self.headers, self.cfg["max_body"])
-        except ValueError as e:
-            return self._json(413 if "large" in str(e) else 400, {"error": {"message": str(e)}})
-        body = self.rfile.read(n) if n else None
+        if self._body is not None:                     # already read by the Model Link check
+            body = self._body or None
+        else:
+            try:
+                n = content_length(self.headers, self.cfg["max_body"])
+            except ValueError as e:
+                return self._json(413 if "large" in str(e) else 400, {"error": {"message": str(e)}})
+            self._body_read = True
+            body = self.rfile.read(n) if n else None
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
         hdrs["Authorization"] = "Bearer " + self.cfg["upstream_key"]
         with State.lock:
