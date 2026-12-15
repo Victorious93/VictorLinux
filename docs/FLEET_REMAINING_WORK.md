@@ -10,6 +10,26 @@ Owner: Victorious. Scope: VictorLinux coordinator, DroidCommand-AI workers, Vict
 - [x] VictorSuite [#128](https://github.com/Victorious93/VictorSuite/pull/128): explicit process termination and late approval expiry checks merged after successful Build.
 - [x] VictorLinux [#71](https://github.com/Victorious93/VictorLinux/pull/71): four-worker synthetic readiness tests. Merged as `418f2c5` (rechecked 2026-12-03); Validate and Pi image green, Build ISO green on later `main` `b687a43`.
 
+## Model Link (phone uses the PC's models), 2026-12-15
+
+Branch `feat/fleet-model-link`. Reuses the optional OpenAI-compatible gateway and *Pair phone*; no new protocol, no relay. See [model-link.md](model-link.md).
+
+- [x] Implemented (Arch edition): per-device link policy on gateway keys (model allowlist, scope private or mesh, pause), existing per-key rate limit and revocation, transport rule (pinned HTTPS, Mesh address or loopback; plain LAN HTTP and public addresses refused), inference-only paths, `GET /victor/link`, **Linked devices** Control Center tab, client contract v1.
+- [x] Fixed on the way: an early gateway refusal (401, 403) left the request body unread, so a kept-alive connection parsed it as the next request. Small bodies are now drained before the reply.
+- [x] Fleet `inference.run` policy on `devices.model_link_json`, set by `victor-fleet model-link` and the same Unix admin socket. NULL means the #133 behaviour is unchanged. A corrupt value fails closed. Pause blocks `inference.run` only.
+- [x] Optional `fleet_device` on a gateway key so Fleet **Revoke** / **Unpair** for that one device also deletes that key. The fleet device bearer is not accepted on the gateway.
+- [x] Tested in this tree, not on hardware: `fleet/tests/test_model_link.py` (pinned TLS to the gateway, fake llama-server) and `fleet/tests/test_fleet_model_link.py` (pinned TLS to the coordinator). Both are in the Validate workflow step "Model Link simulated phones".
+- [ ] Phone side: implement the contract in DroidCommand-AI, VictorSuite and Victorious Browser (pin `gfp`, `/victor/link`, error codes). Not started; separate repos. Do not patch those repos from VictorLinux.
+- [ ] One allowlist. The gateway lists `.gguf` file names. The fleet policy lists job aliases such as `victor-local`. They are separate stores in this slice.
+- [ ] Attribute a PC-executed `inference.run` to the phone that asked. That needs a requester id on the existing job. Do not add a third protocol, and do not accept the fleet device bearer on the gateway (that credential also authorises shell jobs).
+- [ ] Optional default-deny for fleet `inference.run`. NULL stays permissive so existing workers keep working.
+- [ ] Debian edition: it has no gateway (llama-server serves the API directly), so it has no pairing or gateway Model Link yet. `victor-fleet model-link` still applies where the coordinator is installed. The Pi and Debian Tk apps have no Linked devices tab.
+- [ ] Mesh-only bind helper: one button that binds the gateway to the Mesh address (`tailscale ip`) and turns on HTTPS. Today the owner types the address.
+- [ ] Per-device concurrency and token budgets (today only requests per minute).
+- [ ] Owner-approved remote model switching for phones (today phones get `model_not_loaded`).
+- [ ] Browser: `tests/browser_ui.js` opens every tab, including Linked devices, and checks the palette and page errors. It does not click Edit, Pause, or Revoke on that tab.
+- [ ] Real acceptance: a real phone app over a real Headscale/Victorious Mesh to a booted VictorLinux PC with a real llama-server. Nothing was run on hardware.
+
 ## P0 — security and session lifecycle (no physical PC needed)
 
 - [x] VictorLinux: fix pending input surviving terminal finalization in `fleet/victorfleet/terminal.py`. **Merged** as [#74](https://github.com/Victorious93/VictorLinux/pull/74) (`3f40dfa`) with regression tests across final states. Android-side handling of the close sequence gap still needs the cross-repo check noted in #74. Source inspection indicates `TerminalHub._finish` appends a close chunk without purging queued input. Reproduce first; preserve sequence/ack semantics and ensure the worker receives termination even when queued sequence numbers are discarded. Preserve legitimate output and exit status; do not replay input on reconnect.
