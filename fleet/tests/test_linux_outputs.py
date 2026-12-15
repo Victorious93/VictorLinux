@@ -134,5 +134,18 @@ class OutputUploadTests(Base):
         self.assertEqual((st, body), (200, DATA))
 
 
+class OutputLimitTests(unittest.TestCase):
+    def test_invalid_output_limits_are_rejected_before_opening_a_file(self):
+        with (
+            patch.object(outputs.os, "open", side_effect=AssertionError("unexpected file access")) as open_output,
+            patch.object(lw.Transport, "connection") as connection,
+        ):
+            for limit in (-1, outputs.MAX_OUTPUT + 1, True, None):
+                with self.subTest(limit=limit), self.assertRaisesRegex(lw.WorkerError, "size limit"):
+                    outputs.upload_output(None, "synthetic-job", 1, "unused", max_bytes=limit)
+        open_output.assert_not_called()
+        connection.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
