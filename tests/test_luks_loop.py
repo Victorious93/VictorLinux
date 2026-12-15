@@ -20,7 +20,7 @@ import victorstorage as vs
 
 LIB = os.path.join(os.path.dirname(__file__), "..", "airootfs", "usr", "local", "lib", "victorlinux")
 PRIV = os.path.realpath(os.path.join(LIB, "victor-priv"))
-REQUIRED = os.environ.get("VICTOR_REQUIRE_LUKS_LOOP") == "1"
+REQUIRED = "1" in (os.environ.get("VICTOR_REQUIRE_LUKS_LOOP"), os.environ.get("VICTOR_LUKS_LOOP_REQUIRED"))
 PW = "correct horse battery staple Ünï"
 
 

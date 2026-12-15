@@ -149,12 +149,16 @@ def luks_unlock(selector, passphrase=None, keyfile=None, readonly=False):
         raise vs.StorageError("That volume is not a LUKS drive. Only LUKS1 and LUKS2 can be unlocked (BitLocker cannot).")
     if v["luks"]["unlocked"]:
         raise vs.StorageError("That drive is already unlocked. Use the volume inside it (see `victor-storage list`).")
+    payload = None
     try:
         key = luksunlock.read_keyfile(keyfile) if keyfile else None
         payload = luksunlock.encode_secret(passphrase or None, key)
     except luksunlock.LuksError as e:
         raise vs.StorageError(str(e))
     rc, out = priv(["luks-unlock", v["uuid"], "ro" if readonly else "rw"], stdin=payload, timeout=400)
+    if payload and out and payload in out:
+        out = out.replace(payload, "[hidden]")
+    payload = None
     _VOL_CACHE["t"] = 0.0
     if rc != 0:
         raise vs.StorageError(out or "Could not unlock the drive.")

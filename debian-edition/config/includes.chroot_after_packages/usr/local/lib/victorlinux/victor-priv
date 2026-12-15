@@ -472,6 +472,12 @@ def _luks_container(uuid):
     hits = [d for d in _luks_nodes() if d.get("fstype") == luksunlock.LUKS_FSTYPE and (d.get("uuid") or "").lower() == uuid.lower()]
     if len(hits) != 1:
         die("No LUKS drive with that UUID was found." if not hits else "More than one drive has that LUKS UUID; disconnect one of them.")
+    path = os.path.realpath(hits[0].get("path") or "")
+    for mp in ("/run/live/medium", "/run/live/rootfs", "/cdrom"):
+        found = run(["findmnt", "-n", "-o", "SOURCE", "--target", mp])
+        src = (found.stdout or "").strip()
+        if found.returncode == 0 and src.startswith("/dev/") and os.path.realpath(src) == path:
+            die("Refusing: that is the live boot medium.")
     return hits[0]
 
 
@@ -490,12 +496,17 @@ def cmd_luks_unlock(uuid, mode):
     kids = [c for c in (d.get("children") or []) if c.get("type") == "crypt"]
     if kids:
         die(f"That drive is already unlocked (as {kids[0].get('path') or kids[0].get('name')}). Lock it first.")
+    secret = None
     try:
         secret = luksunlock.decode_secret(sys.stdin.read(2 * luksunlock.MAX_KEYFILE + 4096))
         want_ro = mode == "ro" or bool(d.get("ro"))
         info = luksunlock.open_volume(d.get("path") or f"/dev/{d.get('name')}", d["uuid"], secret, readonly=want_ro)
     except luksunlock.LuksError as e:
         die(str(e))
+    except SystemExit:
+        raise
+    except Exception:
+        die("Could not unlock the drive.")
     finally:
         secret = None
     run(["udevadm", "settle", "--timeout=10"])
@@ -505,10 +516,15 @@ def cmd_luks_unlock(uuid, mode):
         _luks_relock(d["uuid"])
         die(f"The drive unlocked, but the volume inside has {'no filesystem VictorLinux can use' if not fs else repr(fs)} "
             "(or no filesystem UUID), so it was locked again. Nothing was changed on it.")
-    uid, gid = uid_gid()
+    try:
+        uid, gid = uid_gid()
+    except KeyError:
+        _luks_relock(d["uuid"])
+        die("The victor account is missing, so the drive cannot be mounted.")
     mp = os.path.join(LUKS_MOUNT_BASE, re.sub(r"[^0-9A-Za-z-]", "", iuuid))
     os.makedirs(mp, exist_ok=True)
-    fstype = "ntfs3" if fs == "ntfs" else fs
+    # ntfs-3g (mount -t ntfs). The Arch edition uses the in-kernel ntfs3 driver instead.
+    fstype = "ntfs" if fs == "ntfs" else fs
     note, rw = "mounted read-only as requested", False
     if not want_ro:
         r = run(["mount", "-t", fstype, "-o", luksunlock.mount_options(fs, False, uid, gid), info["path"], mp])
