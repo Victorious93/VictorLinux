@@ -37,7 +37,7 @@ See [PC node setup and installed-system roadmap](docs/pc-node.md). The `victor-n
 | **Private local AI** | llama.cpp with CPU and Vulkan builds (optional NVIDIA CUDA / HIP), automatic backend, GPU offload and context sizing from the hardware you actually booted |
 | **Models you already have** | GGUF models used **in place** from any drive, including read-only drives and complete split sets; offline model advisor; [model library](docs/model-library.md) with background SHA-256 integrity checks, remembered per-model settings and "worked on this PC" history |
 | **Any drive, any size** | Storage chosen by detected capacity and capability. USB, internal SATA/NVMe, external SSD/HDD and SD cards, simultaneously; boot-media preparation for multi-terabyte drives |
-| **Control Center** | Local web UI in the VictorLinux palette (#0B0F1A, cyan #00E5FF, magenta #FF2BD6) with a live status dashboard (model, backend, API, storage, RAM/VRAM), keyboard navigation and responsive layout, plus CLI: `victor-open`, `victor-storage`, `victor-hardware`, `victor-diag` |
+| **Control Center** | Local web UI in the VictorLinux palette (#0B0F1A, cyan #00E5FF, magenta #FF2BD6) with a live status dashboard (model, backend, API, storage, RAM/VRAM), a Privacy tab that counts non-loopback destinations since boot, keyboard navigation and responsive layout, plus CLI: `victor-open`, `victor-storage`, `victor-hardware`, `victor-diag`, `victor-diag privacy` |
 | **Optional API** | Authenticated OpenAI-compatible endpoint for DroidCommand-AI, VictorSuite, [Victorious Browser](https://github.com/Victorious93/victorious-browser); the admin UI never leaves `127.0.0.1` |
 | **Model Link** | Paired phones use this PC's local models as if they were on the phone, over pinned HTTPS or your own Victorious Mesh, never the public internet and never a cloud relay. Per-device model allowlist, network scope, rate limit, pause and revoke in the **Linked devices** tab ([notes and client contract](docs/model-link.md)). Simulated phones only so far |
 | **Fleet** | Optional coordination of 3–4 phones ([fleet integration](docs/fleet-integration.md)); off until you turn it on |
@@ -163,9 +163,10 @@ refuses 4Kn media for boot (512e is fine) and verifies the image payload afterwa
 | exFAT | ✅ | ❌ | no Unix permissions |
 | NTFS | ✅ | ❌ | read-only if Windows left it hibernated or unclean; never forced |
 | FAT32 | ⚠️ files < 4 GiB | ❌ | per-file limit; a large drive can still be unable to hold a large model |
-| LUKS / BitLocker | locked | – | unlock elsewhere; VictorLinux cannot unlock yet |
+| LUKS1 / LUKS2 | ✅ the filesystem inside, after you unlock it | ❌ | `victor-storage unlock` or the Encrypted drives tab. Passphrase on stdin or a key file. Closed on shutdown. |
+| BitLocker | locked | – | listed only; unlock it in Windows first |
 
-Support for exFAT, NTFS, FAT32, Btrfs and XFS relies on the stock kernel and packaged tools and was **not run** in the development sandbox (only ext4 could be mounted): see the [test report](docs/2026-11-15-storage-testing.md).
+Support for exFAT, NTFS, FAT32, Btrfs and XFS relies on the stock kernel and packaged tools and was **not run** in the development sandbox (only ext4 could be mounted): see the [test report](docs/2026-11-15-storage-testing.md). LUKS unlock is covered by loopback images in CI (`tests/test_luks_loop.py`). That is not a physical-drive test.
 
 ## Hardware adaptation and models
 

@@ -174,6 +174,7 @@ The running live system must never treat the boot stick as a format target. `mak
 Success:
 
 - The URL or window opens on this machine without a password other than the session token (Arch) or the local app (Debian).
+- **Privacy** (Arch web tab, Debian Tk tab, `victor-diag privacy`, `victor-ctl diag privacy`): with the cable unplugged and no Wi-Fi, the internet tile is 0 and the verdict does not claim a number it did not measure. A LAN, mesh, or fleet peer must show in its own group, not as internet. This row is still unchecked until you do it on hardware. Details: [offline proof](offline-proof.md).
 - From another machine, `http://<lan-ip>:8787/` does not serve the admin UI. (The inference API is a different listener, next section.)
 - Status shows model/backend, storage, and RAM/VRAM once hardware is detected.
 - Closing and reopening `victor-open` still works (token file present).

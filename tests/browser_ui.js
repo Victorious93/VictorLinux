@@ -193,6 +193,42 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   assert.equal(await page.locator('#dsDrive option').count(), 5);                     // locked volume is not offered as a destination
   assert.match(await page.locator('#stState').innerText(), /Persistent/);
   console.log('PASS storage tab: multiple drives, destinations, missing drive, FAT32/locked/duplicate flags');
+  const luksPhrase = 'correct horse battery';
+  const luksUuid = '11111111-2222-3333-4444-555555555555';
+  let luksOpen = false;
+  await page.route('**/api/luks/**', route => {
+    const url = route.request().url();
+    assert.ok(!url.includes(luksPhrase.split(' ')[0]), 'passphrase leaked into the URL');
+    if (url.includes('/api/luks/unlock')) {
+      const data = route.request().postDataJSON();
+      assert.equal(data.passphrase, luksPhrase);
+      assert.equal(data.uuid, luksUuid);
+      assert.equal(data.keyfile, '');
+      luksOpen = true;
+      return route.fulfill({json: {ok: true, message: 'Unlocked (LUKS2) and mounted read-write at /mnt/victor-vol/inner.',
+        mountpoint: '/mnt/victor-vol/inner', rw: true, version: 2, inner: {uuid: 'inner-uuid', fstype: 'ext4'}}});
+    }
+    if (url.includes('/api/luks/lock')) {
+      assert.equal(route.request().postDataJSON().uuid, luksUuid);
+      luksOpen = false;
+      return route.fulfill({json: {ok: true, message: 'Locked. It is safe to disconnect the drive.'}});
+    }
+    return route.fulfill({json: {drives: [{path: '/dev/sdd1', uuid: luksUuid, label: 'SecretDisk', size: 1e12,
+      model: 'Enc', serial: 'E1', unlocked: luksOpen, ours: luksOpen, device_ro: false,
+      inner: luksOpen ? {fstype: 'ext4', label: 'Models', mountpoint: '/mnt/victor-vol/inner', mounted_ro: false} : null}],
+      note: 'Unlocking only opens an existing LUKS1/LUKS2 drive.'}});
+  });
+  await page.locator('[data-t="luks"]').click();
+  await page.waitForFunction(() => /SecretDisk/.test(document.querySelector('#lxTable').textContent));
+  assert.equal(await page.locator('#lxPass').getAttribute('type'), 'password');
+  await page.fill('#lxPass', luksPhrase);
+  await page.click('#lxGo');
+  await page.waitForFunction(() => /Unlocked \(LUKS2\)/.test(document.getElementById('toast').textContent));
+  assert.equal(await page.locator('#lxPass').inputValue(), '');
+  await page.waitForSelector('#lxTable button[data-lock]');
+  await page.click('#lxTable button[data-lock]');
+  await page.waitForFunction(() => /safe to disconnect/.test(document.getElementById('toast').textContent));
+  console.log('PASS encrypted drives tab: passphrase stays out of the URL and the field is cleared');
   // API keys + opt-in phone pairing: off by default, key shown once, QR carries a single-use token and never an API key.
   await page.locator('[data-t="remote"]').click();
   await page.waitForFunction(() => /Pairing is off/.test(document.getElementById('pState').textContent));
@@ -277,6 +313,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
      return {el: el.tagName + '#' + el.id + '.' + el.className, r, g, b, a}; }).filter(c => c.a > 0.3 && c.r > 200 && c.g > 200 && c.b > 200).map(c => c.el));
    assert.deepEqual(light, [], `light background on ${tab}`);
   }
+  await page.locator('[data-t="privacy"]').click();
+  await page.waitForFunction(() => /not proven|Offline is not proven|sampler has not written/i.test(
+    document.getElementById('pvTitle').textContent + ' ' + document.getElementById('pvBadge').textContent));
+  assert.equal(await page.locator('#pvTiles .tile').count(), 4);
+  for (const label of ['Internet', 'Local network', 'Mesh', 'Inbound'])
+    assert.match(await page.locator('#pvTiles').innerText(), new RegExp(label, 'i'));
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 15, 26)');
+  console.log('PASS privacy tab: four groups, no offline claim without a ledger');
   console.log('PASS brand palette (#0B0F1A / #00E5FF / #FF2BD6), no light backgrounds on any tab');
   // Status dashboard: six live tiles (model, backend, API + bind, storage + drives, RAM, VRAM), no loading placeholders left.
   await page.locator('[data-t="dash"]').click();

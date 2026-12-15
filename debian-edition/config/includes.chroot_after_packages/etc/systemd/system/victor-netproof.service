@@ -1,0 +1,14 @@
+[Unit]
+Description=VictorLinux offline proof sampler
+After=nftables.service
+Wants=nftables.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/install -d -m 0755 /run/victorlinux /run/victorlinux/netproof
+ExecStart=/usr/local/bin/victor-netproof sample --interval 5
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
