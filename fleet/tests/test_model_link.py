@@ -296,6 +296,26 @@ class ModelLinkTest(unittest.TestCase):
         self.assertEqual(a.chat()[0], 401)                                 # revocation persists across a gateway restart
         self.assertEqual(b.chat()[0], 200)
 
+    def test_refusal_with_unread_body_keeps_the_connection_in_sync(self):
+        """A refused POST (paused, revoked) used to leave its body unread: on a kept-alive connection the gateway then
+        parsed that body as the next request, and closing instead made the kernel reset the TLS socket before the phone
+        read the refusal. The gateway now drains small bodies before replying."""
+        a = self.pair_phone("Pixel 8")
+        self.owner(action="pause", id=a.kid)
+        c = a._conn()
+        try:
+            body = json.dumps({"model": "victor-local", "messages": [{"role": "user", "content": "hi"}]})
+            h = {"Authorization": "Bearer " + a.key, "Content-Type": "application/json"}
+            c.request("POST", "/v1/chat/completions", body=body, headers=h)
+            r = c.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())["error"]["code"]), (403, "device_paused"))
+            c.request("GET", "/victor/link", headers=h)                       # same connection, next request
+            r = c.getresponse()
+            self.assertEqual(r.status, 403)
+            self.assertEqual(json.loads(r.read())["error"]["code"], "device_paused")
+        finally:
+            c.close()
+
     def test_linked_devices_reach_inference_paths_only(self):
         a = self.pair_phone("Pixel 8")
         for path in ("/props", "/slots", "/metrics", "/tokenize", "/"):
