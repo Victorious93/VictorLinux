@@ -19,6 +19,7 @@ import diskhealth  # noqa: E402
 import victorssh  # noqa: E402
 import hotspot  # noqa: E402
 import safefs  # noqa: E402
+import luksunlock  # noqa: E402
 
 RUN = "/run/victor"
 STATE = f"{RUN}/persist.json"
@@ -85,7 +86,7 @@ def part_by_uuid(uuid):
     if not UUID_RE.match(uuid or ""):
         die("Invalid UUID format.")
     hits = [d for d in flatten(lsblk()) if d.get("uuid") and d["uuid"].lower() == uuid.lower() and d["type"] in FS_TYPES and d.get("fstype")
-            and not (d["type"] == "disk" and d.get("children"))]
+            and not (d["type"] == "disk" and d.get("children") and d["fstype"] != luksunlock.LUKS_FSTYPE)]
     if len(hits) > 1:
         die(f"Refusing: {len(hits)} drives share filesystem UUID {uuid} ({', '.join(h['path'] for h in hits)}). "
             "Disconnect one of them, or give one a new UUID, then try again.")
@@ -157,7 +158,7 @@ def cmd_list_storage(_a):
     out = []
     for v in volumes():
         v = dict(v)
-        v["persist_ok"] = v["fstype"] in PERSIST_FS and not v["locked"]     # may hold application state
+        v["persist_ok"] = v["fstype"] in PERSIST_FS and not v["locked"] and not v.get("via_luks")     # may hold application state
         v["ro_ok"] = v["supported"] and not v["locked"]                    # may be read; most are writable too
         out.append(v)
     print(json.dumps({"partitions": out, "state": json.load(open(STATE)) if os.path.exists(STATE) else None}))
@@ -189,7 +190,7 @@ def mount_volume(d, want_ro=False):
     if is_boot_dev(d):
         die("Refusing: that is the live boot medium's own partition.")
     if d["fstype"] in vs.LOCKED_TYPES:
-        die("That volume is encrypted and locked. Unlock it first; VictorLinux cannot unlock it for you yet.")
+        die("That volume is encrypted and locked. Unlock it first (victor-storage unlock, or the Encrypted drives tab). BitLocker cannot be unlocked here.")
     if d["fstype"] not in vs.FILESYSTEMS:
         die(f"Unsupported filesystem '{d['fstype']}'.")
     # already mounted somewhere (state volume, desktop automount, earlier call)? reuse it
@@ -316,6 +317,9 @@ def cmd_persist_mount(a):
         die("Refusing: that is the live boot medium's own boot partition.")
     if d["fstype"] not in PERSIST_FS:
         die(f"Filesystem '{d['fstype']}' cannot hold Linux permissions. Use ext4 (label TORIDATA) for persistent storage.")
+    if d["path"].startswith("/dev/mapper/" + luksunlock.PREFIX):
+        die("Refusing: an unlocked encrypted drive cannot hold application state (it would be locked again at the next boot). "
+            "Use it for models and files; keep application state on a normal VICTORDATA drive.")
     if mounted_at(DATA_MNT):
         run(["umount", DATA_MNT])
     os.makedirs(DATA_MNT, exist_ok=True)
@@ -766,9 +770,92 @@ def cmd_hotspot_stop(_a):
             pass
 
 
+# ---------------------------------------------------------------------------- encrypted (LUKS) drives
+# Unlock/lock EXISTING LUKS1/LUKS2 volumes only (luksunlock.py). Nothing here formats, re-keys or edits a LUKS header.
+# The passphrase / key file arrives as JSON on stdin; it is never an argument and is never logged.
+def luks_container(uuid):
+    d = part_by_uuid(uuid)
+    if d.get("fstype") != luksunlock.LUKS_FSTYPE:
+        die("That volume is not a LUKS drive (only LUKS1 and LUKS2 can be unlocked; BitLocker and VeraCrypt cannot).")
+    if is_boot_dev(d):
+        die("Refusing: that is the live boot medium's own partition.")
+    return d
+
+
+def _luks_relock(uuid):
+    try:
+        luksunlock.lock_volume(uuid, protected=(DATA_MNT,))
+    except luksunlock.LuksError:
+        pass
+
+
+def cmd_luks_unlock(a):
+    """luks-unlock UUID [ro|rw]   (key material as JSON on stdin) - open the LUKS container, then mount the filesystem inside it."""
+    if len(a) not in (1, 2) or (len(a) == 2 and a[1] not in ("ro", "rw")):
+        die("usage: luks-unlock UUID [ro|rw]   (passphrase or key file on stdin)")
+    d = luks_container(a[0])
+    kids = [c for c in (d.get("children") or []) if c.get("type") == "crypt"]
+    if kids:
+        die(f"That drive is already unlocked (as {kids[0].get('path')}). Use the volume inside it, or lock it first.")
+    try:
+        secret = luksunlock.decode_secret(sys.stdin.read(2 * luksunlock.MAX_KEYFILE + 4096))
+        want_ro = (len(a) == 2 and a[1] == "ro") or bool(d.get("ro"))
+        info = luksunlock.open_volume(d["path"], d["uuid"], secret, readonly=want_ro)
+    except luksunlock.LuksError as e:
+        die(str(e))
+    finally:
+        secret = None
+    run(["udevadm", "settle", "--timeout=10"])
+    inner = luksunlock.probe_filesystem(info["path"])
+    inner["path"] = info["path"]
+    if not inner.get("fstype") or inner["fstype"] not in vs.FILESYSTEMS or not inner.get("uuid") or not UUID_RE.match(inner["uuid"]):
+        _luks_relock(d["uuid"])
+        die(f"The drive unlocked, but the volume inside has {'no filesystem VictorLinux can use' if not inner.get('fstype') else repr(inner['fstype'])}"
+            " (or no filesystem UUID), so it was locked again. Nothing was changed on it.")
+    try:
+        m = mount_volume(inner, want_ro)
+    except SystemExit:
+        _luks_relock(d["uuid"])
+        raise
+    print(json.dumps({"mapper": info["mapper"], "version": info["version"], "readonly": info["readonly"],
+                      "inner": {"path": inner["path"], "uuid": inner["uuid"], "fstype": inner["fstype"], "label": inner.get("label")},
+                      "mountpoint": m["mountpoint"], "rw": m["rw"], "message": m["message"]}))
+
+
+def cmd_luks_lock(a):
+    """luks-lock UUID - unmount whatever is mounted from the unlocked drive, then close it."""
+    if len(a) != 1:
+        die("usage: luks-lock UUID")
+    luks_container(a[0])
+    try:
+        r = luksunlock.lock_volume(a[0], protected=(DATA_MNT,))
+    except luksunlock.LuksError as e:
+        die(str(e))
+    for mp in r["unmounted"]:
+        if os.path.dirname(mp.rstrip("/")) == VOL_BASE:
+            try:
+                os.rmdir(mp)
+            except OSError:
+                pass
+    print(json.dumps({"locked": True, "unmounted": r["unmounted"]}))
+
+
+def cmd_luks_close_all(_a):
+    """luks-close-all - at shutdown: unmount and close every drive VictorLinux unlocked. Never fails the shutdown."""
+    done = []
+    for uuid, name in luksunlock.our_mappings():
+        try:
+            luksunlock.lock_volume(uuid, lazy=True)
+            done.append({"mapper": name, "closed": True})
+        except luksunlock.LuksError as e:
+            done.append({"mapper": name, "closed": False, "message": str(e)})
+    print(json.dumps({"closed": done}))
+
+
 COMMANDS = {"list-storage": cmd_list_storage, "persist-mount": cmd_persist_mount, "persist-auto": cmd_persist_auto,
             "persist-temp": cmd_persist_temp, "mount-ro": cmd_mount_ro, "volume-mount": cmd_volume_mount,
-            "volume-umount": cmd_volume_umount, "dest-prepare": cmd_dest_prepare, "dest-apply": cmd_dest_apply, "ssh-status": cmd_ssh_status,
+            "volume-umount": cmd_volume_umount, "luks-unlock": cmd_luks_unlock, "luks-lock": cmd_luks_lock,
+            "luks-close-all": cmd_luks_close_all, "dest-prepare": cmd_dest_prepare, "dest-apply": cmd_dest_apply, "ssh-status": cmd_ssh_status,
             "ssh-add-key": cmd_ssh_add_key, "ssh-enable": cmd_ssh_enable, "ssh-disable": cmd_ssh_disable,
             "ssh-reset": cmd_ssh_reset, "power": cmd_power, "smart": cmd_smart, "input-enable": cmd_input_enable, "input-disable": cmd_input_disable, "input-status": cmd_input_status, "bt-start": cmd_bt_start, "bt-confirm": cmd_bt_confirm, "bt-cancel": cmd_bt_cancel, "bt-status": cmd_bt_status, "bt-list": cmd_bt_list, "bt-unpair": cmd_bt_unpair,
             "hotspot-start": cmd_hotspot_start, "hotspot-stop": cmd_hotspot_stop,
