@@ -14,6 +14,7 @@ import subprocess
 import time
 
 import victorstorage as vs
+import vision
 
 RUN_DIR = os.environ.get("VICTOR_RUN_DIR", "/run/victor")
 PERSIST_STATE = os.path.join(RUN_DIR, "persist.json")
@@ -24,6 +25,7 @@ SUBDIRS = ("models", "chats", "config", "images", "outputs", "documents", "logs"
 DEFAULT_SETTINGS = {
     "backend": "auto",            # auto | vulkan | hip | cuda | cpu
     "model": "",                  # absolute path to a .gguf
+    "mmproj": "",                 # vision projector: "" = look next to the model, "off" = text only, or an absolute .gguf path
     "ctx": 4096,                  # used only when ctx_auto is false
     "ctx_auto": True,             # size the context from THIS PC's free memory at every start
     "gpu_layers": -1,             # -1 = decide automatically from VRAM estimate
@@ -620,8 +622,8 @@ def list_models(extra_dirs=()):
             continue
         for root, _dn, files in os.walk(base):
             for fn in sorted(files):
-                if not fn.lower().endswith(".gguf"):
-                    continue
+                if not fn.lower().endswith(".gguf") or vision.looks_like_projector_name(fn):
+                    continue                    # mmproj files are vision projectors, not models
                 p = os.path.join(root, fn)
                 split = _SPLIT_RE.search(fn)
                 if split and int(split.group(1)) != 1:
@@ -637,6 +639,26 @@ def list_models(extra_dirs=()):
 
 
 _SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.I)
+
+
+def list_projectors(extra_dirs=()):
+    """Vision projector files (mmproj) in the same model folders list_models() scans. Used in place, never downloaded."""
+    dirs = []
+    d = data_path("models")
+    if d:
+        dirs.append(d)
+    dirs.extend(extra_dirs)
+    dirs.extend(x for x in storage_model_dirs() if x not in dirs)
+    seen, out = set(), []
+    for base in dirs:
+        if not os.path.isdir(base):
+            continue
+        for root, _dn, files in os.walk(base):
+            for p in vision.projectors_in(root):
+                if p["path"] not in seen:
+                    seen.add(p["path"])
+                    out.append(dict(p, dir=base))
+    return out
 
 
 def check_split_complete(path):

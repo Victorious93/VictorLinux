@@ -38,11 +38,13 @@ import modellib  # noqa: E402
 import victorinput  # noqa: E402
 import cc_ext  # noqa: E402
 import autotune  # noqa: E402
+import vision  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PRIV = os.environ.get("VICTOR_PRIV", "/usr/local/lib/victorlinux/victor-priv")
 CC_PORT = int(os.environ.get("VICTOR_CC_PORT", "8787"))
 UPSTREAM_PORT = 18081
+CHAT_BODY_LIMIT = 48 << 20   # /api/chats/send only: up to 4 pictures of 8 MiB (base64) plus text
 EMBED_PORT = 18082          # optional second llama-server with --embeddings, loopback only
 HOME = os.path.expanduser("~")
 TOKEN_FILE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "victorlinux", "cc.token")
@@ -495,6 +497,13 @@ class App:
         ok, why = tc.check_split_complete(model)
         if not ok:
             return {"error": why}
+        choice = str(settings.get("mmproj") or "").strip()
+        try:
+            allowed = [p["path"] for p in tc.list_projectors(settings.get("extra_model_dirs", []))] if choice not in ("", "auto", "off") else ()
+            vplan = vision.resolve(model, choice, allowed)
+        except vision.VisionError as e:
+            return {"error": str(e)}
+        pj_size = os.path.getsize(vplan["mmproj"]) if vplan["mmproj"] else 0
         gl = tc.gpus()
         backend, reason = tc.choose_backend(settings["backend"], gl)
         if not backend:
@@ -503,14 +512,14 @@ class App:
         vk = tc.vulkan_devices() if backend == "vulkan" else None
         dev = hostplan.select_device(backend, gl, ram, vk)
         try:
-            est = tc.estimate_memory(model, int(settings["ctx"]))
+            est = self.est_with_projector(model, int(settings["ctx"]), pj_size)
             ctx, ctx_note = int(settings["ctx"]), "Context set manually by the owner."
             if settings.get("ctx_auto", True):
                 pool = dev["budget"] if dev["kind"] == "dedicated" and est["weights"] + est["overhead"] <= dev["budget"] \
                     else dev["budget"] + (int(ram.get("available", 0) * hostplan.RAM_FRACTION) if dev["kind"] == "dedicated" else 0)
                 ctx, ok, ctx_note = hostplan.auto_context(
                     est["weights"], lambda c: tc.estimate_memory(model, c)["kv_cache"], est["overhead"], pool, est.get("ctx_train"))
-                est = tc.estimate_memory(model, ctx)
+                est = self.est_with_projector(model, ctx, pj_size)
         except tc.GGUFError as e:
             return {"error": f"This file is not a valid GGUF model: {e}"}
         vram_free = dev["free"] if dev["kind"] == "dedicated" else None
@@ -532,13 +541,52 @@ class App:
             ngl, threads = (tuned.get("ngl", ngl) if backend != "cpu" else 0), tuned.get("threads", threads)
             if tuned.get("ctx") and tuned["ctx"] != ctx:
                 ctx = tuned["ctx"]
-                est = tc.estimate_memory(model, ctx)
+                est = self.est_with_projector(model, ctx, pj_size)
                 ctx_note = "Context from this PC's saved benchmark profile (never above what fits now)."
-        return {"backend": backend, "reason": reason, "model": model, "estimate": est, "fit": fit, "tuned": tuned,
+        return {"backend": backend, "reason": reason, "model": model, "estimate": est, "fit": fit, "tuned": tuned, "vision": vplan,
                 "ngl": ngl, "ctx": ctx, "ctx_note": ctx_note, "threads": threads,
                 "device": {k: dev[k] for k in ("kind", "budget", "free", "ambiguous", "notes")} |
                           {"name": (dev["device"] or {}).get("name"), "index": dev.get("index"), "others": len(dev["others"])},
                 "binary": tc.backends()[backend]}
+
+    @staticmethod
+    def est_with_projector(model, ctx, extra):
+        """Memory estimate for the model; a vision projector (mmproj) is loaded too, so its file size counts."""
+        e = tc.estimate_memory(model, ctx)
+        if extra:
+            e = dict(e, weights=e["weights"] + extra, total=e["total"] + extra, projector=extra)
+        return e
+
+    def probe_vision(self):
+        """True/False from the running llama-server's /props (modalities.vision), or None if it cannot be asked yet."""
+        import urllib.request
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{UPSTREAM_PORT}/props", headers={"Authorization": "Bearer " + self.ensure_upstream_key()})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3) as r:
+                return bool(((json.loads(r.read().decode()).get("modalities")) or {}).get("vision"))
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def vision_status(self):
+        """What the owner needs to know about pictures for the model that is running now."""
+        if not self.llm.running():
+            return {"running": False, "active": False, "message": "No model is running. Start one on the Dashboard."}
+        v = dict((self.llm_info or {}).get("vision") or {})
+        active = v.get("active")
+        if active is None:
+            active = self.probe_vision()
+            if active is not None and isinstance(self.llm_info.get("vision"), dict):
+                self.llm_info["vision"]["active"] = active
+        name = os.path.basename(v.get("mmproj") or "")
+        if active:
+            msg = f"Vision is ready ({name})." if name else "Vision is ready."
+        elif active is False and v.get("mmproj"):
+            msg = "A projector was given but llama-server reports no vision support. Check that the mmproj file matches this model."
+        elif active is False:
+            msg = v.get("message") or vision.NO_VISION
+        else:
+            msg = "Checking vision support…" if v.get("mmproj") else (v.get("message") or vision.NO_VISION)
+        return {"running": True, "active": active, "mmproj": v.get("mmproj"), "mode": v.get("mode"), "message": msg}
 
     def machine_id(self, gl=None, ram=None):
         gl = tc.gpus() if gl is None else gl
@@ -571,6 +619,15 @@ class App:
                 cmd.append("--no-ui-mcp-proxy")
             if "--jinja" in help_text:
                 cmd.append("--jinja")
+            vp = dict(plan["vision"])
+            if vp["mmproj"] and "--mmproj" in help_text:
+                cmd += ["--mmproj", vp["mmproj"]]               # chosen or found next to the model; never downloaded
+            else:
+                if vp["mmproj"]:
+                    vp.update(mmproj=None, mode="none", message="This llama-server build has no vision support, so the model answers text only.")
+                if "--no-mmproj-auto" in help_text:
+                    cmd.append("--no-mmproj-auto")              # never let llama-server look for or fetch a projector itself
+            plan["vision"] = vp
             # NOTE: '--tools' (built-in shell/file tools) is deliberately never passed.
             cmd += ["-t", str(plan["threads"])]
             idle = int(settings.get("idle_unload_s") or 0)
@@ -589,11 +646,13 @@ class App:
             self.spawn(self.llm, cmd, env=env)
             self.llm_info = {"backend": plan["backend"], "reason": plan["reason"], "ngl": plan["ngl"],
                              "model": plan["model"], "estimate": plan["estimate"], "fit": plan["fit"],
-                             "ctx": plan["ctx"], "ctx_note": plan["ctx_note"], "threads": plan["threads"], "device": plan["device"]}
+                             "ctx": plan["ctx"], "ctx_note": plan["ctx_note"], "threads": plan["threads"], "device": plan["device"],
+                             "vision": {"mmproj": vp["mmproj"], "mode": vp["mode"], "message": vp["message"], "active": None}}
             hostplan.write_host_profile(hostplan.host_profile(settings))
         time.sleep(1.5)
         if not self.llm.running():
-            return {"ok": False, "error": "llama-server exited immediately. See the log below.", "log": self.tail("llama", 40)}
+            hint = " The mmproj file may not belong to this model. Pick the one published with it, or turn vision off on the Models tab." if vp["mmproj"] else ""
+            return {"ok": False, "error": "llama-server exited immediately. See the log below." + hint, "log": self.tail("llama", 40)}
         # a model switch keeps the running gateway (and its open client connections); a cold start (re)starts it
         gw = {"ok": True} if keep_gateway and self.gw.running() else self.start_gateway(settings)
         if not gw.get("ok"):
@@ -625,7 +684,8 @@ class App:
         self.llm_verify = {"state": "waiting"}
         for _ in range(120):
             if not self.llm.running():
-                self.llm_verify = {"state": "failed", "error": "llama-server exited before it finished loading."}
+                hint = " The mmproj file may not belong to this model; try vision off or the matching projector." if (info.get("vision") or {}).get("mmproj") else ""
+                self.llm_verify = {"state": "failed", "error": "llama-server exited before it finished loading." + hint}
                 self.write_runtime(True, {"state": "failed"})
                 return
             try:
@@ -639,6 +699,9 @@ class App:
             self.llm_verify = {"state": "failed", "error": "Model did not become ready within 2 minutes."}
             self.write_runtime(True, {"state": "failed"})
             return
+        vis = self.probe_vision()
+        if isinstance(self.llm_info.get("vision"), dict):
+            self.llm_info["vision"]["active"] = vis
         try:
             req = urllib.request.Request(base + "/v1/chat/completions", method="POST",
                                          data=json.dumps({"model": "victor-local", "max_tokens": 1,
@@ -1269,9 +1332,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         t = self.headers.get("X-Victor-Token", "")
         return hmac.compare_digest(t.encode("utf-8", "replace"), APP.token.encode())
 
-    def _body(self):
+    def _body(self, limit=1 << 20):
         n = int(self.headers.get("Content-Length") or 0)
-        if n < 0 or n > 1 << 20:
+        if n < 0 or n > limit:
             raise ValueError("body too large")
         body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         if not isinstance(body, dict):
@@ -1304,7 +1367,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, APP.status())
             if u.path == "/api/models":
                 s = tc.load_settings()
-                return self._send(200, {"models": tc.list_models(s["extra_model_dirs"]), "dirs": [tc.data_path("models")] + s["extra_model_dirs"]})
+                return self._send(200, {"models": tc.list_models(s["extra_model_dirs"]), "projectors": tc.list_projectors(s["extra_model_dirs"]),
+                                        "dirs": [tc.data_path("models")] + s["extra_model_dirs"]})
             if u.path == "/api/library":
                 r = APP.library_list()
                 return self._send(400 if "error" in r else 200, r)
@@ -1402,12 +1466,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(401, {"error": "invalid token"})
         p = urllib.parse.urlparse(self.path).path
         try:
-            b = self._body()
+            b = self._body(CHAT_BODY_LIMIT if p == "/api/chats/send" else 1 << 20)     # chat messages may carry pictures
             if p == "/api/settings":
                 s = tc.load_settings()
                 for k in ("backend", "model", "ctx", "gpu_layers", "threads", "memory_limit_mb", "idle_unload_s"):
                     if k in b:
                         s[k] = b[k]
+                if "mmproj" in b:
+                    mm = b["mmproj"]
+                    if not isinstance(mm, str):
+                        return self._send(400, {"error": "mmproj must be text."})
+                    mm = mm.strip()
+                    if mm not in ("", "auto", "off"):
+                        mm = os.path.realpath(mm)
+                        extra = b.get("extra_model_dirs", s.get("extra_model_dirs", []))
+                        if mm not in [os.path.realpath(p["path"]) for p in tc.list_projectors([os.path.realpath(d) for d in extra if os.path.isdir(d)])]:
+                            return self._send(400, {"error": "The mmproj file must be inside a configured model directory."})
+                    s["mmproj"] = mm
                 if "ctx_auto" in b:
                     if not isinstance(b["ctx_auto"], bool):
                         return self._send(400, {"error": "ctx_auto must be true or false."})

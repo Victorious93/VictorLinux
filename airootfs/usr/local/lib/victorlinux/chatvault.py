@@ -4,6 +4,8 @@
   memory while unlocked; it is dropped on lock, after the idle timeout and when the Control Center exits.
 * Each chat is its own file <id>.vlc: AES-256-GCM, random 96-bit nonce, file name bound as associated data.
   Chat settings live in settings.vlc the same way. vault.json holds only KDF parameters, salt and a check value.
+* Attached images are separate encrypted files <chat id>-<image id>.vli (same AES-256-GCM, name bound as associated data), so
+  listing chats never has to read picture data. Exports leave the pictures out.
 * Export is plain text on purpose (the owner asks for it); the UI warns first.
 * No network access. Without python-cryptography the vault refuses to start; it never falls back to plain text.
 """
@@ -23,6 +25,10 @@ SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
 CHECK = b"victorlinux-chat-vault-v1"
 MAX_MESSAGES = 2000
 MAX_TEXT = 200_000
+IMG_RE = re.compile(r"^[a-f0-9]{16}$")
+MAX_IMAGES_PER_MESSAGE = 4
+MAX_IMAGES_PER_CHAT = 40
+HISTORY_IMAGES = 4          # newest pictures re-sent to the model with each turn; older ones are mentioned as text
 
 
 class VaultError(Exception):
@@ -184,21 +190,58 @@ class Vault:
         if not ID_RE.match(chat.get("id") or ""):
             raise VaultError("Unknown chat.")
         msgs = chat.get("messages", [])
-        if len(msgs) > MAX_MESSAGES or any(m.get("role") not in ("user", "assistant") or len(str(m.get("content", ""))) > MAX_TEXT for m in msgs):
+        if len(msgs) > MAX_MESSAGES or any(m.get("role") not in ("user", "assistant") or len(str(m.get("content", ""))) > MAX_TEXT
+                                           or not all(isinstance(i, str) and IMG_RE.match(i) for i in m.get("images", []))
+                                           for m in msgs):
             raise VaultError("The chat is too long or has an invalid message.")
         chat["updated"] = int(self.clock())
         self._seal(chat["id"] + ".vlc", chat)
         return chat
 
-    def add_message(self, chat_id, role, content):
+    def _image_files(self, chat_id):
+        try:
+            return sorted(f for f in os.listdir(self.dir) if f.startswith(chat_id + "-") and f.endswith(".vli"))
+        except OSError:
+            return []
+
+    def put_image(self, chat_id, data_url):
+        """Store one image (data: URL, already validated by vision.check_data_url) encrypted; returns its id."""
+        if not ID_RE.match(chat_id or ""):
+            raise VaultError("Unknown chat.")
+        if len(self._image_files(chat_id)) >= MAX_IMAGES_PER_CHAT:
+            raise VaultError(f"This chat already holds {MAX_IMAGES_PER_CHAT} pictures. Start a new chat.")
+        iid = secrets.token_hex(8)
+        self._seal(f"{chat_id}-{iid}.vli", {"url": str(data_url)})
+        return iid
+
+    def get_image(self, chat_id, image_id):
+        if not ID_RE.match(chat_id or "") or not IMG_RE.match(image_id or ""):
+            raise VaultError("Unknown image.")
+        name = f"{chat_id}-{image_id}.vli"
+        if not os.path.exists(os.path.join(self.dir, name)):
+            raise VaultError("Unknown image.")
+        return self._open(name)["url"]
+
+    def add_message(self, chat_id, role, content, images=None):
+        """images: optional list of image data: URLs (user messages only), stored encrypted next to the chat."""
         c = self.get(chat_id)
-        c["messages"].append({"role": role, "content": str(content), "t": int(self.clock())})
+        ids = []
+        if images:
+            if role != "user" or len(images) > MAX_IMAGES_PER_MESSAGE:
+                raise VaultError(f"Attach at most {MAX_IMAGES_PER_MESSAGE} images to one message.")
+            ids = [self.put_image(chat_id, u) for u in images]
+        msg = {"role": role, "content": str(content), "t": int(self.clock())}
+        if ids:
+            msg["images"] = ids
+        c["messages"].append(msg)
         if role == "user" and c.get("title") in (None, "", "New chat"):
             c["title"] = " ".join(str(content).split())[:60] or "New chat"
         return self.save(c)
 
     def delete(self, chat_id):
         self.get(chat_id)
+        for f in self._image_files(chat_id):
+            os.unlink(os.path.join(self.dir, f))
         os.unlink(os.path.join(self.dir, chat_id + ".vlc"))
         return {"deleted": chat_id}
 
@@ -207,6 +250,8 @@ class Vault:
         forgetting must not depend on remembering the passphrase."""
         n = 0
         for i in self._ids():
+            for f in self._image_files(i):
+                os.unlink(os.path.join(self.dir, f))
             os.unlink(os.path.join(self.dir, i + ".vlc"))
             n += 1
         if forget_vault:
@@ -255,7 +300,8 @@ class Vault:
         out = []
         for c in chats:
             out.append(f"# {c.get('title') or 'Untitled'}\n")
-            out += [f"**{m['role'].title()}:** {m['content']}\n" for m in c.get("messages", [])]
+            out += [f"**{m['role'].title()}:** {m['content']}" + (f" _({len(m['images'])} attached image(s) not included in this export)_" if m.get("images") else "") + "\n"
+                    for m in c.get("messages", [])]
         return "\n".join(out)
 
     def history(self, chat_id):
@@ -263,4 +309,21 @@ class Vault:
         c = self.get(chat_id)
         s = self.settings_cache or self.get_settings()
         msgs = [{"role": "system", "content": s["system_prompt"]}] if s.get("system_prompt") else []
-        return msgs + [{"role": m["role"], "content": m["content"]} for m in c["messages"]]
+        keep = set()                                   # the newest pictures go back to the model; older ones become a text note
+        for m in reversed(c["messages"]):
+            for i in reversed(m.get("images", [])):
+                if len(keep) < HISTORY_IMAGES:
+                    keep.add(i)
+        for m in c["messages"]:
+            imgs = m.get("images") or []
+            if not imgs:
+                msgs.append({"role": m["role"], "content": m["content"]})
+                continue
+            parts = [{"type": "text", "text": m["content"]}]
+            for i in imgs:
+                if i in keep:
+                    parts.append({"type": "image_url", "image_url": {"url": self.get_image(chat_id, i)}})
+                else:
+                    parts[0]["text"] += " [an earlier picture is no longer re-sent]"
+            msgs.append({"role": m["role"], "content": parts})
+        return msgs
