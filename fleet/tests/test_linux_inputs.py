@@ -200,6 +200,29 @@ class HashInputTests(Base):
         self.assertEqual([r["status"] for r in self.j.db.execute("SELECT status FROM attempts")], ["ready"])
         self.assertEqual(self.finish(pid)["state"], "succeeded")
 
+    def test_cancel_during_download_discards_the_result_and_the_copy(self):
+        pid = self.submit({})
+        real_fetch = inputs.fetch_input
+        job_id = self.job(pid, "consume")["id"]
+
+        def fetch_then_cancel(*args, **kwargs):
+            path = real_fetch(*args, **kwargs)  # the download finishes, then the owner cancels
+            self.assertEqual(self.coord.cancel_job(job_id), "cancelling")
+            self.linux.exchange()  # the worker receives the cancel while its attempt is still running
+            return path
+
+        with patch.object(inputs, "fetch_input", side_effect=fetch_then_cancel):
+            self.linux.cycle()
+        self.assertEqual([r["status"] for r in self.j.db.execute("SELECT status FROM attempts")], ["cancelled"])
+        queued = [json.loads(r["body"])["type"] for r in self.j.db.execute("SELECT body FROM outgoing")]
+        self.assertIn("cancel_ack", queued)
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        self.assertFalse((self.j.path / "input-staging").exists())
+        self.linux.exchange()
+        self.tick()
+        self.assertEqual(self.job(pid, "consume")["state"], "cancelled")
+
     def test_arguments_are_refused_without_downloading(self):
         pid = self.submit({"path": "x"})
         with patch.object(inputs, "fetch_input") as fetch:
