@@ -59,7 +59,7 @@ for u in sshswitch.service rpi-resize.service rpi-eeprom-update.service userconf
   systemctl mask "$u" 2>/dev/null || true
 done
 systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
-systemctl enable NetworkManager.service bluetooth.service nftables.service systemd-timesyncd.service 2>/dev/null || true
+systemctl enable NetworkManager.service bluetooth.service nftables.service systemd-timesyncd.service victor-netproof.service 2>/dev/null || true
 systemctl enable victor-storage.service victor-access.service victor-pi-board.service victor-pi-grow-data.service \
   victor-pi-firstboot-file.service victor-pi-keys.service victor-owner-console.service
 systemctl enable hciuart.service 2>/dev/null || true   # present only in some pi-bluetooth versions
