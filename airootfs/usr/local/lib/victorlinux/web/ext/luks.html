@@ -1,0 +1,10 @@
+<section id="t-luks" data-tab="luks" data-icon="disk" data-label="Encrypted drives">
+ <div class="hero"><div><div class="eyebrow">Encrypted drives</div><h2>Unlock a LUKS drive. <em>Use it. Lock it.</em></h2><p>Open an existing <b>LUKS1 or LUKS2</b> drive with its passphrase or key file, use it for models and files like any other drive, then lock it again. Nothing is formatted or re-keyed, the drive's header is never written, and the passphrase is never saved. Drives you unlock are locked automatically at shutdown.</p></div><span class="hero-badge" id="lxBadge">● Looking</span></div>
+ <div class="card"><h2><svg><use href="#i-disk"/></svg>Encrypted drives on this PC</h2><div class="table-wrap"><table id="lxTable"></table></div></div>
+ <div class="card"><h2><svg><use href="#i-disk"/></svg>Unlock</h2>
+  <div class="row"><div><label for="lxDrive">Drive</label><select id="lxDrive" style="min-width:260px"></select></div>
+   <div><label for="lxPass">Passphrase</label><input id="lxPass" type="password" autocomplete="off" spellcheck="false" size="24"></div>
+   <div><label for="lxKey">or key file (full path, optional)</label><input id="lxKey" autocomplete="off" spellcheck="false" size="28" placeholder="/path/to/keyfile"></div></div>
+  <div class="row"><label><input type="checkbox" id="lxRo"> Read-only (nothing can be written to the drive)</label><button class="b" id="lxGo">Unlock and mount</button></div>
+  <p class="mut" id="lxHint">After unlocking, choose the volume inside it under Storage (Where your files go) to use it for models, downloads, documents or backups.</p></div>
+</section>

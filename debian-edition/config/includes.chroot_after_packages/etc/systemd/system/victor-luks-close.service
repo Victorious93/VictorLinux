@@ -1,0 +1,16 @@
+[Unit]
+Description=VictorLinux: unmount and lock encrypted (LUKS) drives that were unlocked from VictorLinux, at shutdown
+Documentation=file:///usr/local/lib/victorlinux/luksunlock.py
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+# Stops (runs ExecStop) before the file systems go away. It only touches victor-luks-* mappings VictorLinux opened itself
+# and never fails the shutdown.
+ExecStop=-/usr/local/lib/victorlinux/victor-priv luks-close-all
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

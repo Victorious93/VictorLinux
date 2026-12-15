@@ -13,6 +13,7 @@ import struct
 import subprocess
 import time
 
+import luksunlock
 import victorstorage as vs
 
 RUN_DIR = os.environ.get("VICTOR_RUN_DIR", "/run/victor")
@@ -137,6 +138,42 @@ def storage_use(role, selector, folder="", readonly=False):
     link_destinations()
     return {"ok": True, "durable": durable, "status": storage_status()["destinations"].get(role, []),
             "message": "Saved." if durable else "Saved for this session only: there is no persistent storage, so this choice is lost on reboot."}
+
+
+def luks_unlock(selector, passphrase=None, keyfile=None, readonly=False):
+    """Unlock an EXISTING LUKS1/LUKS2 drive and mount the filesystem inside it (read-only or read-write). Shared by the CLI and
+    the Control Center. The passphrase (or the key file's bytes) goes to the privileged helper on stdin only: never argv,
+    never a log, never a file. Nothing is formatted, re-keyed or changed on the drive."""
+    v = vs.select_candidates(volume_snapshot(0), selector)
+    if not v.get("luks"):
+        raise vs.StorageError("That volume is not a LUKS drive. Only LUKS1 and LUKS2 can be unlocked (BitLocker cannot).")
+    if v["luks"]["unlocked"]:
+        raise vs.StorageError("That drive is already unlocked. Use the volume inside it (see `victor-storage list`).")
+    try:
+        key = luksunlock.read_keyfile(keyfile) if keyfile else None
+        payload = luksunlock.encode_secret(passphrase or None, key)
+    except luksunlock.LuksError as e:
+        raise vs.StorageError(str(e))
+    rc, out = priv(["luks-unlock", v["uuid"], "ro" if readonly else "rw"], stdin=payload, timeout=400)
+    _VOL_CACHE["t"] = 0.0
+    if rc != 0:
+        raise vs.StorageError(out or "Could not unlock the drive.")
+    link_destinations()
+    return json.loads(out)
+
+
+def luks_lock(selector):
+    """Unmount and close an unlocked drive. `selector` may name the encrypted container or the volume inside it."""
+    v = vs.select_candidates(volume_snapshot(0), selector)
+    uuid = v["uuid"] if v.get("luks") else (v.get("via_luks") if v.get("via_luks") and vs.UUID_RE.match(str(v["via_luks"])) else None)
+    if not uuid:
+        raise vs.StorageError("That volume is not on an encrypted drive that VictorLinux unlocked.")
+    rc, out = priv(["luks-lock", uuid], timeout=200)
+    _VOL_CACHE["t"] = 0.0
+    if rc != 0:
+        raise vs.StorageError(out or "Could not lock the drive.")
+    link_destinations()
+    return json.loads(out)
 
 
 def storage_clear(role, uuid=None, subpath=None):
