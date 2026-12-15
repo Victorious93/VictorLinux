@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Print diagnostics (GPU, VRAM, backend, permissions, storage, recent log). Safe to paste into a bug report."""
+"""Print diagnostics (GPU, VRAM, backend, permissions, storage, recent log). Safe to paste into a bug report.
+
+  victor-diag net [--json|--brief|--watch]   offline proof: what left this PC since boot (kernel-counted)"""
 import sys
 import os; sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "victorlinux"))
+if len(sys.argv) > 1 and sys.argv[1] == "net":
+    import netproof  # noqa: E402
+    sys.exit(netproof.cli_main(sys.argv[2:]))
 import control_center as cc  # noqa: E402
 cc.APP = cc.App.__new__(cc.App)
 cc.APP.llm = cc.Proc("llama")

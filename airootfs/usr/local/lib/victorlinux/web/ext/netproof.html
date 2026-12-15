@@ -1,0 +1,20 @@
+<section id="t-netproof" data-tab="netproof" data-icon="net" data-label="Offline proof">
+ <style>
+  .npv{border:1px solid var(--bd);border-radius:18px;padding:18px 20px;margin:0 0 16px;background:var(--s2)}
+  .npv b{font-size:clamp(20px,3vw,28px);display:block;line-height:1.25;overflow-wrap:anywhere}.npv.clean{border-color:var(--cyan);box-shadow:0 0 22px #00e5ff26}.npv.clean b{color:var(--cyan)}
+  .npv.traffic{border-color:var(--mag);box-shadow:0 0 22px #ff2bd626}.npv.traffic b{color:var(--mag)}.npv.unknown{border-color:#6d5a2b}.npv p{margin:6px 0 0;color:var(--mut)}
+  #npTables .card h2 small{color:var(--mut);font-weight:500;font-size:12px;margin-left:8px}#npTables table{min-width:760px}
+  #npNotes li{margin:6px 0;color:var(--mut)}
+ </style>
+ <div class="hero"><div><div class="eyebrow">Proof, not a promise</div><h2>Offline proof. <em>What left this PC.</em></h2><p>A live count of connection attempts since boot, taken by the kernel, listed by destination, program, user and time. Loopback (this PC talking to itself) never counts. Nothing on this page makes a network connection.</p></div><span class="hero-badge" id="npBadge">● …</span></div>
+ <div class="npv unknown" id="npVerdict" role="status" aria-live="polite"><b id="npHead">Reading the counters…</b><p id="npMsg"></p></div>
+ <div id="npWarn"></div>
+ <div class="tiles" aria-label="Connection counts">
+  <div class="tile"><div class="k"><svg><use href="#i-net"/></svg>Internet</div><div class="v" id="npInet">–</div><div class="sub">outbound attempts since boot</div></div>
+  <div class="tile"><div class="k"><svg><use href="#i-net"/></svg>Local network</div><div class="v" id="npLan">–</div><div class="sub">outbound: router, DNS, your phones</div></div>
+  <div class="tile"><div class="k"><svg><use href="#i-net"/></svg>Victorious Mesh</div><div class="v" id="npMesh">–</div><div class="sub">outbound over tailscale</div></div>
+  <div class="tile"><div class="k"><svg><use href="#i-api"/></svg>Inbound</div><div class="v" id="npIn">–</div><div class="sub">other devices reaching this PC (API, fleet)</div></div>
+ </div>
+ <div id="npTables"></div>
+ <div class="card"><h2>How to read this</h2><ul id="npNotes"></ul></div>
+</section>
