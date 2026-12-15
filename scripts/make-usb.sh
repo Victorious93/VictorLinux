@@ -51,6 +51,27 @@ passphrase_fd=""
 die() { unset VICTOR_DATA_PASS; echo "ERROR: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing tool: $1"; }
 
+# Writes prefer oflag=direct so the later checksum is not fooled by the page cache.
+# rust-coreutils dd on current GitHub runners rejects O_DIRECT with "Invalid input"
+# after the copy. Retry once without it. dev_sha() still checks the bytes.
+dd_write() {
+  local log rc
+  log=$(mktemp)
+  set +e
+  dd oflag=direct "$@" 2> >(tee "$log" >&2)
+  rc=$?
+  set -e
+  if (( rc == 0 )); then rm -f "$log"; return 0; fi
+  if grep -Eqi 'invalid input|invalid argument|o_direct|direct i/o' "$log"; then
+    echo "Direct I/O was rejected. Retrying without it; the read-back checksum still has to match." >&2
+    rm -f "$log"
+    dd "$@"
+    return
+  fi
+  rm -f "$log"
+  return "$rc"
+}
+
 # --- identity & safety ------------------------------------------------------------------
 dev_field() {
   local v; v=$(lsblk -dno "$2" "$1" 2>/dev/null | head -n1 | sed 's/^ *//; s/ *$//')
@@ -256,7 +277,7 @@ write_raw() {
   echo ">>> ERASING $device (serial $(dev_field "$device" SERIAL)) now"
   wipefs -a "$device" >/dev/null
   sgdisk --zap-all "$device" >/dev/null 2>&1 || true
-  dd if="$iso" of="$device" bs=4M conv=fsync oflag=direct status=progress
+  dd_write if="$iso" of="$device" bs=4M conv=fsync status=progress
   sync
   # verify the bytes on the device match the ISO (read back, not the page cache)
   local isob want got; isob=$(stat -c %s "$iso"); want=$(awk '{print $1}' "$iso.sha256")
@@ -437,7 +458,7 @@ PLAN
   check_target "$device"
   [[ "$sig_before" == "$(dev_field "$device" MODEL)|$(dev_field "$device" SERIAL)|$(dev_bytes "$device")" ]] || die "device identity changed - aborting"
   echo ">>> Writing the new OS image to $device (data partition is not touched)"
-  dd if="$iso" of="$device" bs=4M conv=fsync,notrunc oflag=direct status=progress
+  dd_write if="$iso" of="$device" bs=4M conv=fsync,notrunc status=progress
   sync; blockdev --flushbufs "$device"
   python3 "$layout_py" update-apply --iso "$iso" --device "$device" --keep-start "$start" --keep-len "$len" --keep-table "$table" >/dev/null \
     || die "writing the partition table failed. Your data is intact; re-run update with --keep-start $start --keep-len $len --keep-table $table"
