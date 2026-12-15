@@ -5,6 +5,8 @@
 **Verified main:** `49be55decfda7e435d5953cb40673da8bdb038af` (at start of this documentation task).  
 **Scope:** VictorLinux portable and permanent OS, remote PC control, Linux compute workers, distributed AI, release and hardware acceptance. This is a prioritized backlog, not a production-readiness claim.
 
+Vision chat (local mmproj, Arch web attach/paste, Debian Tk file attach, authenticated `image_url` data URLs) is implemented in the tree and covered by `tests/test_vision.py`. No ISO was built for it and it is not physically verified. It is not the Linux worker `inference.run` item.
+
 ## Target outcome
 
 VictorLinux must work as a standalone private AI workstation, a bootable persistent USB/external-drive OS (including supported Victorious Flash phone-as-USB), a permanent PC OS, and an explicitly authorized remote fleet node. Keep existing Arch, Debian and Raspberry Pi editions; make Debian permanent installation the first supported installed-OS path. One active VictorLinux coordinator assigns tasks to authorized Android and Linux workers. No duplicate scheduler, hidden cloud dependency, automatic remote authorization, or requirement that the user abandon Ubuntu before validation.

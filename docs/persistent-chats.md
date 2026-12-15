@@ -28,11 +28,15 @@ data partition, so they survive a reboot and move with the stick.
 The Chat tab sends messages to the local llama-server on 127.0.0.1 (private upstream port on Arch; the configured
 local API on Debian). No other address is contacted and no proxy is used.
 
+A picture can go with a message when the loaded model was started with an mmproj projector from a drive you already
+have. Arch: attach or paste in the Chat tab. Debian: **Attach image**, or `victor-ctl chats send "question" --image FILE`
+(pasting a clipboard picture is not available in the Tk window). Exports omit the image bytes. Details: [vision chat](vision-chat.md).
+
 ## CLI (Debian)
 ```
 victor-ctl chats init                 # create (asks twice)
 victor-ctl chats list | show ID | delete ID
-victor-ctl chats send "question" [--id ID]
+victor-ctl chats send "question" [--id ID] [--image FILE]   # repeat --image; the file must already be on this PC
 victor-ctl chats settings --set temperature=0.3 system_prompt="Be brief"
 victor-ctl chats export --format md --out ~/chats.md
 victor-ctl chats clear --yes [--forget-vault]

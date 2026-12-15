@@ -8,6 +8,7 @@ import urllib.request
 
 import chatvault
 import victorcommon as tc
+import vision
 
 _VAULT = {"v": None, "dir": None}
 
@@ -32,8 +33,12 @@ def _wrap(fn):
 
 def state(app, q):
     mode = tc.persist_state().get("mode")
+    info = getattr(app, "llm_info", None) or {}
+    running = app.llm.running()
+    seeing = bool(running and info.get("vision"))
     st = {"available": chatvault.available(), "exists": False, "unlocked": False, "storage": mode,
-          "persistent": mode == "persistent", "model_running": app.llm.running()}
+          "persistent": mode == "persistent", "model_running": running, "vision": seeing,
+          "vision_note": (info.get("vision_note") or ("Vision is on." if seeing else vision.NO_VISION)) if running else ""}
     if tc.data_path("chats") is not None:
         st.update(vault().state())
     if mode != "persistent":
@@ -104,12 +109,18 @@ def ask_model(app, messages, s):
 def send(app, b):
     v = vault()
     text = str(b.get("message") or "").strip()
-    if not text:
-        raise chatvault.VaultError("Type a message first.")
+    try:
+        images = vision.normalize_attachments(b.get("images") or [])
+    except vision.VisionError as exc:
+        raise chatvault.VaultError(str(exc)) from None
+    if not text and not images:
+        raise chatvault.VaultError("Type a message or attach an image first.")
     if not app.llm.running():
         raise chatvault.VaultError("No model is running. Start one on the Dashboard first.")
+    if images and not (getattr(app, "llm_info", None) or {}).get("vision"):
+        raise chatvault.VaultError(vision.NO_VISION)
     cid = str(b.get("id") or "") or v.new()["id"]
-    v.add_message(cid, "user", text)
+    v.add_message(cid, "user", text, images=images or None)
     reply = ask_model(app, v.history(cid), v.settings_cache or v.get_settings())
     return v.add_message(cid, "assistant", reply)
 
