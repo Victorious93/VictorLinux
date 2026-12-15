@@ -75,6 +75,55 @@ class InputFetchTests(Base):
                     inputs.fetch_input(self.transport(), dict(self.ref, **change), self.staging)
                 self.assert_nothing_staged()
 
+    def test_connection_reset_mid_body_is_retryable_and_leaves_nothing(self):
+        real = lw.Transport.connection
+
+        def cut(transport):
+            c = real(transport)
+            original = c.getresponse
+
+            def getresponse():
+                response = original()
+                reads = []
+                read = response.read
+
+                def limited(n=-1):
+                    if reads:
+                        raise ConnectionResetError("reset mid-body")
+                    reads.append(1)
+                    return read(n)
+                response.read = limited
+                return response
+            c.getresponse = getresponse
+            return c
+        with patch.object(lw.Transport, "connection", cut):
+            with self.assertRaises(lw.ConnectionLost):
+                inputs.fetch_input(self.transport(), self.ref, self.staging)
+        self.assert_nothing_staged()
+        self.assertEqual(inputs.fetch_input(self.transport(), self.ref, self.staging).read_bytes(), DATA)
+
+    def test_storage_full_while_staging_leaves_nothing(self):
+        import errno
+        real_write = os.fdopen
+
+        class Full:
+            def __init__(self, f):
+                self.f = f
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.f.close()
+
+            def write(self, data):
+                raise OSError(errno.ENOSPC, "No space left on device")
+        with patch("os.fdopen", lambda fd, mode: Full(real_write(fd, mode))):
+            with self.assertRaises(OSError) as raised:
+                inputs.fetch_input(self.transport(), self.ref, self.staging)
+        self.assertEqual(raised.exception.errno, errno.ENOSPC)
+        self.assert_nothing_staged()
+
     def test_unsafe_references_are_refused_before_any_connection(self):
         with patch.object(lw.Transport, "connection") as connection:
             for change in ({"name": "../x"}, {"name": ".."}, {"name": "a/b"}, {"artifact_id": "../status"},
