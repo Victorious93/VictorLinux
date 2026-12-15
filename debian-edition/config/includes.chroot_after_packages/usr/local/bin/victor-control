@@ -317,7 +317,7 @@ class App(tk.Tk):
         return self._models[i[0]]["name"]
 
     def import_model(self):
-        p = filedialog.askopenfilename(title="Choose a GGUF model (USB drives appear under /media)", initialdir="/media" if os.path.isdir("/media") else "/",
+        p = filedialog.askopenfilename(title="Choose a GGUF model (USB drives appear under /media)", initialdir="/mnt/victor-vol" if os.path.isdir("/mnt/victor-vol") else ("/media" if os.path.isdir("/media") else "/"),
                                         filetypes=[("GGUF models", "*.gguf")])
         if not p: return
         args = ["model", "import", p] + (["--sha256", self.sha.get().strip()] if self.sha.get().strip() else [])
