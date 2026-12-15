@@ -58,7 +58,7 @@ in any order or any port.
 | Two drives labelled `VICTORDATA` at boot | `ambiguous`; you must choose. |
 | Volume mounted read-only / read-only device | Status **readonly**: usable for models, refused for saving. |
 | Dirty or hibernated NTFS, ext4 needing repair | Mounted **read-only** with an explanation. Nothing is forced, repaired, or deleted (Windows hibernation data is left alone). |
-| Encrypted volume (LUKS, BitLocker) | Listed as **locked**; not selectable. VictorLinux has no unlock feature of its own yet. |
+| Encrypted volume (LUKS1, LUKS2) | Listed as **locked** until you unlock it. `victor-storage unlock` (or the Encrypted drives tab) opens it with a passphrase or a key file and mounts the filesystem inside, read-only or read-write. It can then hold models and files like any other drive. `victor-storage lock` closes it, and so does shutdown. It is not used for application state. BitLocker stays locked. |
 | Volume full | Imports are refused before copying (free-space check); the status shows free space. |
 | File larger than the filesystem allows (FAT32 ≥ 4 GiB) | Refused **before** the copy starts, with the reason. A big drive can still have a filesystem that cannot hold a big model. |
 | Live session with no persistent state drive | **Temporary session**: state is in RAM. Destination choices still work for this session but the tool says they are lost on reboot. |
@@ -75,7 +75,8 @@ in any order or any port.
 | exFAT | `exfat` | ✅ any size | ❌ | No Unix permissions; mounted owned by the desktop user, files not executable. |
 | NTFS | `ntfs3` | ✅ any size | ❌ | Read-only if Windows left it hibernated/unclean; Fast Startup should be off. |
 | FAT32 (`vfat`) | `vfat` | ⚠️ files **< 4 GiB** | ❌ | Per-file limit 4 GiB − 1 byte. Split GGUF shards under that limit work. |
-| LUKS / BitLocker | – | locked | – | Unlock elsewhere first. |
+| LUKS1 / LUKS2 | dm-crypt, after you unlock it | ✅ the filesystem inside | ❌ | Passphrase on stdin (`--passphrase-stdin`) or `--keyfile`. No format, re-key, or header edit. Closed on shutdown. |
+| BitLocker | – | locked | – | Listed only. Unlock it in Windows first. |
 
 Every mount uses `nosuid,nodev,noexec`. See [the test report](2026-11-15-storage-testing.md) for what was and was **not** exercised
 (ext4 was mounted and used for real; the exFAT, NTFS, FAT32, Btrfs and XFS code paths could not be run in the development sandbox, whose kernel lacks those drivers).
@@ -102,7 +103,22 @@ so they can be browsed by any program. The Arch GUI image ships Firefox and a te
 
 ## Limitations
 
-* Arch edition only. The Debian edition keeps its own storage layer ([PERSISTENCE.md](../debian-edition/docs/PERSISTENCE.md)).
-* No built-in unlock for encrypted volumes, no formatting/partition tools for data drives (by design).
+* Arch edition destinations. The Debian edition keeps its own `VICTORDATA` layer ([PERSISTENCE.md](../debian-edition/docs/PERSISTENCE.md)) and can also unlock an existing LUKS drive for the session (`victor-ctl luks`, Encrypted drives tab).
+* No formatting or partition tools for data drives (by design). Unlocking a LUKS volume does not create one and does not change its keys.
+
+## Existing LUKS drives
+
+```sh
+victor-storage list
+victor-storage unlock "Secret disk"                 # passphrase is typed, not passed as an argument
+victor-storage unlock UUID --read-only --keyfile /path/to/keyfile
+printf '%s\n' "$pass" | victor-storage unlock UUID --passphrase-stdin
+victor-storage use models <filesystem-uuid-inside> --folder models
+victor-storage lock UUID
+```
+
+The same actions are on the Arch Control Center **Encrypted drives** tab (loopback only, same token as the rest of the admin UI) and, on Debian, `victor-ctl luks list|unlock|lock` and the Tk **Encrypted drives** tab. A key file is used instead of a passphrase. The secret is passed to `cryptsetup` on standard input. It is not stored, logged, or placed in a command argument. `cryptsetup` is limited to checking, dumping (read-only), opening and closing. Creating a new encrypted `VICTORDATA` stick is a different feature.
+
+Loopback tests in `tests/test_luks_loop.py` open a LUKS1 image and a LUKS2 image when they run as root. That is not a physical-drive test.
 * A destination is mounted when VictorLinux uses it or at boot/login. Hot-unplugging without `victor-storage eject` can lose data like on any system.
 * Model files in use stay open: removing the drive mid-inference will crash that inference. Stop it first.

@@ -18,6 +18,7 @@
 Selecting a drive never formats, repartitions, relabels or erases it; only the requested folder is created.
 Unlocking only opens an existing LUKS volume: its header is never written, keys are never added or changed."""
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -25,7 +26,6 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "victorlinux"))
 import victorcommon as tc  # noqa: E402
 import victorstorage as vs  # noqa: E402
-import luksunlock  # noqa: E402
 
 
 def g(n):
@@ -129,7 +129,6 @@ def cmd_eject(a):
 
 
 def cmd_unlock(a):
-    import getpass
     if a.keyfile:
         secret = None
     elif a.passphrase_stdin:
@@ -139,11 +138,14 @@ def cmd_unlock(a):
     else:
         sys.exit("error: give the passphrase on stdin with --passphrase-stdin, or use --keyfile FILE")
     if not a.keyfile and not secret:
+        secret = None
         sys.exit("error: empty passphrase")
     try:
         r = tc.luks_unlock(a.drive, passphrase=secret, keyfile=a.keyfile, readonly=a.read_only)
     except vs.StorageError as e:
         sys.exit(f"error: {e}")
+    finally:
+        secret = None
     i = r["inner"]
     print(f"Unlocked (LUKS{r['version']}{', read-only' if r['readonly'] else ''}): {i['path']}  {i['fstype']}  {i.get('label') or ''}")
     print(f"Mounted {'read-write' if r['rw'] else 'read-only'} at {r['mountpoint']}  ({r['message']})")

@@ -9,7 +9,12 @@ never taken from the command line. The privileged half is victor-priv luks-unloc
 luksunlock.py (also used by the Arch edition's victor-storage). Nothing is formatted, re-keyed or changed on the drive.
 An unlocked drive is mounted under /mnt/victor-vol/<filesystem UUID>; pick models from there with the Models tab's file chooser.
 """
-import subprocess, sys
+import getpass
+import json
+import subprocess
+import sys
+
+import luksunlock
 from ..common import VictorError
 from .. import storage
 
@@ -57,13 +62,15 @@ def resolve(sel, found):
 
 def _priv(args, payload=None, timeout=400):
     r = subprocess.run(PRIV + args, input=payload, capture_output=True, text=True, timeout=timeout)
+    text = (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)) or ""
+    if payload and payload in text:
+        text = text.replace(payload, "[hidden]")
     if r.returncode != 0:
-        raise VictorError((r.stderr or r.stdout).strip() or "privileged helper failed")
-    return r.stdout.strip()
+        raise VictorError(text.strip() or "privileged helper failed")
+    return text.strip()
 
 
 def _secret(a):
-    import getpass
     if a.keyfile:
         return None
     if a.passphrase_stdin:
@@ -78,9 +85,6 @@ def _secret(a):
 
 
 def handle(a):
-    import json
-    sys.path.insert(0, "/usr/local/lib/victorlinux")
-    import luksunlock
     found = drives(storage.enrich(storage.lsblk()))
     if a.cmd == "list":
         return found
