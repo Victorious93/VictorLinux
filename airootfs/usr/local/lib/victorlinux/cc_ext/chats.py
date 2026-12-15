@@ -8,6 +8,7 @@ import urllib.request
 
 import chatvault
 import victorcommon as tc
+import vision
 
 _VAULT = {"v": None, "dir": None}
 
@@ -38,6 +39,7 @@ def state(app, q):
         st.update(vault().state())
     if mode != "persistent":
         st["warning"] = "Temporary session: chats are encrypted but kept in RAM and lost at power-off. Choose a VICTORDATA partition to keep them."
+    st["vision"] = app.vision_status()
     if st["unlocked"]:
         st["settings"] = vault().get_settings()
     return st
@@ -60,6 +62,10 @@ def lock(app, b):
 
 def chat_get(app, q):
     return vault().get((q.get("id") or [""])[0])
+
+
+def image_get(app, q):
+    return {"url": vault().get_image((q.get("id") or [""])[0], (q.get("img") or [""])[0])}
 
 
 def chat_new(app, b):
@@ -104,12 +110,25 @@ def ask_model(app, messages, s):
 def send(app, b):
     v = vault()
     text = str(b.get("message") or "").strip()
-    if not text:
+    imgs = b.get("images") or []
+    if not isinstance(imgs, list) or len(imgs) > chatvault.MAX_IMAGES_PER_MESSAGE:
+        raise chatvault.VaultError(f"Attach at most {chatvault.MAX_IMAGES_PER_MESSAGE} pictures to one message.")
+    try:
+        for u in imgs:
+            vision.check_data_url(u)
+    except vision.VisionError as e:
+        raise chatvault.VaultError(str(e))
+    if not text and not imgs:
         raise chatvault.VaultError("Type a message first.")
     if not app.llm.running():
         raise chatvault.VaultError("No model is running. Start one on the Dashboard first.")
+    if imgs:
+        vs = app.vision_status()
+        if vs.get("active") is False:
+            raise chatvault.VaultError(vs["message"])      # e.g. "No mmproj file was found next to <model>..."
+        text = text or ("Describe this picture." if len(imgs) == 1 else "Describe these pictures.")
     cid = str(b.get("id") or "") or v.new()["id"]
-    v.add_message(cid, "user", text)
+    v.add_message(cid, "user", text, images=imgs)
     reply = ask_model(app, v.history(cid), v.settings_cache or v.get_settings())
     return v.add_message(cid, "assistant", reply)
 
@@ -124,6 +143,7 @@ ROUTES = {
     ("GET", "/api/chats/list"): _wrap(lambda app, q: vault().list()),
     ("GET", "/api/chats/get"): _wrap(chat_get),
     ("GET", "/api/chats/export"): _wrap(export),
+    ("GET", "/api/chats/image"): _wrap(image_get),
     ("POST", "/api/chats/setup"): _wrap(setup),
     ("POST", "/api/chats/unlock"): _wrap(unlock),
     ("POST", "/api/chats/lock"): _wrap(lock),

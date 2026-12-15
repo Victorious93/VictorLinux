@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import victorcommon as tc  # noqa: E402
 import companion  # noqa: E402
 import apikeys  # noqa: E402
+import vision  # noqa: E402
 
 OLLAMA_ROUTES = ("/api/version", "/api/tags", "/api/generate", "/api/chat")
 ALLOWED_PREFIXES = ("/v1/", "/completion", "/completions", "/chat/completions", "/models", "/props",
@@ -73,6 +74,8 @@ def capabilities(model_path=None):
     caps = {
         "openai_compatible": True,
         "endpoints": ["/v1/models", "/v1/chat/completions", "/v1/completions", "/v1/embeddings (if model supports it)"],
+        "vision": {"image_input": "unknown", "format": "image_url parts with inline data:image/...;base64 URLs only (no http/file URLs)",
+                   "max_images_per_request": vision.MAX_IMAGES},
         "ollama_compat": ["/api/version", "/api/tags", "/api/generate", "/api/chat"],
         "llamacpp_native": ["/completion", "/props", "/tokenize", "/detokenize"],
         "streaming": "unverified", "tool_calling": "unverified",
@@ -256,7 +259,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(405, {"error": {"message": "read-only endpoint"}}, {"Allow": "GET"})
             return self._json(200, companion.report(self.cfg))
         if path in ("/victor/capabilities", "/tori/capabilities"):
-            return self._json(200, capabilities(self.cfg.get("model_path")))
+            caps = capabilities(self.cfg.get("model_path"))
+            vs = self._vision_active()
+            caps["vision"]["image_input"] = "unknown" if vs is None else ("available" if vs else "unavailable (no mmproj loaded)")
+            return self._json(200, caps)
         if path.startswith("/victor/"):
             return self._json(404, {"error": {"message": "unknown victor endpoint"}})
         if path in OLLAMA_ROUTES:
@@ -357,6 +363,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 c, r = self._up("POST", "/completion", up)
             else:
                 up = {"messages": b.get("messages") or [], "stream": stream}
+                if not self._check_images(up["messages"]):
+                    return
                 if "num_predict" in opts: up["max_tokens"] = int(opts["num_predict"])
                 if "temperature" in opts: up["temperature"] = opts["temperature"]
                 c, r = self._up("POST", "/v1/chat/completions", up)   # 'tools' intentionally dropped
@@ -405,6 +413,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally:
             c.close()
 
+    def _vision_active(self):
+        """True/False from llama-server /props (modalities.vision), None when it cannot be asked."""
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", self.cfg["upstream_port"], timeout=3)
+            c.request("GET", "/props", headers={"Authorization": "Bearer " + self.cfg["upstream_key"]})
+            r = c.getresponse()
+            body = r.read(1 << 20)
+            c.close()
+            if r.status != 200:
+                return None
+            return bool((json.loads(body).get("modalities") or {}).get("vision"))
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _check_images(self, obj):
+        """Refuse remote/file image URLs and pictures sent to a model without a projector. Returns True if the request may go on."""
+        try:
+            n = vision.scan_request(obj)
+        except vision.VisionError as e:
+            self._json(400, {"error": {"message": str(e), "type": "invalid_image"}})
+            return False
+        if n and self._vision_active() is False:
+            self._json(400, {"error": {"message": vision.NO_VISION, "type": "vision_unavailable"}})
+            return False
+        return True
+
     def _upstream_ok(self):
         try:
             c = http.client.HTTPConnection("127.0.0.1", self.cfg["upstream_port"], timeout=3)
@@ -421,6 +455,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError as e:
             return self._json(413 if "large" in str(e) else 400, {"error": {"message": str(e)}})
         body = self.rfile.read(n) if n else None
+        if body and self.command == "POST" and self.path.split("?", 1)[0] != "/health":
+            try:
+                parsed = json.loads(body)
+            except (ValueError, RecursionError):
+                parsed = None                       # not JSON: llama-server will answer with its own error
+            if parsed is not None and not self._check_images(parsed):
+                return
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
         hdrs["Authorization"] = "Bearer " + self.cfg["upstream_key"]
         with State.lock:
