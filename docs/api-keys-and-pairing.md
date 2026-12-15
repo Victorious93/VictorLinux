@@ -45,6 +45,8 @@ POST https://<gw>/victor/pair   {"v":1,"t":"<token>","device":"Pixel 8"}
 - The endpoint refuses plain HTTP unless the gateway is loopback-only.
 - The QR is drawn locally by a built-in encoder (`qrsvg.py`). No web service is involved. It is shown only on the Control Center screen (`127.0.0.1`, session token).
 
+**Model Link.** A phone paired this way becomes a *linked device*: it starts with all models allowed, "Mesh or LAN (HTTPS)" and 60 requests per minute, and the owner can narrow its models, scope and limit, pause it or revoke it in the **Linked devices** tab. Linked devices reach inference paths only and are refused from public addresses and over plain LAN HTTP. See [Model Link](model-link.md) for the client contract.
+
 **No LAN discovery.** VictorLinux does not advertise itself (no mDNS). The phone uses the address in the QR.
 
 ### Relation to the VictorSuite SSH profile
