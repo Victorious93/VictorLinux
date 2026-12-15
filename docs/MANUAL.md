@@ -23,7 +23,7 @@ It is part of the Victorious Framework and works on its own. Phone and fleet too
 | Desktop | Openbox and a **web** Control Center | Xfce and a **Tk** Control Center (`victor-control`) | Same as Debian on `pi-desktop`; no desktop on `pi-headless` |
 | Open it with | `victor-open` | `victor-control` | `victor-control` on desktop; `victor-ctl` / `victor-pi` when headless |
 | Inference | Separate llama.cpp builds: CPU, Vulkan, optional CUDA, optional HIP | CPU + Vulkan (optional NVIDIA *driver* profile still uses Vulkan, not a CUDA llama.cpp build). No HIP in the image | CPU only (NEON). No Vulkan or GPU backend |
-| Storage | Multi-drive destinations on disks you already own | A `VICTORDATA` / `TORIDATA` partition only (no multi-drive `victor-storage use` yet) | Same as Debian; the data partition is grown to fill the card on first boot |
+| Storage | Multi-drive destinations on disks you already own, including an existing LUKS drive after you unlock it | A `VICTORDATA` / `TORIDATA` partition, plus unlock of an existing LUKS drive for this session | Same as Debian; the data partition is grown to fill the card on first boot |
 | Typical command style | `victor-open`, `victor-storage`, `victor-hardware`, `victor-diag` | `victor-ctl …` (one CLI behind the Tk app) | Those Debian tools, plus `victor-pi` |
 
 The owner account is always `victor`. There is no default or shared password. SSH is off until you turn it on (key-only). The Control Center admin UI never leaves this machine's loopback address.
@@ -88,7 +88,7 @@ Run these as `victor` in a terminal on the booted system. Several need `sudo -n`
 |---|---|
 | `victor-open` | Start the Control Center if needed and open it in Firefox on `127.0.0.1:8787` |
 | `victor-control-center` | The web UI server itself (usually started by `victor-open`) |
-| `victor-storage` | `list`, `status`, `use ROLE DRIVE --folder DIR`, `state DRIVE`, `eject` — multi-drive storage |
+| `victor-storage` | `list`, `status`, `use ROLE DRIVE --folder DIR`, `unlock` / `lock` (existing LUKS), `state DRIVE`, `eject` — multi-drive storage |
 | `victor-hardware` | JSON: measured hardware and estimated model advice |
 | `victor-diag` | Human-readable diagnostics (GPU, Vulkan, backend, storage, log tails). Safe-ish to paste; key-like tokens are redacted |
 | `victor-check` | Same checks as *Full PC check*, plus a short speed test if a model is already loaded |
@@ -187,12 +187,15 @@ This is about **using** drives after you have already booted. Preparing a stick 
 victor-storage list
 victor-storage use models    "Seagate 2TB" --folder "LLM library"
 victor-storage use documents <UUID> --folder "Documents"
+victor-storage unlock "Secret disk"          # existing LUKS1/LUKS2; the passphrase is typed, not passed as an argument
 victor-storage status
 ```
 
 Drives are remembered by filesystem UUID, not `/dev/sdX`. If a chosen drive is unplugged, a later save **fails with an explanation** — nothing is silently written to RAM or another disk. Privileged work goes through `victor-priv`, which has no format or partition command. Full behaviour, filesystems and limits: [storage](storage.md). Health and encrypted backups: [storage health and backups](storage-health-backups.md).
 
-**Debian and Pi** auto-mount a single ext4 `VICTORDATA` or `TORIDATA` partition. A drive only counts as *yours* for credentials after you approve it at the console: your saved owner password and SSH keys are applied at boot only when this machine sealed them. On the Debian live USB you type your owner password on the text console once per boot (before the login screen); on a Pi the approval is remembered on the SD card. Press Enter to skip: the drive then works as plain storage and changes no account. Several such partitions: nothing is mounted until you choose. None: you may start an explicit temporary session (RAM only, lost at power-off). `victor-ctl storage init` only creates the folder layout on an already-mounted data volume; it does not format a disk.
+An existing LUKS drive stays locked until you unlock it. After that, the filesystem inside is an ordinary destination for models and files. Lock it again with `victor-storage lock`, or shut down: a shutdown service closes every volume VictorLinux opened. The passphrase is not kept. BitLocker is still only listed. This does not create a new encrypted data partition.
+
+**Debian and Pi** auto-mount a single ext4 `VICTORDATA` or `TORIDATA` partition. Debian and Pi can also unlock an existing LUKS drive for the session (`victor-ctl luks`, or the Tk **Encrypted drives** tab) and mount it under `/mnt/victor-vol`. That drive is not application state. A drive only counts as *yours* for credentials after you approve it at the console: your saved owner password and SSH keys are applied at boot only when this machine sealed them. On the Debian live USB you type your owner password on the text console once per boot (before the login screen); on a Pi the approval is remembered on the SD card. Press Enter to skip: the drive then works as plain storage and changes no account. Several such partitions: nothing is mounted until you choose. None: you may start an explicit temporary session (RAM only, lost at power-off). `victor-ctl storage init` only creates the folder layout on an already-mounted data volume; it does not format a disk.
 
 The running system must not treat the boot stick as a format target. `make-usb.sh` refuses the disk the OS booted from.
 
