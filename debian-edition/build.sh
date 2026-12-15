@@ -72,6 +72,9 @@ if [ "$INSTALLER" = live ]; then
 fi
 # fleet coordinator: one shared implementation (fleet/), installed into this edition's tree at build time
 "$HERE/../fleet/install.sh" config/includes.chroot_after_packages
+# encrypted VICTORDATA: one implementation shared with the Arch edition
+install -m 0755 "$HERE/../airootfs/usr/local/lib/victorlinux/victordatacrypt.py" \
+  config/includes.chroot_after_packages/usr/local/lib/victorlinux/victordatacrypt.py
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/model_advisor.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/model_advisor.py
 if [ "$PROFILE" = nvidia ]; then
