@@ -9,6 +9,7 @@ sys.path.insert(0, "/usr/local/lib/victorlinux")
 from victorlib.common import *
 from victorlib import storage, diskhealth, safefs, ownertrust
 import victorssh
+import luksunlock
 
 OWNER = "victor"
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -452,11 +453,117 @@ def cmd_bt_unpair(mac):
     _bt(["unpair", mac])
 
 
+# ---------------------------------------------------------------------------- encrypted (LUKS) drives
+# Unlock/lock EXISTING LUKS1/LUKS2 volumes only (luksunlock.py, shared with the Arch edition). Nothing here formats, re-keys or
+# edits a LUKS header. Key material arrives as JSON on stdin; it is never an argument and is never logged.
+LUKS_MOUNT_BASE = "/mnt/victor-vol"
+LUKS_FS = ("ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "exfat", "ntfs", "vfat")
+
+
+def _luks_nodes():
+    return storage.enrich(storage.lsblk())
+
+
+def _luks_container(uuid):
+    try:
+        luksunlock.mapper_name(uuid)
+    except luksunlock.LuksError as e:
+        die(str(e))
+    hits = [d for d in _luks_nodes() if d.get("fstype") == luksunlock.LUKS_FSTYPE and (d.get("uuid") or "").lower() == uuid.lower()]
+    if len(hits) != 1:
+        die("No LUKS drive with that UUID was found." if not hits else "More than one drive has that LUKS UUID; disconnect one of them.")
+    return hits[0]
+
+
+def _luks_relock(uuid):
+    try:
+        luksunlock.lock_volume(uuid, protected=(DATA_MP,))
+    except luksunlock.LuksError:
+        pass
+
+
+def cmd_luks_unlock(uuid, mode):
+    """luks-unlock UUID ro|rw  (key material as JSON on stdin): open the LUKS container, then mount the filesystem inside it."""
+    if mode not in ("ro", "rw"):
+        die("usage: luks-unlock UUID ro|rw   (passphrase or key file on stdin)")
+    d = _luks_container(uuid)
+    kids = [c for c in (d.get("children") or []) if c.get("type") == "crypt"]
+    if kids:
+        die(f"That drive is already unlocked (as {kids[0].get('path') or kids[0].get('name')}). Lock it first.")
+    try:
+        secret = luksunlock.decode_secret(sys.stdin.read(2 * luksunlock.MAX_KEYFILE + 4096))
+        want_ro = mode == "ro" or bool(d.get("ro"))
+        info = luksunlock.open_volume(d.get("path") or f"/dev/{d.get('name')}", d["uuid"], secret, readonly=want_ro)
+    except luksunlock.LuksError as e:
+        die(str(e))
+    finally:
+        secret = None
+    run(["udevadm", "settle", "--timeout=10"])
+    inner = luksunlock.probe_filesystem(info["path"])
+    fs, iuuid = inner.get("fstype"), inner.get("uuid")
+    if fs not in LUKS_FS or not iuuid or not re.match(r"^[0-9A-Za-z][0-9A-Za-z-]{3,63}$", iuuid):
+        _luks_relock(d["uuid"])
+        die(f"The drive unlocked, but the volume inside has {'no filesystem VictorLinux can use' if not fs else repr(fs)} "
+            "(or no filesystem UUID), so it was locked again. Nothing was changed on it.")
+    uid, gid = uid_gid()
+    mp = os.path.join(LUKS_MOUNT_BASE, re.sub(r"[^0-9A-Za-z-]", "", iuuid))
+    os.makedirs(mp, exist_ok=True)
+    fstype = "ntfs3" if fs == "ntfs" else fs
+    note, rw = "mounted read-only as requested", False
+    if not want_ro:
+        r = run(["mount", "-t", fstype, "-o", luksunlock.mount_options(fs, False, uid, gid), info["path"], mp])
+        if r.returncode == 0:
+            note, rw = "mounted read-write", True
+        else:
+            note = ("Could not mount read-write (" + (r.stderr.strip().splitlines() or ["unknown error"])[-1] + "); mounted read-only "
+                    "instead. Nothing was repaired or forced.")
+    if not rw:
+        r = run(["mount", "-t", fstype, "-o", luksunlock.mount_options(fs, True, uid, gid), info["path"], mp])
+        if r.returncode != 0:
+            _luks_relock(d["uuid"])
+            try:
+                os.rmdir(mp)
+            except OSError:
+                pass
+            die("Mount failed: " + (r.stderr.strip() or "unknown error") + " The drive was locked again.")
+    print(json.dumps({"mapper": info["mapper"], "version": info["version"], "readonly": info["readonly"],
+                      "inner": {"path": info["path"], "uuid": iuuid, "fstype": fs, "label": inner.get("label")},
+                      "mountpoint": mp, "rw": rw, "message": note}))
+
+
+def cmd_luks_lock(uuid):
+    """luks-lock UUID - unmount whatever is mounted from the unlocked drive, then close it."""
+    _luks_container(uuid)
+    try:
+        r = luksunlock.lock_volume(uuid, protected=(DATA_MP,))
+    except luksunlock.LuksError as e:
+        die(str(e))
+    for mp in r["unmounted"]:
+        if os.path.dirname(mp.rstrip("/")) == LUKS_MOUNT_BASE:
+            try:
+                os.rmdir(mp)
+            except OSError:
+                pass
+    print(json.dumps({"locked": True, "unmounted": r["unmounted"]}))
+
+
+def cmd_luks_close_all():
+    """luks-close-all - at shutdown: unmount and close every drive VictorLinux unlocked. Never fails the shutdown."""
+    done = []
+    for uuid, name in luksunlock.our_mappings():
+        try:
+            luksunlock.lock_volume(uuid, lazy=True)
+            done.append({"mapper": name, "closed": True})
+        except luksunlock.LuksError as e:
+            done.append({"mapper": name, "closed": False, "message": str(e)})
+    print(json.dumps({"closed": done}))
+
+
 VERBS = {"storage-mount": (cmd_mount, 1), "storage-auto": (cmd_auto, 0), "storage-session": (cmd_session, 0),
          "storage-check": (cmd_check, 0), "storage-repair": (cmd_repair, 0), "fw-sync": (cmd_fw_sync, 3),
          "set-password": (cmd_password, 0), "ssh-enable": (cmd_ssh_enable, 2), "ssh-stop": (cmd_ssh_stop, 0), "ssh-status": (cmd_ssh_status, 0), "revoke": (cmd_revoke, 0),
          "reset-owner": (cmd_reset_owner, 0), "owner-status": (cmd_owner_status, 0), "access-apply": (cmd_access_apply, 0), "smart": (cmd_smart, 1), "input-enable": (cmd_input_enable, 2), "input-disable": (cmd_input_disable, 0), "input-status": (cmd_input_status, 0), "bt-start": (cmd_bt_start, 0), "bt-confirm": (cmd_bt_confirm, 0), "bt-cancel": (cmd_bt_cancel, 0), "bt-status": (cmd_bt_status, 0), "bt-list": (cmd_bt_list, 0), "bt-unpair": (cmd_bt_unpair, 1),
-         "hotspot-fw": (cmd_hotspot_fw, 2)}
+         "hotspot-fw": (cmd_hotspot_fw, 2), "luks-unlock": (cmd_luks_unlock, 2), "luks-lock": (cmd_luks_lock, 1), "luks-close-all": (cmd_luks_close_all, 0)}
 
 if __name__ == "__main__":
     if os.geteuid() != 0:

@@ -47,6 +47,7 @@ systemctl disable tailscaled.service 2>/dev/null || true
 systemctl mask apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer fstrim.timer 2>/dev/null || true
 systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
 systemctl enable nftables.service victor-storage.service victor-access.service victor-owner-console.service 2>/dev/null || true
+systemctl enable victor-luks-close.service 2>/dev/null || true   # locks encrypted drives unlocked by the owner at shutdown
 # blueman would otherwise auto-start and may power the adapter on login.
 if [ -f /etc/xdg/autostart/blueman.desktop ]; then
   printf '\nHidden=true\nX-GNOME-Autostart-enabled=false\n' >> /etc/xdg/autostart/blueman.desktop
