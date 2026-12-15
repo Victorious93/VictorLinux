@@ -41,6 +41,7 @@ openssh-server
 udisks2
 parted
 fdisk
+cryptsetup
 e2fsprogs
 dosfstools
 exfatprogs
