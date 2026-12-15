@@ -278,22 +278,31 @@ class App(tk.Tk):
         s = ttk.LabelFrame(f, text="Inference settings", padding=6); s.pack(fill="x", pady=6)
         self.vars = {k: tk.StringVar() for k in ("backend", "ctx", "mem_limit_gb", "sleep_idle_minutes")}
         self.jinja = tk.BooleanVar()
+        self.mmproj = tk.StringVar()
         for i, (k, lab) in enumerate((("backend", "Backend (auto/vulkan/cpu)"), ("ctx", "Context length"),
                                        ("mem_limit_gb", "RAM limit GiB (0=auto)"), ("sleep_idle_minutes", "Unload when idle (min)"))):
             ttk.Label(s, text=lab).grid(row=i, column=0, sticky="w"); ttk.Entry(s, textvariable=self.vars[k]).grid(row=i, column=1, sticky="ew")
         ttk.Checkbutton(s, text="Chat template / tool-call formatting (--jinja)", variable=self.jinja).grid(row=4, column=0, columnspan=2, sticky="w")
-        ttk.Button(s, text="Apply (restart service to take effect)", command=self.apply_cfg).grid(row=5, column=0, columnspan=2, pady=4)
+        ttk.Label(s, text="Vision projector (mmproj)").grid(row=5, column=0, sticky="w")
+        ttk.Entry(s, textvariable=self.mmproj).grid(row=5, column=1, sticky="ew")
+        ttk.Label(s, wraplength=640, text="Empty = use a matching mmproj next to the model. off = text only. Or the full path of an mmproj file on a drive you already have. Nothing is downloaded.").grid(row=6, column=0, columnspan=2, sticky="w")
+        ttk.Button(s, text="Apply (restart service to take effect)", command=self.apply_cfg).grid(row=7, column=0, columnspan=2, pady=4)
         self.models_msg = tk.StringVar(); ttk.Label(f, textvariable=self.models_msg, wraplength=800).pack(anchor="w")
         self.after(800, self.load_models)
 
     def load_models(self):
         def done(d):
+            chat = [m for m in d["models"] if "mmproj" not in m["name"].lower()]
+            proj = [m for m in d["models"] if "mmproj" in m["name"].lower()]
             self.model_list.delete(0, "end")
-            for m in d["models"]:
+            for m in chat:
                 self.model_list.insert("end", f"{m['name']}   ({m['size']/2**30:.2f} GiB)")
-            self._models = d["models"]
+            self._models = chat
             for k in self.vars: self.vars[k].set(str(d["cfg"][k]))
-            self.jinja.set(bool(d["cfg"]["jinja"])); self.models_msg.set(f"selected: {d['cfg']['model'] or '(none)'}")
+            self.jinja.set(bool(d["cfg"]["jinja"]))
+            self.mmproj.set(str(d["cfg"].get("mmproj") or ""))
+            extra = (" Projectors found: " + ", ".join(m["name"] for m in proj) + ".") if proj else ""
+            self.models_msg.set(f"selected: {d['cfg']['model'] or '(none)'}.{extra}")
         self.bg(lambda: {"models": ctl("model", "list"), "cfg": ctl("llama", "config")}, done)
 
     def hash_model(self):
@@ -326,7 +335,7 @@ class App(tk.Tk):
             self.bg(lambda: ctl("model", "remove", n), lambda r: self.load_models())
 
     def apply_cfg(self):
-        sets = [f"{k}={v.get()}" for k, v in self.vars.items()] + [f"jinja={'1' if self.jinja.get() else '0'}"]
+        sets = [f"{k}={v.get()}" for k, v in self.vars.items()] + [f"jinja={'1' if self.jinja.get() else '0'}", f"mmproj={self.mmproj.get().strip()}"]
         self.bg(lambda: ctl("llama", "config", "--set", *sets), lambda r: self.models_msg.set("settings saved"))
 
     # ---- Remote

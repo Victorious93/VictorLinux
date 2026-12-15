@@ -91,7 +91,12 @@ footer{color:var(--mut);font-size:11px;text-align:center;padding:14px 24px 28px;
 </section>
 <section id="t-models">
  <div class="card"><h2>Select model &amp; runtime</h2>
-  <label>Model (.gguf)</label><select id="mSel" style="width:100%"></select>
+  <label for="mSel">Model (.gguf)</label><select id="mSel" style="width:100%"></select>
+  <label for="mProj">Vision projector (mmproj)</label>
+  <select id="mProj" style="width:100%"><option value="">Automatic: a matching mmproj next to the model</option><option value="off">Off: text only</option></select>
+  <label for="mProjPath">Or the full path of an mmproj file on a drive you already have</label>
+  <input id="mProjPath" style="width:100%" placeholder="/mnt/.../mmproj-model-f16.gguf" autocomplete="off">
+  <p id="mProjNote" class="mut">Nothing is downloaded. Leave both empty to use a matching mmproj beside the model, or choose Off for text only.</p>
   <div class="row"><div><label>Backend</label><select id="sBackend"><option>auto</option><option>vulkan</option><option>hip</option><option>cuda</option><option>cpu</option></select></div>
   <div><label>Context length</label><input id="sCtx" type="number" min="256" step="256" style="width:110px"></div>
   <div><label>Auto context</label><label class="mut" style="display:block"><input id="sCtxAuto" type="checkbox"> size from this PC's free memory at every start</label></div>
@@ -347,10 +352,19 @@ function renderTiles(s){const l=s.llm,acc=l.accel,r=s.settings.remote||{};
  if(g){const vp=g.vram_used/g.vram_total*100;tile("k-vram",vp>90?"bad":vp>75?"warn":"ok",`${G(g.vram_used)} / ${G(g.vram_total)}`,g.name,vp)}
  else tile("k-vram","idle",s.gpus.length?"Shared / unknown":"No GPU",s.gpus.length?base(s.gpus[0].name):"CPU inference only");
 }
-let filled=false;function fillSettings(s){if(filled)return;filled=true;const c=s.settings;["Backend","Ctx","Ngl","Thr","Mem","Idle"].forEach(()=>{});
- $("sBackend").value=c.backend;$("sCtx").value=c.ctx;$("sCtxAuto").checked=c.ctx_auto!==false;$("sCtx").disabled=c.ctx_auto!==false;$("sNgl").value=c.gpu_layers;$("sThr").value=c.threads;$("sMem").value=c.memory_limit_mb;$("sIdle").value=c.idle_unload_s;loadModels()}
-async function loadModels(){const j=await api("/api/models");if(j.error)return;const cur=S.settings.model;$("mSel").innerHTML=`<option value="">(none)</option>`+j.models.map(m=>`<option value="${esc(m.path)}" ${m.path===cur?"selected":""}>${esc(m.name)} — ${G(m.size)}</option>`).join("");
- $("dirs").innerHTML=j.dirs.filter(Boolean).map(esc).join("<br>");if(cur)estimate()}
+let filled=false;function mmprojValue(){const typed=$("mProjPath").value.trim();return typed||$("mProj").value}
+function fillSettings(s){if(filled)return;filled=true;const c=s.settings;["Backend","Ctx","Ngl","Thr","Mem","Idle"].forEach(()=>{});
+ $("sBackend").value=c.backend;$("sCtx").value=c.ctx;$("sCtxAuto").checked=c.ctx_auto!==false;$("sCtx").disabled=c.ctx_auto!==false;$("sNgl").value=c.gpu_layers;$("sThr").value=c.threads;$("sMem").value=c.memory_limit_mb;$("sIdle").value=c.idle_unload_s;
+ if(c.mmproj==="off"){$("mProj").value="off";$("mProjPath").value=""}else if(c.mmproj){$("mProj").value="";$("mProjPath").value=c.mmproj}else{$("mProj").value="";$("mProjPath").value=""}
+ loadModels()}
+async function loadModels(){const j=await api("/api/models");if(j.error)return;const cur=S.settings.model;const chat=j.models.filter(m=>!/mmproj/i.test(m.name));
+ $("mSel").innerHTML=`<option value="">(none)</option>`+chat.map(m=>`<option value="${esc(m.path)}" ${m.path===cur?"selected":""}>${esc(m.name)} — ${G(m.size)}</option>`).join("");
+ const saved=$("mProj").value;const extra=(j.projectors||[]).map(m=>`<option value="${esc(m.path)}">${esc(m.name)}</option>`).join("");
+ $("mProj").innerHTML=`<option value="">Automatic: a matching mmproj next to the model</option><option value="off">Off: text only</option>`+extra;
+ if([...$("mProj").options].some(o=>o.value===saved))$("mProj").value=saved;
+ $("dirs").innerHTML=j.dirs.filter(Boolean).map(esc).join("<br>");if(cur)estimate();visionNote()}
+async function visionNote(){const p=$("mSel").value;if(!p){$("mProjNote").textContent="Pick a model to look for an mmproj file next to it. Nothing is downloaded.";return}const j=await api("/api/vision?model="+encodeURIComponent(p)+"&mmproj="+encodeURIComponent(mmprojValue()));
+ if(j.error){$("mProjNote").textContent=j.error;return}const r=j.resolved||{};$("mProjNote").textContent=(r.note||"")+ (r.path?" ("+r.path+")":"")}
 async function estimate(){const p=$("mSel").value;if(!p){$("est").textContent="Pick a model to see the estimate.";return}const j=await api(`/api/estimate?path=${encodeURIComponent(p)}&ctx=${$("sCtx").value}`);
  if(j.error){$("est").innerHTML=`<span class="bad">${esc(j.error)}</span>`;return}const e=j.estimate;
  $("est").innerHTML=`<b>${esc(e.arch||"?")}</b> · weights ${G(e.weights)} + KV cache ${e.kv_known?G(e.kv_cache):"unknown"} + overhead ${G(e.overhead)} = <b>~${G(e.total)}</b> needed · free VRAM ${G(j.vram_free)} · free disk where stored ${G(j.disk)}<br>`+j.fit.notes.map(n=>`<div class="${j.fit.level==="ok"?"ok":j.fit.level==="warn"?"warn":"bad"}">${esc(n)}</div>`).join("")}
@@ -376,8 +390,8 @@ $("libTable").onclick=async e=>{const b=e.target.closest("button[data-lib]");if(
  await busy(b,async()=>{const j=await api("/api/library",{action:act,path});if(res(j,j.message||(act==="hash"?"Hashing started":"Done"))){if(act==="apply"){filled=false;await refresh()}await loadLibrary()}})};
 $("bHashAll").onclick=async()=>{if(res(await api("/api/library",{action:"hash-all"}),"Hashing started in the background"))loadLibrary()};
 $("bHashStop").onclick=async()=>{await api("/api/library",{action:"cancel"});setTimeout(loadLibrary,300)};
-$("mSel").onchange=estimate;$("bEst").onclick=estimate;
-$("bSave").onclick=async()=>{if(res(await api("/api/settings",{model:$("mSel").value,backend:$("sBackend").value,ctx:+$("sCtx").value,ctx_auto:$("sCtxAuto").checked,gpu_layers:+$("sNgl").value,threads:+$("sThr").value,memory_limit_mb:+$("sMem").value,idle_unload_s:+$("sIdle").value}),"Settings saved"))refresh()};
+$("mSel").onchange=()=>{estimate();visionNote()};$("mProj").onchange=visionNote;$("mProjPath").onchange=visionNote;$("bEst").onclick=estimate;
+$("bSave").onclick=async()=>{if(res(await api("/api/settings",{model:$("mSel").value,backend:$("sBackend").value,ctx:+$("sCtx").value,ctx_auto:$("sCtxAuto").checked,gpu_layers:+$("sNgl").value,threads:+$("sThr").value,memory_limit_mb:+$("sMem").value,idle_unload_s:+$("sIdle").value,mmproj:mmprojValue()}),"Settings saved")){filled=false;refresh()}};
 $("bDir").onclick=async()=>{const d=$("dAdd").value.trim();if(!d)return;const cur=S.settings.extra_model_dirs.concat([d]);if(res(await api("/api/settings",{extra_model_dirs:cur}),"Directory added")){filled=false;await refresh();loadModels()}};
 $("bStart").onclick=async()=>{$("bStart").disabled=true;toast("Starting… (large models take a while to load)");const j=await api("/api/llm/start",{});if(j.ok){toast("Server started")}else{toast(j.error+(j.log?"\n"+j.log.slice(-400):""),"bad")}refresh()};
 $("bStop").onclick=async()=>{if(res(await api("/api/llm/stop",{}),"Stopped; model unloaded"))refresh()};

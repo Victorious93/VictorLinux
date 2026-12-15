@@ -3,6 +3,7 @@ LIB = os.path.join(os.path.dirname(__file__), "..", "config", "includes.chroot_a
 sys.path.insert(0, LIB)
 from victorlib import hw, storage, models, llama
 from victorlib.common import VictorError
+from victorlib.ctl_ext import chats as chat_cli
 
 
 def lsblk_fixture(parts):
@@ -107,6 +108,30 @@ class Config(unittest.TestCase):
         argv = llama.build_command(self.cfg(), {"accelerated": True, "device": "Vulkan0"}, "/m.gguf")
         self.assertEqual(argv[argv.index("--device") + 1], "Vulkan0"); self.assertNotIn("--api-key-file", argv)
 
+    def test_mmproj_is_a_local_file_and_never_a_download_flag(self):
+        c = self.cfg()
+        argv = llama.build_command(c, {"accelerated": False, "device": None}, "/m.gguf")
+        self.assertIn("--no-mmproj", argv)
+        self.assertNotIn("--mmproj", argv)
+        for bad in ("--mmproj-url", "-mmu", "-hf", "--hf-repo", "-hfr"):
+            self.assertNotIn(bad, argv)
+        proj = self.write_mmproj()
+        argv = llama.build_command(c, {"accelerated": False, "device": None}, "/m.gguf", mmproj=proj)
+        self.assertEqual(argv[argv.index("--mmproj") + 1], proj)
+        self.assertNotIn("--no-mmproj", argv)
+        self.assertNotIn("--mmproj-url", argv)
+        self.assertTrue(llama.validate(self.cfg(mmproj="/no/such/mmproj-model.gguf")))
+        self.assertTrue(llama.validate(self.cfg(mmproj="mmproj-model.gguf")))
+        self.assertEqual(llama.validate(self.cfg(mmproj="off")), [])
+        self.assertEqual(llama.validate(self.cfg(mmproj=proj)), [])
+
+    def write_mmproj(self):
+        f = tempfile.NamedTemporaryFile(delete=False, suffix="-mmproj.gguf")
+        f.write(b"GGUF")
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return f.name
+
 
 class ApplySet(unittest.TestCase):
     def test_types_and_dotted_keys(self):
@@ -166,6 +191,27 @@ class CacheRamTests(unittest.TestCase):
             c2 = json.loads(json.dumps(llama.DEFAULTS)); c2["cache_ram_mb"] = bad
             self.assertTrue(any("cache_ram_mb" in e for e in llama.validate(c2)), bad)
         self.assertFalse(any("cache_ram_mb" in e for e in llama.validate(c)))
+
+
+class VisionChat(unittest.TestCase):
+    def test_pictures_are_refused_unless_this_boot_recorded_vision(self):
+        text = [{"role": "user", "content": "hello"}]
+        chat_cli.vision_ready(False, None, text)
+        picture = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}]}]
+        with self.assertRaises(VictorError) as cm:
+            chat_cli.vision_ready(True, {"vision": False}, picture)
+        self.assertIn("no vision support", str(cm.exception))
+        chat_cli.vision_ready(True, {"vision": True, "mmproj": "/models/mmproj.gguf"}, picture)
+
+    def test_tk_documents_the_clipboard_gap_and_cli_reads_a_local_file(self):
+        root = os.path.dirname(os.path.dirname(__file__))
+        tk = open(os.path.join(root, "config", "includes.chroot_after_packages", "usr", "local", "lib",
+                               "victorlinux", "victorlib", "tk_ext", "chats.py")).read()
+        self.assertIn("clipboard", tk)
+        cli = open(os.path.join(root, "config", "includes.chroot_after_packages", "usr", "local", "lib",
+                                "victorlinux", "victorlib", "ctl_ext", "chats.py")).read()
+        self.assertIn("--image", cli)
+        self.assertNotIn("urlopen", cli)
 
 
 if __name__ == "__main__":

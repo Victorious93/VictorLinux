@@ -170,6 +170,7 @@ None of these start at boot. Several need programs or models you supply. Skip an
 | Feature | Where | What to know | Doc |
 |---|---|---|---|
 | Encrypted chats | **Chat** tab; Debian also `victor-ctl chats` | Passphrase (10+ characters) is never stored. scrypt + AES-256-GCM on the data partition. No plaintext fallback. Export to Markdown/JSON is deliberately plain text and warns first | [persistent-chats](persistent-chats.md) |
+| Vision chat | Arch **Chat** (attach or paste) and **Models** projector; Debian **Attach image** / `victor-ctl chats send --image` | Local multimodal GGUF plus an mmproj you already have. Nothing is downloaded. Debian Tk cannot paste a clipboard picture. Not tried on hardware | [vision-chat](vision-chat.md) |
 | Bench and auto-tune | **Tune** tab; `victor-bench` (Arch); `victor-ctl tune` / `bench run` (Debian) | One short `llama-bench` on *this* PC and model; the winning settings are saved for this machine only | [bench-autotune](bench-autotune.md) |
 | Hot-swap | Arch: Models → *Switch model*; Debian: **Switch model** tab or `victor-ctl switch` | Loads another already-imported GGUF without rebooting. Arch keeps the gateway up and holds requests briefly; Debian serves llama-server directly, so the API is down while the new model loads. Rollback if the new one fails | [model-hot-swap](model-hot-swap.md) |
 | Voice | **Voice** tab; `victor-ctl voice` | You provide whisper.cpp and a ggml model; Piper is optional. Recordings are temporary and deleted. No network | [voice-chat](voice-chat.md) |

@@ -39,6 +39,7 @@ import modellib  # noqa: E402
 import victorinput  # noqa: E402
 import cc_ext  # noqa: E402
 import autotune  # noqa: E402
+import vision  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PRIV = os.environ.get("VICTOR_PRIV", "/usr/local/lib/victorlinux/victor-priv")
@@ -584,6 +585,12 @@ class App:
             idle = int(settings.get("idle_unload_s") or 0)
             if idle > 0 and "--sleep-idle-seconds" in help_text:
                 cmd += ["--sleep-idle-seconds", str(idle)]
+            try:
+                resolved = vision.resolve_mmproj(plan["model"], settings.get("mmproj") or "")
+                mm_args, vis, note = vision.llama_mmproj_args(resolved, help_text)
+            except vision.VisionError as exc:
+                return {"ok": False, "error": str(exc)}
+            cmd += mm_args
             # belt and braces: shared libs and dynamic ggml backends live next to the binary
             env = {"LD_LIBRARY_PATH": os.path.dirname(plan["binary"])}
             idx = plan["device"].get("index")
@@ -597,7 +604,8 @@ class App:
             self.spawn(self.llm, cmd, env=env)
             self.llm_info = {"backend": plan["backend"], "reason": plan["reason"], "ngl": plan["ngl"],
                              "model": plan["model"], "estimate": plan["estimate"], "fit": plan["fit"],
-                             "ctx": plan["ctx"], "ctx_note": plan["ctx_note"], "threads": plan["threads"], "device": plan["device"]}
+                             "ctx": plan["ctx"], "ctx_note": plan["ctx_note"], "threads": plan["threads"], "device": plan["device"],
+                             "vision": vis, "mmproj": resolved.get("path") if vis else None, "vision_note": note}
             hostplan.write_host_profile(hostplan.host_profile(settings))
         time.sleep(1.5)
         if not self.llm.running():
@@ -622,7 +630,9 @@ class App:
             os.makedirs(tc.RUN_DIR, exist_ok=True)
             i = self.llm_info
             tc.atomic_write(path, json.dumps({"running": True, "model": i.get("model"), "backend": i.get("backend"),
-                                              "ctx": i.get("ctx"), "ngl": i.get("ngl"), "verify": verify}), 0o644)
+                                              "ctx": i.get("ctx"), "ngl": i.get("ngl"), "verify": verify,
+                                              "vision": bool(i.get("vision")), "mmproj": i.get("mmproj"),
+                                              "vision_note": i.get("vision_note")}), 0o644)
         except OSError:
             pass
 
@@ -1312,7 +1322,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(200, APP.status())
             if u.path == "/api/models":
                 s = tc.load_settings()
-                return self._send(200, {"models": tc.list_models(s["extra_model_dirs"]), "dirs": [tc.data_path("models")] + s["extra_model_dirs"]})
+                found = tc.list_models(s["extra_model_dirs"])
+                return self._send(200, {"models": found, "dirs": [tc.data_path("models")] + s["extra_model_dirs"],
+                                        "projectors": [m for m in found if vision.is_mmproj_name(m["name"])]})
+            if u.path == "/api/vision":
+                s = tc.load_settings()
+                model = (q.get("model") or [s.get("model") or ""])[0]
+                chosen = (q.get("mmproj") or [s.get("mmproj") or ""])[0]
+                known = [m["path"] for m in tc.list_models(s["extra_model_dirs"])]
+                if model and model not in known:
+                    return self._send(400, {"error": "Model must be inside a configured model directory."})
+                if model and vision.is_mmproj_name(model):
+                    return self._send(400, {"error": "That file is a vision projector (mmproj), not the chat model."})
+                try:
+                    resolved = vision.resolve_mmproj(model, chosen)
+                except vision.VisionError as exc:
+                    return self._send(400, {"error": str(exc)})
+                return self._send(200, {"resolved": resolved, "candidates": vision.list_sibling_projectors(model) if model else []})
             if u.path == "/api/library":
                 r = APP.library_list()
                 return self._send(400 if "error" in r else 200, r)
@@ -1437,6 +1463,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     s["extra_model_dirs"] = dirs
                 if s["model"] and s["model"] not in [m["path"] for m in tc.list_models(s["extra_model_dirs"])]:
                     return self._send(400, {"error": "Model must be inside a configured model directory."})
+                if s.get("model") and vision.is_mmproj_name(s["model"]):
+                    return self._send(400, {"error": "That file is a vision projector (mmproj), not the chat model. Choose it as the projector."})
+                if "mmproj" in b:
+                    raw = b["mmproj"]
+                    if not isinstance(raw, str):
+                        return self._send(400, {"error": "mmproj must be a path, off, or empty for automatic."})
+                    raw = raw.strip()
+                    if raw.lower() == "auto":
+                        raw = ""
+                    if raw and raw.lower() != "off":
+                        try:
+                            raw = vision.check_explicit_mmproj(raw)
+                        except vision.VisionError as exc:
+                            return self._send(400, {"error": str(exc)})
+                        if raw == s.get("model"):
+                            return self._send(400, {"error": "The projector must be a different file from the chat model."})
+                    s["mmproj"] = "off" if raw.lower() == "off" else raw
                 tc.save_settings(s)
                 return self._send(200, {"ok": True})
             if p == "/api/keys":
