@@ -9,6 +9,10 @@ sys.path.insert(0, "/usr/local/lib/victorlinux")
 from victorlib.common import *
 from victorlib import storage, diskhealth, safefs, ownertrust
 import victorssh
+try:
+    import victordatacrypt   # encrypted VICTORDATA (installed from the Arch tree at build time)
+except ImportError:          # pragma: no cover - older images without it keep the plain behaviour
+    victordatacrypt = None
 
 OWNER = "victor"
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -101,9 +105,24 @@ def cmd_auto():
     action, uuid, msg = storage.decide(cands, sel)
     if action == "mount":
         cmd_mount(uuid)
-    else:
-        set_state(action, msg, candidates=[{k: c[k] for k in ("uuid", "model", "serial", "size", "transport")} for c in cands])
-        print(f"{action}: {msg}")
+        return
+    if action == "missing" and victordatacrypt is not None:
+        # An encrypted VICTORDATA that is still locked: the boot prompt's answer decides (skip = temporary session).
+        try:
+            locked = [c for c in victordatacrypt.candidates() if not c["open"]]
+        except Exception:   # never let the encryption check break discovery of plain drives
+            locked = []
+        enc_action, enc_msg = victordatacrypt.fallback_decision(locked, victordatacrypt.read_state())
+        if enc_action == "session":
+            cmd_session()
+            set_state("session", enc_msg, locked=True)
+            return
+        if enc_action == "locked":
+            set_state("locked", enc_msg)
+            print(f"locked: {enc_msg}")
+            return
+    set_state(action, msg, candidates=[{k: c[k] for k in ("uuid", "model", "serial", "size", "transport")} for c in cands])
+    print(f"{action}: {msg}")
 
 
 def cmd_session():

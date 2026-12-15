@@ -37,6 +37,7 @@ nftables
 openssh-server
 udisks2
 parted
+cryptsetup-bin
 smartmontools
 gdisk
 e2fsprogs
