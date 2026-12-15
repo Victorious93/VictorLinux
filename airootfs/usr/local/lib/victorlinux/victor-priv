@@ -797,12 +797,17 @@ def cmd_luks_unlock(a):
     kids = [c for c in (d.get("children") or []) if c.get("type") == "crypt"]
     if kids:
         die(f"That drive is already unlocked (as {kids[0].get('path')}). Use the volume inside it, or lock it first.")
+    secret = None
     try:
         secret = luksunlock.decode_secret(sys.stdin.read(2 * luksunlock.MAX_KEYFILE + 4096))
         want_ro = (len(a) == 2 and a[1] == "ro") or bool(d.get("ro"))
         info = luksunlock.open_volume(d["path"], d["uuid"], secret, readonly=want_ro)
     except luksunlock.LuksError as e:
         die(str(e))
+    except SystemExit:
+        raise
+    except Exception:
+        die("Could not unlock the drive.")
     finally:
         secret = None
     run(["udevadm", "settle", "--timeout=10"])
