@@ -68,6 +68,7 @@ class Store:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._add_column("devices", "model_link_json", "TEXT")
         os.chmod(self.path, 0o600)
 
     @contextmanager
@@ -95,6 +96,11 @@ class Store:
     def close(self):
         with self._lock:
             self.db.close()
+
+    def _add_column(self, table, name, decl):
+        have = {row["name"] for row in self.db.execute("PRAGMA table_info(%s)" % table)}
+        if name not in have:
+            self.db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, decl))
 
     # --- meta / events ---
     def meta(self, k, default=None):

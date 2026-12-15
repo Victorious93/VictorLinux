@@ -9,5 +9,17 @@
   <div id="lkModels" class="row" style="flex-wrap:wrap"></div>
   <div class="row"><div><label for="lkScope">Connect from</label><select id="lkScope"><option value="private">Victorious Mesh or my LAN (HTTPS)</option><option value="mesh">Victorious Mesh only</option></select></div>
    <div><label for="lkRpm">Requests per minute (0 = no limit)</label><input id="lkRpm" type="number" min="0" max="100000" style="width:120px"></div></div>
+  <div class="row"><div><label for="lkFleetId">Fleet device id (optional)</label><input id="lkFleetId" placeholder="dev-…" autocomplete="off" spellcheck="false"></div></div>
+  <p class="mut">If you set a fleet device id, revoking that device on the Fleet tab also deletes this gateway key.</p>
   <div class="row"><button class="b" id="lkSave">Save</button><button class="b s" id="lkCancel">Cancel</button></div></div>
+ <div class="card"><h2><svg><use href="#i-fleet"/></svg>Fleet devices</h2>
+  <p class="mut">Phones paired with the fleet coordinator. A model-link policy here limits <b>inference.run</b> jobs assigned to that device: which model alias it may run, and how many of those jobs may start per minute. Pause stops model jobs only. Clear removes the extra limit. Revoke the device on the Fleet tab to cut its credential. The coordinator stays off until you start it.</p>
+  <table id="lkFleet"></table>
+  <div id="lkFEdit" hidden>
+   <h3>Limits for <span id="lkFName"></span></h3>
+   <div class="row"><div><label for="lkFModels">Model aliases</label><input id="lkFModels" placeholder="victor-local or * or none" autocomplete="off" spellcheck="false"></div>
+    <div><label for="lkFRpm">Requests per minute (0 = no limit)</label><input id="lkFRpm" type="number" min="0" max="100000" style="width:120px"></div></div>
+   <div class="row"><button class="b" id="lkFSave">Save</button><button class="b s" id="lkFCancel">Cancel</button></div>
+  </div>
+ </div>
 </section>

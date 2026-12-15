@@ -56,7 +56,9 @@ jobs:
       - name: Fleet client API regression (TLS and SQLite)
         run: python3 -m unittest discover -s fleet/tests -p 'test_client_api.py' -v
       - name: Model Link simulated phones (pinned TLS, allowlist, limits, revocation)
-        run: python3 -m unittest discover -s fleet/tests -p 'test_model_link.py' -v
+        run: |
+          python3 -m unittest discover -s fleet/tests -p 'test_model_link.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_fleet_model_link.py' -v
       - name: Agent gateway regression and MCP SDK smoke
         run: |
           python3 -m venv "$RUNNER_TEMP/victor-agent-venv"
