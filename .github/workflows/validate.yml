@@ -41,7 +41,7 @@ jobs:
           bash -n profiledef.sh
       - name: Python
         run: |
-          python3 -m py_compile airootfs/usr/local/bin/victor-rustdeskv airootfs/usr/local/lib/victorlinux/victor-rustdeskv-priv airootfs/usr/local/lib/victorlinux/*.py airootfs/usr/local/lib/victorlinux/victor-priv airootfs/usr/local/lib/victorlinux/victor-mesh-priv airootfs/usr/local/bin/victor-mesh airootfs/usr/local/bin/victor-storage airootfs/usr/local/bin/victor-check airootfs/usr/local/bin/victor-input airootfs/usr/local/bin/victor-bt-pair scripts/victor_layout.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorinput.py debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-input debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-bt-pair airootfs/usr/local/bin/victor-phone-gui airootfs/usr/local/bin/victor-phone-headless airootfs/usr/local/bin/victor-mic airootfs/usr/local/bin/victor-pc debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-gui debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-headless debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorphone.py
+          python3 -m py_compile airootfs/usr/local/bin/victor-rustdeskv airootfs/usr/local/lib/victorlinux/victor-rustdeskv-priv airootfs/usr/local/lib/victorlinux/*.py airootfs/usr/local/lib/victorlinux/victor-priv airootfs/usr/local/lib/victorlinux/victor-mesh-priv airootfs/usr/local/bin/victor-mesh airootfs/usr/local/lib/victorlinux/victor-netproofd airootfs/usr/local/bin/victor-diag debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victor-netproofd debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/netproof.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/ctl_ext/net.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/tk_ext/net.py tests/netproof_netns_scenario.py airootfs/usr/local/bin/victor-storage airootfs/usr/local/bin/victor-check airootfs/usr/local/bin/victor-input airootfs/usr/local/bin/victor-bt-pair scripts/victor_layout.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorinput.py debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-input debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-bt-pair airootfs/usr/local/bin/victor-phone-gui airootfs/usr/local/bin/victor-phone-headless airootfs/usr/local/bin/victor-mic airootfs/usr/local/bin/victor-pc debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-gui debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-headless debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorphone.py
           python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tests/test_layout.py
           python3 -m py_compile fleet/victorfleet/cli.py
           python3 -m unittest discover -s fleet/tests -p "test_terminal_doctor.py"
@@ -87,8 +87,13 @@ jobs:
           test -x "$dest/usr/local/bin/victor-install-check"
           PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.node --help
           PYTHONPATH="$dest/usr/local/lib/victorfleet" python3 -m victorfleet.install_preflight --help
+      - name: Offline proof counts real connections (real nftables and kernel, throw-away network namespace)
+        run: |
+          sudo apt-get install -y nftables iproute2 iputils-ping
+          sudo env "PATH=$PATH" VICTOR_REQUIRE_KERNEL_TEST=1 python3 -m pytest -q -rs tests/test_netproof_kernel.py
       - name: Browser regression checks
         run: |
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           node tests/browser_ui.js
+          node tests/browser_netproof.js
