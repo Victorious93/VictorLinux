@@ -10,8 +10,13 @@
   victor-storage mount DRIVE [--read-only] | eject DRIVE
   victor-storage apply                                 re-mount the saved drives (also runs at boot)
   victor-storage check ROLE SIZE_OR_FILE               would this file fit? (FAT32 4 GiB limit, free space)
+  victor-storage unlock                                 unlock an encrypted VICTORDATA skipped at boot
+  victor-storage passphrase                             change that passphrase (asks on this terminal)
+  victor-storage encrypt-existing DEVICE --confirm 'ENCRYPT DEVICE'
+                                                        encrypt an existing plain VICTORDATA in place
 
-Selecting a drive never formats, repartitions, relabels or erases it; only the requested folder is created."""
+Selecting a drive never formats, repartitions, relabels or erases it; only the requested folder is created.
+encrypt-existing is separate: it rewrites that one named VICTORDATA partition and asks for a typed confirmation."""
 import argparse
 import json
 import os
@@ -141,6 +146,24 @@ def cmd_check(a):
     print(f"OK: {g(size)} fits in {d}")
 
 
+def exec_priv(args):
+    """Replace this process so the passphrase prompt has the terminal. Secrets are not arguments."""
+    cmd = [tc.PRIV, *args] if os.geteuid() == 0 else ["sudo", "-n", tc.PRIV, *args]
+    os.execvp(cmd[0], cmd)
+
+
+def cmd_unlock(_a):
+    exec_priv(["datacrypt-unlock"])
+
+
+def cmd_passphrase(_a):
+    exec_priv(["datacrypt-passphrase"])
+
+
+def cmd_encrypt_existing(a):
+    exec_priv(["datacrypt-migrate", a.device, a.confirm])
+
+
 def shutil_free(p):
     import shutil
     return shutil.disk_usage(p).free
@@ -159,10 +182,16 @@ def main():
     sub.add_parser("eject").add_argument("drive")
     sub.add_parser("apply")
     k = sub.add_parser("check"); k.add_argument("role", choices=vs.ROLES); k.add_argument("size")
+    sub.add_parser("unlock")
+    sub.add_parser("passphrase")
+    enc = sub.add_parser("encrypt-existing")
+    enc.add_argument("device")
+    enc.add_argument("--confirm", required=True)
     a = ap.parse_args()
     try:
         {"list": cmd_list, "status": cmd_status, "use": cmd_use, "clear": cmd_clear, "state": cmd_state, "mount": cmd_mount,
-         "eject": cmd_eject, "apply": cmd_apply, "check": cmd_check}[a.cmd](a)
+         "eject": cmd_eject, "apply": cmd_apply, "check": cmd_check, "unlock": cmd_unlock, "passphrase": cmd_passphrase,
+         "encrypt-existing": cmd_encrypt_existing}[a.cmd](a)
     except vs.StorageError as e:
         sys.exit(f"error: {e}")
 

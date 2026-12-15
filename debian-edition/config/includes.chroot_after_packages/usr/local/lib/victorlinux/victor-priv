@@ -9,10 +9,7 @@ sys.path.insert(0, "/usr/local/lib/victorlinux")
 from victorlib.common import *
 from victorlib import storage, diskhealth, safefs, ownertrust
 import victorssh
-try:
-    import victordatacrypt   # encrypted VICTORDATA (installed from the Arch tree at build time)
-except ImportError:          # pragma: no cover - older images without it keep the plain behaviour
-    victordatacrypt = None
+import victordatacrypt
 
 OWNER = "victor"
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
@@ -101,26 +98,34 @@ def cmd_auto():
         print("Installed system data active")
         return
     cands = storage.list_candidates()
+    if not cands:
+        try:
+            opened = [c for c in victordatacrypt.candidates() if c["open"]]
+        except Exception:
+            opened = []
+        if opened:
+            run(["udevadm", "settle", "--timeout=8"], check=False)
+            cands = storage.list_candidates()
+    if not cands:
+        try:
+            locked = [c for c in victordatacrypt.candidates() if not c["open"]]
+        except Exception:
+            locked = []
+        action, msg = victordatacrypt.fallback_decision(locked, victordatacrypt.read_state())
+        if action == "session":
+            cmd_session()
+            set_state("session", msg, locked=True)
+            print("temporary session (encrypted VICTORDATA locked)")
+            return
+        if action == "locked":
+            set_state("locked", msg)
+            print("locked: " + msg)
+            return
     sel = open(selected_file()).read().strip() if os.path.exists(selected_file()) else None
     action, uuid, msg = storage.decide(cands, sel)
     if action == "mount":
         cmd_mount(uuid)
         return
-    if action == "missing" and victordatacrypt is not None:
-        # An encrypted VICTORDATA that is still locked: the boot prompt's answer decides (skip = temporary session).
-        try:
-            locked = [c for c in victordatacrypt.candidates() if not c["open"]]
-        except Exception:   # never let the encryption check break discovery of plain drives
-            locked = []
-        enc_action, enc_msg = victordatacrypt.fallback_decision(locked, victordatacrypt.read_state())
-        if enc_action == "session":
-            cmd_session()
-            set_state("session", enc_msg, locked=True)
-            return
-        if enc_action == "locked":
-            set_state("locked", enc_msg)
-            print(f"locked: {enc_msg}")
-            return
     set_state(action, msg, candidates=[{k: c[k] for k in ("uuid", "model", "serial", "size", "transport")} for c in cands])
     print(f"{action}: {msg}")
 
@@ -471,11 +476,57 @@ def cmd_bt_unpair(mac):
     _bt(["unpair", mac])
 
 
+def cmd_datacrypt_unlock():
+    locked = [c for c in victordatacrypt.candidates() if not c["open"]]
+    if len(locked) != 1:
+        die("Attach exactly one locked encrypted VICTORDATA partition.")
+    pw = victordatacrypt.read_secret("Passphrase for encrypted VICTORDATA (Enter leaves it locked): ") or ""
+    if not pw:
+        die("Not unlocked. Nothing was changed.")
+    opened = victordatacrypt.open_device(locked[0]["path"], pw)
+    del pw
+    if not opened:
+        die("Wrong passphrase. Nothing was changed.")
+    victordatacrypt.write_state(state="unlocked", device=locked[0]["path"], uuid=locked[0]["uuid"], mapper=opened,
+                                message="Encrypted VICTORDATA unlocked.")
+    cmd_auto()
+
+
+def cmd_datacrypt_passphrase():
+    found = victordatacrypt.candidates()
+    if len(found) != 1:
+        die("Attach exactly one encrypted VICTORDATA partition.")
+    old = victordatacrypt.read_secret("Current passphrase: ") or ""
+    new = victordatacrypt.read_secret(f"New passphrase (at least {victordatacrypt.MIN_PASSPHRASE} characters): ") or ""
+    again = victordatacrypt.read_secret("Type it again: ") or ""
+    try:
+        victordatacrypt.check_passphrase(new, again)
+        victordatacrypt.change_passphrase(found[0]["path"], old, new)
+    except victordatacrypt.CryptError as e:
+        die(str(e))
+    finally:
+        del old, new, again
+    print(f"Passphrase changed for {found[0]['path']}. The old one no longer unlocks it.")
+
+
+def cmd_datacrypt_migrate(device, confirm):
+    try:
+        victordatacrypt.check_device_path(device)
+        victordatacrypt.check_confirmation(confirm, device)
+    except victordatacrypt.CryptError as e:
+        die(str(e))
+    rc = victordatacrypt.main(["migrate", "--device", device, "--confirm", confirm])
+    if rc:
+        sys.exit(rc)
+
+
 VERBS = {"storage-mount": (cmd_mount, 1), "storage-auto": (cmd_auto, 0), "storage-session": (cmd_session, 0),
          "storage-check": (cmd_check, 0), "storage-repair": (cmd_repair, 0), "fw-sync": (cmd_fw_sync, 3),
          "set-password": (cmd_password, 0), "ssh-enable": (cmd_ssh_enable, 2), "ssh-stop": (cmd_ssh_stop, 0), "ssh-status": (cmd_ssh_status, 0), "revoke": (cmd_revoke, 0),
          "reset-owner": (cmd_reset_owner, 0), "owner-status": (cmd_owner_status, 0), "access-apply": (cmd_access_apply, 0), "smart": (cmd_smart, 1), "input-enable": (cmd_input_enable, 2), "input-disable": (cmd_input_disable, 0), "input-status": (cmd_input_status, 0), "bt-start": (cmd_bt_start, 0), "bt-confirm": (cmd_bt_confirm, 0), "bt-cancel": (cmd_bt_cancel, 0), "bt-status": (cmd_bt_status, 0), "bt-list": (cmd_bt_list, 0), "bt-unpair": (cmd_bt_unpair, 1),
-         "hotspot-fw": (cmd_hotspot_fw, 2)}
+         "hotspot-fw": (cmd_hotspot_fw, 2),
+         "storage-unlock": (cmd_datacrypt_unlock, 0), "storage-passphrase": (cmd_datacrypt_passphrase, 0),
+         "storage-migrate": (cmd_datacrypt_migrate, 2)}
 
 if __name__ == "__main__":
     if os.geteuid() != 0:
@@ -483,7 +534,8 @@ if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in VERBS:
         die("verbs: " + ", ".join(VERBS))
     if os.path.isfile("/etc/victorlinux/installed-preview") and sys.argv[1] in (
-        "storage-mount", "storage-session", "storage-check", "storage-repair", "reset-owner", "access-apply"
+        "storage-mount", "storage-session", "storage-check", "storage-repair", "reset-owner", "access-apply",
+        "storage-unlock", "storage-passphrase", "storage-migrate"
     ):
         die("Unavailable on an installed preview: use standard installed-system tools; no live data or owner restoration.")
     fn, n = VERBS[sys.argv[1]]

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run after live-boot has the block devices and before switch_root. Never fail the boot.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+if [ -x /usr/lib/victorlinux/victordata-hook ]; then
+    /usr/lib/victorlinux/victordata-hook || true
+fi
+exit 0

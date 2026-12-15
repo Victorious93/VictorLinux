@@ -1,0 +1,14 @@
+#!/bin/sh
+# Add the encrypted-VICTORDATA prompt to the Debian live initramfs.
+set -e
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+. /usr/share/initramfs-tools/hook-functions
+copy_exec /usr/sbin/cryptsetup /sbin/cryptsetup 2>/dev/null || copy_exec cryptsetup /sbin/cryptsetup
+copy_exec blkid /sbin/blkid
+copy_file script /usr/local/lib/victorlinux/victordata-hook /usr/lib/victorlinux/victordata-hook
+manual_add_modules dm-crypt
+exit 0

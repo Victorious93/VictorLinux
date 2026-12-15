@@ -374,9 +374,20 @@ def cmd_persist_auto(_a):
     vols = flatten(lsblk())
     cands = [d for d in vols if d.get("label") in ("VICTORDATA", "TORIDATA") and d.get("fstype") in PERSIST_FS and not is_boot_dev(d)]
     if not cands:
-        # An encrypted VICTORDATA that is still locked: the boot prompt's answer decides (skip = temporary session).
+        # The initramfs may already have opened the LUKS volume; wait until its filesystem is visible.
         try:
-            locked = [c for c in victordatacrypt.encrypted_candidates(list(flatten(lsblk())), boot_devices()) if not c["open"]]
+            opened = [c for c in victordatacrypt.candidates() if c["open"]]
+        except Exception:
+            opened = []
+        if opened:
+            run(["udevadm", "settle", "--timeout=8"])
+            vols = flatten(lsblk())
+            cands = [d for d in vols if d.get("label") in ("VICTORDATA", "TORIDATA") and d.get("fstype") in PERSIST_FS and not is_boot_dev(d)]
+    if not cands:
+        # A locked encrypted VICTORDATA: the boot prompt's answer decides. Skip means a temporary session.
+        # An ordinary unencrypted VICTORDATA never reaches this branch, because it was already a candidate.
+        try:
+            locked = [c for c in victordatacrypt.candidates() if not c["open"]]
         except Exception:   # never let the encryption check break discovery of plain drives
             locked = []
         action, msg = victordatacrypt.fallback_decision(locked, victordatacrypt.read_state())
@@ -765,6 +776,56 @@ def cmd_hotspot_start(_a):
     print(json.dumps({"ok": True, "iface": iface, "address": hotspot.ADDR}))
 
 
+def cmd_datacrypt_unlock(_a):
+    """Unlock one encrypted VICTORDATA. The passphrase is read from the terminal, never from the command line."""
+    locked = [c for c in victordatacrypt.candidates() if not c["open"]]
+    if len(locked) != 1:
+        die("Attach exactly one locked encrypted VICTORDATA partition, or pass a device to victor-datacrypt unlock.")
+    pw = victordatacrypt.read_secret("Passphrase for encrypted VICTORDATA (Enter leaves it locked): ") or ""
+    if not pw:
+        die("Not unlocked. Nothing was changed.")
+    opened = victordatacrypt.open_device(locked[0]["path"], pw)
+    del pw
+    if not opened:
+        die("Wrong passphrase. Nothing was changed.")
+    victordatacrypt.write_state(state="unlocked", device=locked[0]["path"], uuid=locked[0]["uuid"], mapper=opened,
+                                message="Encrypted VICTORDATA unlocked.")
+    cmd_persist_auto([])
+
+
+def cmd_datacrypt_passphrase(_a):
+    """Replace the passphrase. Both secrets are read from the terminal and are not stored."""
+    found = victordatacrypt.candidates()
+    if len(found) != 1:
+        die("Attach exactly one encrypted VICTORDATA partition.")
+    old = victordatacrypt.read_secret("Current passphrase: ") or ""
+    new = victordatacrypt.read_secret(f"New passphrase (at least {victordatacrypt.MIN_PASSPHRASE} characters): ") or ""
+    again = victordatacrypt.read_secret("Type it again: ") or ""
+    try:
+        victordatacrypt.check_passphrase(new, again)
+        victordatacrypt.change_passphrase(found[0]["path"], old, new)
+    except victordatacrypt.CryptError as e:
+        die(str(e))
+    finally:
+        del old, new, again
+    print(f"Passphrase changed for {found[0]['path']}. The old one no longer unlocks it.")
+
+
+def cmd_datacrypt_migrate(a):
+    """Encrypt an existing unencrypted VICTORDATA in place. Needs the typed confirmation and free space."""
+    if len(a) != 2:
+        die("usage: datacrypt-migrate DEVICE 'ENCRYPT DEVICE'")
+    try:
+        victordatacrypt.check_device_path(a[0])
+        victordatacrypt.check_confirmation(a[1], a[0])
+    except victordatacrypt.CryptError as e:
+        die(str(e))
+    rc = victordatacrypt.main(["migrate", "--device", a[0], "--confirm", a[1]])
+    if rc:
+        sys.exit(rc)
+    print("Migration finished. Next boot will ask for the passphrase.")
+
+
 def cmd_hotspot_stop(_a):
     for unit in HOTSPOT_UNITS:
         run(["systemctl", "stop", unit])
@@ -789,7 +850,9 @@ COMMANDS = {"list-storage": cmd_list_storage, "persist-mount": cmd_persist_mount
             "ssh-add-key": cmd_ssh_add_key, "ssh-enable": cmd_ssh_enable, "ssh-disable": cmd_ssh_disable,
             "ssh-reset": cmd_ssh_reset, "power": cmd_power, "smart": cmd_smart, "input-enable": cmd_input_enable, "input-disable": cmd_input_disable, "input-status": cmd_input_status, "bt-start": cmd_bt_start, "bt-confirm": cmd_bt_confirm, "bt-cancel": cmd_bt_cancel, "bt-status": cmd_bt_status, "bt-list": cmd_bt_list, "bt-unpair": cmd_bt_unpair,
             "hotspot-start": cmd_hotspot_start, "hotspot-stop": cmd_hotspot_stop,
-            "fw-sync": cmd_fw_sync}
+            "fw-sync": cmd_fw_sync,
+            "datacrypt-unlock": cmd_datacrypt_unlock, "datacrypt-passphrase": cmd_datacrypt_passphrase,
+            "datacrypt-migrate": cmd_datacrypt_migrate}
 
 
 def main():

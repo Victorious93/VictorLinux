@@ -1,0 +1,18 @@
+#!/bin/bash
+# mkinitcpio install hook: put cryptsetup and the VICTORDATA prompt into the initramfs.
+
+build() {
+    add_module dm-crypt
+    add_module dm-mod
+    add_all_modules '/crypto/'
+    add_binary cryptsetup
+    add_binary blkid
+    add_file /usr/local/lib/victorlinux/victordata-hook /usr/lib/victorlinux/victordata-hook 755
+    add_runscript
+}
+
+help() {
+    cat <<'HELPOUT'
+Unlocks an opt-in LUKS2 VICTORDATA partition. Skipping the passphrase boots with no persistence.
+HELPOUT
+}

@@ -7,7 +7,7 @@ There are no 64 GB / 128 GB tables; a marketed "64 GB" stick is typically ~57–
 |---|---|
 | Ventoy exFAT (holds ISOs) | `3 × ISO + 1 GiB` (current + previous for rollback + incoming update), MiB-aligned |
 | VTOYEFI | 32 MiB (fixed by Ventoy) |
-| **VICTORDATA** ext4 | **everything else** minus alignment overhead and a spare |
+| **VICTORDATA** ext4, or LUKS2 holding that ext4 | **everything else** minus alignment overhead and a spare |
 | Unallocated spare | `max(256 MiB, 1 %)` (flash wear levelling / future use) |
 
 The data space is reserved with Ventoy's own mechanism (`Ventoy2Disk.sh -r <MiB>`), then the ext4 partition is created in it. The layout is rejected (exit 3) if data would be < 4 GiB.
@@ -19,6 +19,9 @@ Example (2.5 GiB ISO, from `plan`): 57.6 GiB stick → 48.7 GiB data; 114.5 GiB 
 sudo ./scripts/provision-usb.py list --iso ISO           # identity, bytes, transport, mounts, ELIGIBLE/EXCLUDED
 sudo ./scripts/provision-usb.py plan  --device /dev/sdX --iso ISO     # prints layout + the exact confirmation string
 sudo ./scripts/provision-usb.py write --device /dev/sdX --iso ISO --confirm 'ERASE <model>:<serial>:<bytes>'
+# optional, new sticks only: LUKS2 VICTORDATA. The confirmation names the disk. The passphrase is typed, never stored.
+sudo ./scripts/provision-usb.py write --device /dev/sdX --iso ISO --confirm 'ERASE <model>:<serial>:<bytes>' \
+    --encrypt --encrypt-confirm 'ENCRYPT /dev/sdX'
 ```
 Safety: the target is never chosen by size or "removable"; the host system disk, disks backing the working directory/ISO/Ventoy dir and non-disks are excluded; all tools are checked **before**
 any write; identity (model:serial:bytes) is re-read right before writing and between steps — a replaced/vanished device aborts; only that disk's mounts are unmounted; the ISO's `.sha256` is

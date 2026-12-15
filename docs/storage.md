@@ -58,7 +58,8 @@ in any order or any port.
 | Two drives labelled `VICTORDATA` at boot | `ambiguous`; you must choose. |
 | Volume mounted read-only / read-only device | Status **readonly**: usable for models, refused for saving. |
 | Dirty or hibernated NTFS, ext4 needing repair | Mounted **read-only** with an explanation. Nothing is forced, repaired, or deleted (Windows hibernation data is left alone). |
-| Encrypted volume (LUKS, BitLocker) | Listed as **locked**; not selectable. VictorLinux has no unlock feature of its own yet. |
+| Encrypted VICTORDATA (LUKS2 labelled `VICTORDATA` or `TORIDATA`) | The data partition. Boot asks for the passphrase. Enter or a timeout starts a temporary session and says so. |
+| Other encrypted volume (LUKS, BitLocker) | Listed as **locked**; not selectable. This is not a general disk-unlock tool. |
 | Volume full | Imports are refused before copying (free-space check); the status shows free space. |
 | File larger than the filesystem allows (FAT32 ≥ 4 GiB) | Refused **before** the copy starts, with the reason. A big drive can still have a filesystem that cannot hold a big model. |
 | Live session with no persistent state drive | **Temporary session**: state is in RAM. Destination choices still work for this session but the tool says they are lost on reboot. |
@@ -75,7 +76,8 @@ in any order or any port.
 | exFAT | `exfat` | ✅ any size | ❌ | No Unix permissions; mounted owned by the desktop user, files not executable. |
 | NTFS | `ntfs3` | ✅ any size | ❌ | Read-only if Windows left it hibernated/unclean; Fast Startup should be off. |
 | FAT32 (`vfat`) | `vfat` | ⚠️ files **< 4 GiB** | ❌ | Per-file limit 4 GiB − 1 byte. Split GGUF shards under that limit work. |
-| LUKS / BitLocker | – | locked | – | Unlock elsewhere first. |
+| LUKS2 `VICTORDATA` / `TORIDATA` | ext4 inside, after the passphrase | unlocked data partition | persistent, or a stated temporary session if you skip | `victor-storage unlock` if you skipped it at boot |
+| Other LUKS / BitLocker | – | locked | – | Not opened by VictorLinux. |
 
 Every mount uses `nosuid,nodev,noexec`. See [the test report](2026-11-15-storage-testing.md) for what was and was **not** exercised
 (ext4 was mounted and used for real; the exFAT, NTFS, FAT32, Btrfs and XFS code paths could not be run in the development sandbox, whose kernel lacks those drivers).
@@ -102,7 +104,7 @@ so they can be browsed by any program. The Arch GUI image ships Firefox and a te
 
 ## Limitations
 
-* Arch edition only. The Debian edition keeps its own storage layer ([PERSISTENCE.md](../debian-edition/docs/PERSISTENCE.md)).
-* No built-in unlock for encrypted volumes, no formatting/partition tools for data drives (by design).
+* Arch edition only for multi-drive destinations. The Debian edition keeps its own storage layer ([PERSISTENCE.md](../debian-edition/docs/PERSISTENCE.md)).
+* Encrypted **VICTORDATA** is opt-in LUKS2 on a new stick, or an explicit in-place migration of one named ext4 `VICTORDATA`/`TORIDATA` partition that has free space. Other encrypted volumes stay locked. There is no general format or partition tool for data drives.
 * A destination is mounted when VictorLinux uses it or at boot/login. Hot-unplugging without `victor-storage eject` can lose data like on any system.
 * Model files in use stay open: removing the drive mid-inference will crash that inference. Stop it first.

@@ -1,0 +1,9 @@
+#!/usr/bin/ash
+# shellcheck shell=dash
+# mkinitcpio runtime hook. Failure here must not stop the live image from booting.
+
+run_hook() {
+    if [ -x /usr/lib/victorlinux/victordata-hook ]; then
+        /usr/lib/victorlinux/victordata-hook || true
+    fi
+}

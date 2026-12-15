@@ -79,7 +79,7 @@ def enrich(devs):
     """lsblk gets fstype/label/uuid from the udev database; if that is empty (early boot, chroots) probe the
     block device directly so discovery never depends on udev timing."""
     for d in devs:
-        if d.get("fstype") or d.get("children") or d.get("type") not in ("part", "disk", "loop"):
+        if d.get("fstype") or d.get("children") or d.get("type") not in ("part", "disk", "loop", "crypt"):
             continue
         path = d.get("path") or f"/dev/{d.get('name')}"
         p = run(["blkid", "-p", "-o", "export", path], timeout=15)
