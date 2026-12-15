@@ -12,6 +12,11 @@ marketed size differ, so every number below is derived at run time.
   provision-usb.py update --device /dev/sdX --iso F --confirm 'UPDATE <id>'   # add a new ISO; no repartitioning
   provision-usb.py verify --device /dev/sdX            # read-only: ISO checksums + VICTORDATA present + fsck -n
 
+Opt-in encrypted VICTORDATA (LUKS2, argon2id; see docs/encrypted-victordata.md):
+  provision-usb.py write ... --encrypt-data [--confirm-encrypt 'ENCRYPT /dev/sdX'] [--passphrase-fd N]
+The typed confirmation names the device and is asked on the terminal when omitted; the passphrase is asked twice
+on the terminal (or read from fd N), kept in memory only and handed to cryptsetup through a pipe.
+
 `write` never guesses: it requires the exact confirmation string printed by `plan`, which embeds the device's
 model/serial/size identity, and re-reads that identity immediately before writing.
 """
@@ -28,6 +33,10 @@ MIN_SPARE = 256 * MiB            # left unallocated at the end (flash wear-level
 SPARE_FRACTION = 0.01
 UPDATE_SLACK = 32 * MiB          # free space kept on the Ventoy partition after an update
 
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "airootfs", "usr", "local", "lib", "victorlinux"))
+sys.path.insert(1, "/usr/local/lib/victorlinux")
+import victordatacrypt as vdc  # noqa: E402  (one implementation shared with the Arch edition)
 
 ALLOW_LOOP = False   # set only by --virtual-test, for disposable loop-device images
 
@@ -263,6 +272,20 @@ def cmd_write(a):
     token = f"ERASE {ident}"
     if a.confirm != token:
         raise SystemExit(f"confirmation mismatch. Required exactly: --confirm '{token}'")
+    passphrase = None
+    if a.encrypt_data:     # asked BEFORE anything is erased
+        if not shutil.which("cryptsetup"):
+            raise SystemExit("--encrypt-data needs cryptsetup (apt install cryptsetup-bin)")
+        want = vdc.confirm_token(a.device)
+        given = a.confirm_encrypt
+        if given is None and sys.stdin.isatty():
+            given = input(f"The data partition on {a.device} will be FORMATTED as encrypted VICTORDATA (LUKS2).\n"
+                          f"Type exactly  {want}  to continue: ")
+        try:
+            vdc.check_confirmation(given, a.device)
+            passphrase = vdc.new_passphrase(a)
+        except vdc.CryptError as e:
+            raise SystemExit(f"{e} Nothing written.")
     paths = [os.getcwd(), os.path.dirname(os.path.abspath(a.iso)), a.ventoy_dir]
     d = find_disk(a.device)                                   # re-check identity immediately before writing
     if identity(d) != ident:
@@ -303,7 +326,25 @@ def cmd_write(a):
     sh(["partprobe", dev], check=False); sh(["udevadm", "settle"], check=False); time.sleep(2)
     same_disk()
     dpart = part_path(dev, len(pt["partitions"]) + 1)
-    sh(["mkfs.ext4", "-F", "-L", "VICTORDATA", "-m", "1", "-E", "lazy_itable_init=0", dpart])
+    if passphrase is not None:
+        print(f">> formatting {dpart} as encrypted VICTORDATA (LUKS2 + ext4)")
+        name = f"victordata-new-{os.getpid()}"
+        try:
+            vdc.luks_format(dpart, passphrase)
+            m = vdc.open_device(dpart, passphrase, name)
+            passphrase = None
+            if not m:
+                raise vdc.CryptError("the new container did not accept its passphrase")
+            try:
+                vdc.mkfs_and_tree(m, "none", 1000)
+            finally:
+                vdc.close_device(name)
+        except vdc.CryptError as e:
+            raise SystemExit(f"creating the encrypted data partition failed: {e}")
+        info = vdc.dump(dpart)
+        print(f">> encrypted VICTORDATA: LUKS{info['version']}, key derivation {', '.join(info['pbkdf'])}")
+    else:
+        sh(["mkfs.ext4", "-F", "-L", "VICTORDATA", "-m", "1", "-E", "lazy_itable_init=0", dpart])
     # copy ISO to the Ventoy partition and verify
     vpart = part_path(dev, 1)
     mp = f"/run/victor-provision-{os.getpid()}"
@@ -441,7 +482,10 @@ def cmd_verify(a):
     finally:
         if own:
             sh(["umount", mp], check=False); os.rmdir(mp)
-    if data and shutil.which("e2fsck"):
+    enc = bool(data) and sh(["blkid", "-p", "-o", "value", "-s", "TYPE", data], check=False).stdout.strip() == "crypto_LUKS"
+    if enc:
+        print(f"   VICTORDATA {data}: encrypted (LUKS); filesystem not checked (verify never unlocks it)")
+    elif data and shutil.which("e2fsck"):
         r = sh(["e2fsck", "-n", data], check=False)
         print(f"   VICTORDATA {data}: {'clean' if r.returncode == 0 else 'e2fsck -n reported problems'}")
         if r.returncode:
@@ -465,6 +509,9 @@ def main():
     w.add_argument("--allow-unverified-iso", action="store_true")
     w.add_argument("--virtual-test", action="store_true", help="permit /dev/loop* (disposable test images only)")
     w.add_argument("--allow-non-usb", action="store_true", help="permit a non-USB, non-removable disk (dangerous)")
+    w.add_argument("--encrypt-data", action="store_true", help="make VICTORDATA an encrypted LUKS2 container (opt-in)")
+    w.add_argument("--confirm-encrypt", help="exactly: ENCRYPT <device> (asked on the terminal when omitted)")
+    w.add_argument("--passphrase-fd", type=int, help="read the passphrase from this file descriptor (automation)")
     w.set_defaults(f=cmd_write)
     u = sp.add_parser("update"); u.add_argument("--device", required=True); u.add_argument("--iso", required=True)
     u.add_argument("--confirm", required=True)
