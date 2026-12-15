@@ -1,6 +1,6 @@
 # Model Link: your phone uses this PC's models
 
-Status: implemented and covered by simulated-phone tests (fleet/tests/test_model_link.py). **No phone app speaks this yet,
+Status: implemented and covered by simulated-phone tests (`fleet/tests/test_model_link.py` for the gateway, `fleet/tests/test_fleet_model_link.py` for fleet `inference.run`). **No phone app speaks this yet,
 and nothing was run on a real phone, a real Victorious Mesh or real PC hardware.** Arch edition only (the Debian edition
 has no gateway yet).
 
@@ -92,13 +92,43 @@ keep the same pin.
 
 The app must never ignore certificate errors, must never fall back to a cloud model on its own, and must say plainly when the PC refused.
 
+
+`policy.fleet_device`, when present, is a fleet device id (`dev-` plus the id from `victor-fleet devices`). Revoking or unpairing that one fleet device also deletes this gateway key. Do not send the fleet device bearer to this gateway. [Certain]
+
+The same inference paths are also accepted without the `/v1` prefix (`/chat/completions`, `/completions`, `/embeddings`, `/models`), matching the existing gateway. [Certain]
+
+## Fleet jobs are a different credential
+
+Chat uses the gateway key above. Fleet `inference.run` (the job from #133, [fleet/docs/LINUX_WORKER.md](../fleet/docs/LINUX_WORKER.md)) is assigned by the coordinator to a paired device and is not a phone chat API.
+
+The owner may set a per-device policy. Until then the column is NULL and assignment is unchanged: a Linux worker started with `--model` still has standing consent, and plan approval still applies. [Certain]
+
+When a policy is set, `inference.run` is assigned to that device only when:
+
+- the device is still paired
+- the stored JSON is readable (a corrupt value fails closed: `model link policy on this device is unreadable`)
+- it is not paused (`model link paused on this device`; other operations such as `hash_files` are unchanged)
+- `args.model_id` is on the allowlist (the policy is `*` or a list of aliases such as `victor-local`, never a path). Otherwise: `model not on this device's allowlist`
+- fewer than `rpm` `inference.run` attempts for this device started in the last 60 seconds (`rpm` 0 means no limit). Otherwise: `model link rate limit`
+
+The owner sets it on the private Unix socket, which the **Fleet devices** card on Linked devices calls. The CLI does not print the device bearer. [Certain]
+
+```sh
+victor-fleet model-link list
+victor-fleet model-link set DEVICE_ID --models victor-local --rpm 30
+victor-fleet model-link pause DEVICE_ID
+victor-fleet model-link clear DEVICE_ID
+```
+
+A phone does not receive the PC's model by being the device assigned `inference.run`. The Linux worker on the PC runs that job against llama-server on `127.0.0.1`. Attributing such a job to the phone that asked is remaining work. [Certain]
+
 ## What is not done yet
 
-See docs/FLEET_REMAINING_WORK.md (Model Link section): phone-side implementation in the three apps, Debian edition, mesh-only
-binding helper, a real phone and real Headscale test, and per-device concurrency or token budgets.
+See docs/FLEET_REMAINING_WORK.md (Model Link section): phone apps, one shared allowlist, attributing a PC-executed `inference.run` to the requesting phone, Debian (no gateway), a mesh-only bind helper, a real phone on real Headscale, and per-device concurrency or token budgets.
 
 ## Status labels
 
-- [Certain] Implemented in `modellink.py`, `gateway.py`, `apikeys.py`, `cc_ext/link.py` and `web/ext/link.*`; tested by fleet/tests/test_model_link.py with simulated phones over real pinned TLS and a fake llama-server.
+- [Certain] Gateway half implemented in `modellink.py`, `gateway.py`, `apikeys.py`, `cc_ext/link.py` and `web/ext/link.*`; tested by `fleet/tests/test_model_link.py` with simulated phones over real pinned TLS and a fake llama-server.
+- [Certain] Fleet half implemented in `fleet/victorfleet/model_link.py` (scheduler, admin socket, `victor-fleet model-link`); tested by `fleet/tests/test_fleet_model_link.py` with simulated phones over real pinned TLS and SQLite. An unset policy does not change #133.
 - [Certain] Not tested with any real phone app, real Victorious Mesh, real llama-server or real hardware.
 - [Likely] Works unchanged over Victorious Mesh, because the gateway only sees a 100.64.0.0/10 client address there.

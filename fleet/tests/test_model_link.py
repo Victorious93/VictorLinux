@@ -24,6 +24,7 @@ LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "airo
 sys.path.insert(0, os.path.abspath(LIB))
 
 import apikeys  # noqa: E402
+import control_center  # noqa: E402
 import gateway  # noqa: E402
 import modellink  # noqa: E402
 import victorcommon as tc  # noqa: E402
@@ -373,6 +374,59 @@ class ModelLinkTest(unittest.TestCase):
         self.assertTrue({d["name"]: d for d in j["devices"]}["Phone: Old tablet"]["linked"])
         self.assertEqual(cc_link.action(StubApp(None), {"action": "set", "id": "nope", "rpm": 1})[0], 400)
         self.assertEqual(cc_link.action(StubApp(None), {"action": "set", "id": a.kid, "scope": "public"})[0], 400)
+
+    def test_fleet_device_tag_and_revoke_drop_only_that_key(self):
+        a, b = self.pair_phone("Pixel 8"), self.pair_phone("Galaxy S24")
+        self.owner(action="set", id=a.kid, fleet_device="dev-aabbccddeeff")
+        self.assertEqual(a.call("GET", "/victor/link")[1]["policy"]["fleet_device"], "dev-aabbccddeeff")
+        self.assertNotIn("fleet_device", b.call("GET", "/victor/link")[1]["policy"])
+        self.assertEqual(cc_link.action(StubApp(None), {"action": "set", "id": a.kid, "fleet_device": "phone-1"})[0], 400)
+        self.assertEqual(a.call("GET", "/victor/link")[1]["policy"]["fleet_device"], "dev-aabbccddeeff")
+
+        class Stub:
+            FLEET_ACTIONS = control_center.App.FLEET_ACTIONS
+            FLEET_ID = control_center.App.FLEET_ID
+
+            def fleet(self, args, timeout=60):
+                self.args = args
+                return {"error": "coordinator down"}
+
+        held = Stub()
+        code, body = control_center.App.fleet_action(held, {"cmd": "revoke", "arg": "dev-aabbccddeeff"})
+        self.assertEqual(code, 400)
+        self.assertEqual(a.chat()[0], 200)
+
+        class Ok(Stub):
+            def fleet(self, args, timeout=60):
+                self.args = args
+                return {"ok": True}
+
+        ok = Ok()
+        code, body = control_center.App.fleet_action(ok, {"cmd": "revoke", "arg": "dev-aabbccddeeff"})
+        self.assertEqual((code, ok.args, body.get("model_link_keys_revoked")), (200, ["revoke", "dev-aabbccddeeff"], 1))
+        self.assertEqual(a.chat()[0], 401)
+        self.assertEqual(b.chat()[0], 200)
+        dumped = json.dumps(body)
+        self.assertNotIn(a.key, dumped)
+        self.assertNotIn(b.key, dumped)
+
+    def test_linked_devices_screen_lists_fleet_rows_and_posts_the_cli(self):
+        class Stub(StubApp):
+            def fleet(self, args, timeout=60):
+                self.args = args
+                if args[:2] == ["model-link", "list"]:
+                    return [{"id": "dev-aabbccddeeff", "name": "Pixel", "state": "paired", "model_link": None}]
+                return {"ok": True}
+
+        app = Stub(None)
+        st, j = cc_link.status(app, {})
+        self.assertEqual(st, 200)
+        self.assertEqual(j["fleet"][0]["id"], "dev-aabbccddeeff")
+        self.assertIsNone(j["fleet_error"])
+        st, saved = cc_link.action(app, {"action": "fleet-set", "id": "dev-aabbccddeeff", "models": ["victor-local"], "rpm": 4})
+        self.assertEqual(st, 200, saved)
+        self.assertEqual(app.args, ["model-link", "set", "dev-aabbccddeeff", "--models", "victor-local", "--rpm", "4"])
+        self.assertEqual(cc_link.action(app, {"action": "fleet-set", "id": "../x", "models": ["victor-local"]})[0], 400)
 
 
 if __name__ == "__main__":

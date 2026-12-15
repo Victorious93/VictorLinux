@@ -7,7 +7,9 @@ POST /victor/pair) that carries a link policy in secrets.json -> api_key_meta[<h
      "scope": "private" | "mesh",                # where the device may connect from
      "paused": false}                            # owner can pause a device without revoking it
 
-plus the existing per-key "rpm" limit. Revocation is the existing key revocation and applies on the next request.
+plus the existing per-key "rpm" limit. An optional "fleet_device" names the paired fleet device this key
+belongs to. Revoking that device from the Fleet tab drops the key. Revocation of the key itself is the
+existing key revocation and applies on the next request.
 
 Rules enforced by the gateway for a linked key (and only for linked keys; other keys behave as before):
 * Encrypted end to end: the request must arrive over the gateway's TLS (the phone pinned its fingerprint 'gfp'
@@ -32,6 +34,8 @@ SCOPES = ("private", "mesh")
 DEFAULT_RPM = apikeys.LINK_DEFAULT_RPM
 MAX_MODELS = 64
 MODEL_NAME_RE = re.compile(r"^[\w .()+,@=\[\]-]{1,200}\.gguf$", re.I)
+FLEET_DEVICE_RE = re.compile(r"^dev-[A-Za-z0-9_-]{6,40}$")
+_UNSET = object()
 GENERIC_NAMES = ("", "victor-local")
 
 MESH_NETS = tuple(ipaddress.ip_network(n) for n in ("100.64.0.0/10", "fd7a:115c:a1e0::/48"))
@@ -84,7 +88,11 @@ def policy(meta):
     if models != "*":
         models = [m for m in models if isinstance(m, str)] if isinstance(models, list) else []
     scope = p.get("scope") if p.get("scope") in SCOPES else "private"
-    return {"models": models, "scope": scope, "paused": bool(p.get("paused"))}
+    out = {"models": models, "scope": scope, "paused": bool(p.get("paused"))}
+    fleet_device = p.get("fleet_device")
+    if isinstance(fleet_device, str) and FLEET_DEVICE_RE.fullmatch(fleet_device):
+        out["fleet_device"] = fleet_device
+    return out
 
 
 def model_allowed(pol, name):
@@ -143,8 +151,11 @@ def loaded_model(run_dir, cfg_model_path=None):
 def link_info(kid, meta, loaded, tls, client_ip):
     """Device-scoped self-description served at GET /victor/link. No keys, paths or other devices."""
     pol = policy(meta) or default_policy()
+    published = {"models": pol["models"], "scope": pol["scope"], "rpm": int(meta.get("rpm") or 0), "paused": pol["paused"]}
+    if pol.get("fleet_device"):
+        published["fleet_device"] = pol["fleet_device"]
     return {"v": SCHEMA, "device": {"key_id": kid, "name": meta.get("name")},
-            "policy": {"models": pol["models"], "scope": pol["scope"], "rpm": int(meta.get("rpm") or 0), "paused": pol["paused"]},
+            "policy": published,
             "loaded_model": {"name": loaded or None, "allowed": model_allowed(pol, loaded) if loaded else None,
                              "id": "victor-local"},
             "transport": {"tls": bool(tls), "from": classify(client_ip)},
@@ -168,7 +179,22 @@ def _find(sec, kid):
     raise ValueError("No such device.")
 
 
-def set_policy(sec, kid, models=None, scope=None, rpm=None, paused=None):
+def revoke_fleet_device(sec, device_id):
+    """Drop gateway keys tagged with this fleet device. Returns how many keys were removed."""
+    if not isinstance(device_id, str) or not FLEET_DEVICE_RE.fullmatch(device_id):
+        return 0
+    apikeys.migrate(sec)
+    hit = []
+    for h in sec.get("api_keys") or []:
+        pol = policy(sec["api_key_meta"].get(h))
+        if pol and pol.get("fleet_device") == device_id:
+            hit.append(apikeys.key_id(h))
+    for kid in hit:
+        apikeys.revoke(sec, kid)
+    return len(hit)
+
+
+def set_policy(sec, kid, models=None, scope=None, rpm=None, paused=None, fleet_device=_UNSET):
     """Create or change a device's link policy. Turning any key into a linked device is allowed (owner action)."""
     h = _find(sec, kid)
     meta = sec["api_key_meta"][h]
@@ -200,6 +226,13 @@ def set_policy(sec, kid, models=None, scope=None, rpm=None, paused=None):
         if not 0 <= rpm <= 100000:
             raise ValueError("The limit must be 0-100000 requests per minute (0 = none).")
         meta["rpm"] = rpm
+    if fleet_device is not _UNSET:
+        if fleet_device in ("", None):
+            pol.pop("fleet_device", None)
+        elif not isinstance(fleet_device, str) or not FLEET_DEVICE_RE.fullmatch(fleet_device):
+            raise ValueError("Fleet device id looks like dev- followed by the id from victor-fleet devices.")
+        else:
+            pol["fleet_device"] = fleet_device
     meta["link"] = pol
     return pol
 
