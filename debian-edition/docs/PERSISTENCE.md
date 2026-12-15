@@ -20,7 +20,11 @@
 `victor-ctl luks list`, `victor-ctl luks unlock DRIVE` and `victor-ctl luks lock DRIVE` (also the Tk **Encrypted drives** tab) open a LUKS1 or LUKS2 drive you already have. The passphrase is typed or read with `--passphrase-stdin`, or you pass `--keyfile` instead. The filesystem inside is mounted under `/mnt/victor-vol/<uuid>` for this session. Nothing is formatted and the LUKS header is not edited. Pick files from that folder with the Models tab's file chooser; importing a model copies it onto `VICTORDATA`.
 
 ## Discovery (by UUID, never `/dev/sdX`)
-At boot `victor-storage.service` runs `victor-priv storage-auto`: partitions with ext4 + label `VICTORDATA` are candidates (found via lsblk, with a direct `blkid -p` probe as fallback).
+At boot, if the only data partition is LUKS2 labelled `VICTORDATA` or `TORIDATA`, the initramfs (and, if the disk appears later, `victor-datacrypt-console.service`) asks for the passphrase on the console. The passphrase is not written to disk or the journal. Enter, or no answer before the timeout (`victordata.timeout` on the kernel command line, otherwise 120 seconds), records a skip or a timeout and `storage-auto` starts a **temporary session**. The state message says it is temporary and that nothing is saved. A wrong passphrase three times does the same. An existing plain ext4 `VICTORDATA` never takes this path.
+
+`victor-ctl storage unlock` asks again after boot. `victor-ctl storage passphrase` changes the passphrase (the current one is required). `victor-ctl storage encrypt-existing DEVICE --confirm 'ENCRYPT DEVICE'` encrypts one existing unencrypted ext4 `VICTORDATA`/`TORIDATA` in place. It checks free space first (at least 288 MiB) and does not start unless the confirmation names that device. Creating the partition with `--encrypt` is the path for a new stick; that formats the new partition.
+
+At boot `victor-storage.service` runs `victor-priv storage-auto` after that prompt: partitions with ext4 + label `VICTORDATA` are candidates (found via lsblk, with a direct `blkid -p` probe as fallback). An opened LUKS volume shows up as that ext4 filesystem.
 * exactly one → mounted (`nodev,nosuid,noexec,noatime`) at `/run/victor/data`;
 * several → **nothing is mounted**; the Control Center → Storage tab requires an explicit choice;
 * none → state `missing`; the user may start an explicit **temporary session** (tmpfs, RAM-only, banner says data is lost).

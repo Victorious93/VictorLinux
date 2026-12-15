@@ -311,7 +311,7 @@ async function refresh(){const s=await api("/api/status");if(s.error){failures++
   $("upd").className="pill bad";$("upd").textContent="offline";return}
  failures=0;$("upd").className="pill mut";$("upd").textContent="updated "+new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
  S=s;const p=s.persist,mode=p.mode;const cls={persistent:"ok",temporary:"warn"}[mode]||"bad";
- $("storagePill").className="pill "+cls;$("storagePill").textContent={persistent:"persistent storage",temporary:"TEMPORARY – not saved",readonly:"storage read-only",missing:"no storage",ambiguous:"choose storage"}[mode]||mode;
+ $("storagePill").className="pill "+cls;$("storagePill").textContent={persistent:"persistent storage",temporary:"TEMPORARY – not saved",readonly:"storage read-only",missing:"no storage",ambiguous:"choose storage",locked:"data locked (encrypted)"}[mode]||mode;
  let b="";for(const q of (s.storage_problems||[]))b+=`<div class="banner bad"><b>${esc(q.role)} destination unavailable (${esc(q.status)}).</b> ${esc(q.message)} Saving to it is stopped; nothing is written anywhere else. Reconnect the drive or open the Storage tab.</div>`;if(mode!=="persistent")b+=`<div class="banner ${mode==="temporary"?"warn":"bad"}"><b>${esc(p.message)}</b> ${mode!=="temporary"?'Open the Storage tab to choose a drive, or start a temporary session.':""}</div>`;
  if(s.backend.selected==="cpu"||!s.backend.selected)b+=`<div class="banner warn"><b>CPU fallback:</b> ${esc(s.backend.reason)}</div>`;
  const acc=s.llm.accel;if(s.llm.running&&acc&&acc.gpu_accelerated===false&&s.llm.info.backend!=="cpu")b+=`<div class="banner bad"><b>GPU backend selected but 0 layers were offloaded.</b> Inference is running on the CPU. See Logs.</div>`;
@@ -343,7 +343,7 @@ function renderTiles(s){const l=s.llm,acc=l.accel,r=s.settings.remote||{};
  $("srvPill").className="pill "+(l.running?"ok":"mut");$("srvPill").textContent=l.running?"model loaded":"no model loaded";
  $("apiPill").className="pill "+(apiOn?(r.enabled?"warn":"ok"):"mut");$("apiPill").textContent=apiOn?(r.enabled?`API on ${bind}:${port}`:"API local only"):"API off";
  const mode=s.persist.mode,probs=(s.storage_problems||[]).length;
- const ML={persistent:"Persistent",temporary:"Temporary",readonly:"Read-only",missing:"Not selected",ambiguous:"Choose a drive",unknown:"Unknown"};
+ const ML={persistent:"Persistent",temporary:"Temporary",readonly:"Read-only",missing:"Not selected",ambiguous:"Choose a drive",locked:"Encrypted, locked",unknown:"Unknown"};
  tile("k-storage",probs?"bad":mode==="persistent"?"ok":mode==="temporary"?"warn":"bad",ML[mode]||mode,
   (driveInfo?`${driveInfo.drives} drive${driveInfo.drives===1?"":"s"} · ${driveInfo.dests} destination${driveInfo.dests===1?"":"s"}`:"drives not scanned yet")+(probs?` · ${probs} unavailable`:""));
  const ram=s.ram,used=ram.total-ram.available,pct=used/ram.total*100;

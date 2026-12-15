@@ -1,0 +1,13 @@
+#!/bin/sh
+# live-boot does not run local-bottom (that path is only for boot=local).
+# init-bottom runs for the live image, after the block devices exist and before switch_root.
+# Never fail the boot.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+if [ -x /usr/lib/victorlinux/victordata-hook ]; then
+    /usr/lib/victorlinux/victordata-hook || true
+fi
+exit 0

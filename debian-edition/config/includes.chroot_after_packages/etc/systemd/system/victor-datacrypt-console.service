@@ -1,0 +1,15 @@
+[Unit]
+Description=VictorLinux: ask for the encrypted VICTORDATA passphrase
+After=systemd-udev-settle.service local-fs.target
+Before=victor-storage.service victor-owner-console.service getty@tty1.service display-manager.service
+ConditionPathExists=/usr/local/bin/victor-datacrypt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/victor-datacrypt console
+TimeoutStartSec=400
+SuccessExitStatus=0
+
+[Install]
+WantedBy=multi-user.target

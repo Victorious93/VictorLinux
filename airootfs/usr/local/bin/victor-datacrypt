@@ -1,0 +1,3 @@
+#!/bin/sh
+# Encrypted VICTORDATA (LUKS2). Passphrases are read by the Python tool, never by this wrapper.
+exec /usr/bin/python3 /usr/local/lib/victorlinux/victordatacrypt.py "$@"

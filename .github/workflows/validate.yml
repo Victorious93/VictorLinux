@@ -16,7 +16,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck python3-jinja2 python3-pytest nftables iproute2 cryptsetup e2fsprogs
+          sudo apt-get install -y shellcheck python3-jinja2 python3-pytest nftables iproute2 cryptsetup e2fsprogs gdisk parted
       - name: Render every profile (templates must always render)
         run: |
           for p in "amd headless" "amd gui" "amd empty" "cuda headless" "cuda gui" "rocm headless"; do
@@ -32,10 +32,17 @@ jobs:
           shellcheck -S warning scripts/*.sh airootfs/usr/local/bin/victor-open airootfs/usr/local/bin/victor-tls-cert \
             airootfs/usr/local/bin/victor-bench airootfs/usr/local/bin/victor-phone airootfs/usr/local/bin/victor-secbackend \
             airootfs/usr/local/lib/victorlinux/victor-boot-setup \
+            airootfs/usr/local/lib/victorlinux/victordata-hook \
+            airootfs/usr/local/bin/victor-datacrypt \
+            airootfs/etc/initcpio/hooks/victordata airootfs/etc/initcpio/install/victordata \
             debian-edition/config/hooks/live/0270-rustdeskv.hook.chroot \
             airootfs/root/customize_airootfs.sh airootfs/root/customize_airootfs/root-scripts/*.sh \
             airootfs/root/customize_airootfs/scripts/*.sh profiledef.sh \
             debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone \
+            debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-datacrypt \
+            debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victordata-hook \
+            debian-edition/config/includes.chroot_after_packages/usr/share/initramfs-tools/hooks/victordata \
+            debian-edition/config/includes.chroot_after_packages/usr/share/initramfs-tools/scripts/init-bottom/victordata \
             debian-edition/config/hooks/live/0250-optional-scrcpy.hook.chroot \
             debian-edition/config/hooks/live/0260-optional-tailscale.hook.chroot
           bash -n profiledef.sh
@@ -44,6 +51,10 @@ jobs:
           python3 -m py_compile airootfs/usr/local/bin/victor-rustdeskv airootfs/usr/local/lib/victorlinux/victor-rustdeskv-priv airootfs/usr/local/lib/victorlinux/*.py airootfs/usr/local/lib/victorlinux/cc_ext/*.py airootfs/usr/local/lib/victorlinux/victor-priv airootfs/usr/local/lib/victorlinux/victor-mesh-priv airootfs/usr/local/bin/victor-mesh airootfs/usr/local/bin/victor-storage airootfs/usr/local/bin/victor-check airootfs/usr/local/bin/victor-input airootfs/usr/local/bin/victor-bt-pair airootfs/usr/local/bin/victor-diag airootfs/usr/local/bin/victor-netproof scripts/victor_layout.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorinput.py debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-input debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-bt-pair airootfs/usr/local/bin/victor-phone-gui airootfs/usr/local/bin/victor-phone-headless airootfs/usr/local/bin/victor-mic airootfs/usr/local/bin/victor-pc debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-gui debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-phone-headless debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorphone.py debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-netproof debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/netproof.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/ctl_ext/netproof.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/tk_ext/privacy.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/ctl_ext/luks.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorlib/tk_ext/luks.py debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victor-priv
           # tests/test_vision.py is collected with the rest of tests/ (sibling mmproj, data URLs, gateway, chat API).
           python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tests/test_layout.py debian-edition/tests/test_luks.py
+          sudo modprobe loop || true
+          sudo modprobe dm-crypt || true
+          sudo dmsetup version
+          sudo python3 -m pytest -q tests/test_victordatacrypt_loop.py tests/test_make_usb_loop.py
           python3 -m py_compile fleet/victorfleet/cli.py
           python3 -m unittest discover -s fleet/tests -p "test_terminal_doctor.py"
           python3 -m unittest discover -s fleet/tests -p "test_shell_verify.py"

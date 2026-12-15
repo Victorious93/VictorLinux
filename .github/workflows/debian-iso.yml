@@ -106,7 +106,7 @@ jobs:
       matrix:
         mode: ${{ fromJSON(github.event_name == 'pull_request' && '["portable","installer-preview"]' || inputs.installer_preview && '["installer-preview"]' || '["portable"]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -120,7 +120,7 @@ jobs:
       - name: Install QEMU and tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-x86 ovmf xorriso e2fsprogs imagemagick
+          sudo apt-get install -y -qq qemu-system-x86 ovmf xorriso e2fsprogs imagemagick cryptsetup
       - name: Enable KVM when the runner offers it
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -128,6 +128,11 @@ jobs:
           ls -l /dev/kvm || echo "no /dev/kvm: QEMU will use TCG (slow)"
       - name: Boot smoke test (kernel/initrd from the ISO, offline)
         run: sudo python3 -I debian-edition/tests/vm_test.py smoke "$(ls out/debian/*.iso | head -1)" out/boot-test
+      - name: Encrypted VICTORDATA boot (skip is temporary, then the passphrase unlocks)
+        run: |
+          sudo modprobe dm-crypt || true
+          sudo dmsetup version
+          sudo python3 -I debian-edition/tests/vm_test.py encrypted "$(ls out/debian/*.iso | head -1)" out/boot-test
       - name: Bootloader test (BIOS and UEFI, real bootloader from the ISO)
         run: sudo python3 -I debian-edition/tests/vm_test.py bootloader "$(ls out/debian/*.iso | head -1)" out/boot-test
       - name: Fetch the checksummed offline inference fixture
