@@ -56,6 +56,18 @@ The worker connects only to `127.0.0.1`, uses only the named alias (and only whi
 
 Generation is limited to 120 seconds (less if the job has an earlier deadline). Heartbeats continue while it runs, and a coordinator cancel, a revocation or Ctrl-C stops it. A timed-out or cancelled answer is never reported as success. Availability is checked once, when the worker first connects: restart the worker after changing the loaded model. Unlike the phone, this worker asks for no approval per job; starting it with a model named is the owner's standing consent for that session, and coordinator plan approval still applies. Prompts are kept in the worker journal and answers go to the coordinator, so do not send secrets. Tried against a real CPU llama-server only with a random-weight test model (see below), never with a trained model.
 
+### Narrowing inference.run per device (Model Link)
+
+The owner can give one paired device its own alias allowlist, requests-per-minute cap, and pause without changing the others. Until a policy is set, behaviour is unchanged.
+
+```sh
+victor-fleet model-link set DEVICE_ID --models YOUR_MODEL_ALIAS --rpm 30
+victor-fleet model-link pause DEVICE_ID
+victor-fleet model-link clear DEVICE_ID
+```
+
+A paused model link blocks `inference.run` only. Revoke still uses `victor-fleet revoke`. Phones that chat with the PC use the gateway contract in [docs/model-link.md](../../docs/model-link.md), not this job. Do not send the fleet device credential to the inference gateway.
+
 ## Recovery and limits
 
 The worker persists incoming assignment records and outgoing messages in its own SQLite WAL journal, waits for the coordinator ACK receipt before executing, and commits a result before sending it. Completed attempts aren't rerun; a crash before the local result commit can repeat a bounded read. No exactly-once execution is claimed. Cancellation received before execution prevents it; synchronous short reads cannot be interrupted by a new network message until the read returns, while a model generation can. Pending messages survive a restart; stale/expired attempts fail rather than execute. Network outages retry with bounded polling; authorization or pin failures stop the worker. Ctrl-C stops polling. The coordinator may see a stopped worker as online until its existing timeout expires. Revoke the device from the primary PC when retiring a USB or if the media is lost. Do not erase its journal and reuse the identity. An authorized owner can stop the process and revoke before provisioning a replacement.

@@ -28,6 +28,7 @@ import victorcommon as tc  # noqa: E402
 import model_advisor  # noqa: E402
 import hostplan  # noqa: E402
 import apikeys  # noqa: E402
+import modellink  # noqa: E402
 import qrsvg  # noqa: E402
 import companion  # noqa: E402
 import diskhealth  # noqa: E402
@@ -247,6 +248,13 @@ class App:
         if want and not (isinstance(arg, str) and self.FLEET_ID.match(arg)):
             return 400, {"error": "a valid device/plan id is required"}
         r = self.fleet([cmd] + ([arg] if want else []), timeout=60)
+        if cmd in ("revoke", "unpair") and not (isinstance(r, dict) and r.get("error")):
+            sec = tc.load_secrets()
+            dropped = modellink.revoke_fleet_device(sec, arg)
+            if dropped:
+                tc.save_secrets(sec)
+                if isinstance(r, dict):
+                    r = dict(r, model_link_keys_revoked=dropped)
         return (400 if isinstance(r, dict) and r.get("error") else 200), r
 
     def tail(self, name, n=200):
