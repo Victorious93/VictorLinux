@@ -161,11 +161,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         sys.stderr.write("%s %s %s\n" % (tc.now(), self.client_address[0], fmt % a))
 
     # -- helpers
+    def _unread_body(self):
+        """True when the client sent a body that was not read (an early refusal). Keeping the connection open would make
+        the gateway parse that body as the next request on the same connection, so such replies close it."""
+        if getattr(self, "_body_read", True):
+            return False
+        raw = (self.headers.get("Content-Length") or "0").strip() if self.headers else "0"
+        return raw != "0" or bool(self.headers and self.headers.get("Transfer-Encoding"))
+
+    def _discard_body(self, limit=1 << 20):
+        """Read and drop a small unread body so the connection stays in sync (closing a TLS socket with unread input makes
+        the kernel reset it, and the client never sees the refusal). -> False when the body is too large or malformed."""
+        try:
+            n = content_length(self.headers, limit)
+            if self.headers.get("Transfer-Encoding"):
+                return False
+            while n > 0:
+                chunk = self.rfile.read(min(n, 65536))
+                if not chunk:
+                    return False
+                n -= len(chunk)
+            self._body_read = True
+            return True
+        except (ValueError, OSError):
+            return False
+
     def _json(self, code, obj, extra=None):
         b = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
+        if self._unread_body() and not self._discard_body():
+            self.send_header("Connection", "close")
+            self.close_connection = True
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -205,6 +233,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not 0 < n <= 4096:
             return self._json(400, {"v": 1, "ok": False, "err": "bad_request"})
         try:
+            self._body_read = True
             b = json.loads(self.rfile.read(n))
             assert isinstance(b, dict) and b.get("v") == 1
         except (ValueError, AssertionError):
@@ -227,6 +256,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _route(self):
         self._status, self._key, self._meta, self._body = 0, None, None, None
+        self._body_read = False
         try:
             return self._route_inner()
         finally:
@@ -291,6 +321,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except ValueError as e:
                 self._json(413 if "large" in str(e) else 400, {"error": {"message": str(e)}})
                 return True
+            self._body_read = True
             self._body = self.rfile.read(n) if n else b""
             try:
                 wanted = modellink.requested_model(json.loads(self._body) if self._body else {})
@@ -324,6 +355,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raw = self._body
         else:
             n = content_length(self.headers, self.cfg["max_body"])
+            self._body_read = True
             raw = self.rfile.read(n) if n else b""
         try:
             return json.loads(raw or b"{}")
@@ -478,6 +510,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 n = content_length(self.headers, self.cfg["max_body"])
             except ValueError as e:
                 return self._json(413 if "large" in str(e) else 400, {"error": {"message": str(e)}})
+            self._body_read = True
             body = self.rfile.read(n) if n else None
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
         hdrs["Authorization"] = "Bearer " + self.cfg["upstream_key"]
