@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import victorcommon as tc  # noqa: E402
 import companion  # noqa: E402
 import apikeys  # noqa: E402
+import vision  # noqa: E402
 import modellink  # noqa: E402
 
 OLLAMA_ROUTES = ("/api/version", "/api/tags", "/api/generate", "/api/chat")
@@ -78,8 +79,11 @@ def capabilities(model_path=None):
         "llamacpp_native": ["/completion", "/props", "/tokenize", "/detokenize"],
         "streaming": "unverified", "tool_calling": "unverified",
         "tool_execution_on_pc": False,
+        "vision": "enabled" if vision.runtime_enabled(os.path.join(tc.RUN_DIR, "runtime.json")) else "not_loaded",
         "note": "Remote inference does not grant permission to execute tools on this PC. "
-                "Tool calling is advertised only after `victor-capcheck` passes for the loaded model.",
+                "Tool calling is advertised only after `victor-capcheck` passes for the loaded model. "
+                "Pictures are accepted only as image_url data URLs on POST /v1/chat/completions, and only while a model "
+                "was started with an mmproj file from this PC. Remote image addresses are refused.",
     }
     p = tc.data_path("server", "capabilities.json")
     if p and os.path.exists(p) and model_path:
@@ -432,6 +436,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             b = self._read_json()
         except ValueError as e:
             return self._json(400, {"error": str(e)})
+        if path == "/api/chat" and vision.ollama_has_images(b):
+            return self._json(400, {"error": {"message": vision.OLLAMA_IMAGES, "type": "invalid_request"}})
         stream = bool(b.get("stream", True))          # Ollama's default is streaming
         opts = b.get("options") or {}
         mdl = b.get("model") or "victor-local"
@@ -512,6 +518,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json(413 if "large" in str(e) else 400, {"error": {"message": str(e)}})
             self._body_read = True
             body = self.rfile.read(n) if n else None
+        try:
+            body = vision.prepare_chat_body(self.command, self.path, body, os.path.join(tc.RUN_DIR, "runtime.json"))
+        except vision.VisionError as exc:
+            return self._json(400, {"error": {"message": str(exc), "type": exc.code}})
+        self._body = body
         hdrs = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
         hdrs["Authorization"] = "Bearer " + self.cfg["upstream_key"]
         with State.lock:
