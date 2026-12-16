@@ -146,12 +146,15 @@ class Journal:
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA foreign_keys=ON")
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS incoming(id TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS outgoing(id TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS attempts(job TEXT, n INTEGER, status TEXT NOT NULL,
                     assignment TEXT, PRIMARY KEY(job,n));
+                CREATE TABLE IF NOT EXISTS copy_upload_budget(job TEXT, n INTEGER, used INTEGER NOT NULL,
+                    PRIMARY KEY(job,n), FOREIGN KEY(job,n) REFERENCES attempts(job,n) ON DELETE CASCADE);
             """)
             self.prune(int(time.time() * 1000))
         except BaseException:
@@ -170,6 +173,24 @@ class Journal:
                     old.append((r["job"], r["n"]))
             self.db.executemany("DELETE FROM attempts WHERE job=? AND n=?", old)
         return len(old)
+
+    def copy_upload_tries(self, job, n):
+        row = self.db.execute("SELECT used FROM copy_upload_budget WHERE job=? AND n=?", (job, n)).fetchone()
+        return row["used"] if row else 0
+
+    def reserve_copy_upload(self, job, n):
+        # Commit before touching the output transport. A killed worker must not regain a try.
+        with self.db:
+            row = self.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+            if not row or row["status"] != "ready":
+                raise WorkerError("Copy attempt no longer ready")
+            used = self.copy_upload_tries(job, n)
+            if used >= MAX_UPLOAD_TRIES:
+                raise WorkerError("Copy upload budget exhausted")
+            self.db.execute(
+                "INSERT INTO copy_upload_budget VALUES(?,?,?) "
+                "ON CONFLICT(job,n) DO UPDATE SET used=excluded.used", (job, n, used + 1))
+        return used + 1
 
     def close(self):
         self.db.close()
@@ -312,7 +333,6 @@ class Worker:
     def __init__(self, j, transport, device, workspace=None, model=None, inputs=False, outputs=False):
         self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
         self.model, self.inputs, self.outputs = model, inputs, outputs
-        self.upload_losses = {}
         self.revoked = False
         self.started = False
 
@@ -472,15 +492,16 @@ class Worker:
     def copy_input(self, p, job, n):
         """Fetch the one input, upload it back as this attempt's output "copy" and return (result, artifacts).
 
-        A lost download is retried without limit like hash_input (the cancel check ends it). A lost upload is retried
-        at most MAX_UPLOAD_TRIES times in this process, because the coordinator can refuse an upload by closing the
-        socket, which looks the same; after that the job fails. The staged copy is always deleted.
+        A lost download is retried without limit like hash_input (the cancel check ends it). There are at most
+        MAX_UPLOAD_TRIES total upload starts for this attempt, even across worker restarts. The staged copy is deleted.
         """
         from . import linux_inputs, linux_outputs  # they import this module
         ref = self._one_input(p)
         staging = self.j.path / "input-staging"
         shutil.rmtree(staging, ignore_errors=True)
         try:
+            if self.j.copy_upload_tries(job, n) >= MAX_UPLOAD_TRIES:
+                raise WorkerError("Copy upload budget exhausted")
             path = linux_inputs.fetch_input(self.transport, ref, staging)
             data = path.read_bytes()
             artifact = {"name": COPY_NAME, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -494,20 +515,17 @@ class Worker:
                 raise Fatal(e) from None
             row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
             if row["status"] != "ready":
-                self.upload_losses.pop((job, n), None)
                 raise WorkerError("Copy attempt cancelled before upload")
             now = int(time.time() * 1000)
             if p["lease_expires_ms"] <= now or p.get("deadline_ms") is not None and p["deadline_ms"] <= now:
-                self.upload_losses.pop((job, n), None)
                 raise WorkerError("Copy lease or deadline elapsed before upload")
+            tries = self.j.reserve_copy_upload(job, n)
             try:
                 linux_outputs.upload_output(self.transport, job, n, path, name=COPY_NAME)
             except ConnectionLost:
-                tries = self.upload_losses[(job, n)] = self.upload_losses.get((job, n), 0) + 1
                 if tries >= MAX_UPLOAD_TRIES:
                     raise WorkerError("Upload to the coordinator kept failing") from None
                 raise
-            self.upload_losses.pop((job, n), None)
             return {"sha256": artifact["sha256"], "bytes": artifact["size"]}, [artifact]
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -547,6 +565,9 @@ class Worker:
                 result.update(error={"code": "permission_denied", "message": "Read-only worker refused or could not complete operation"},
                               side_effects="none")
                 typ = "fail"
+            if typ == "fail" and p.get("op") == COPY_OP and self.j.copy_upload_tries(row["job"], row["n"]):
+                # A reply can be lost after the coordinator stored the bytes.
+                result["side_effects"] = "possible"
             current = db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (row["job"], row["n"])).fetchone()
             if current["status"] != "ready":
                 return  # cancelled while running; the cancel_ack is already queued
