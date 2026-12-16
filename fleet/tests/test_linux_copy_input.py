@@ -136,6 +136,36 @@ class CopyInputTests(Base):
         self.assertEqual(self.job(pid, "consume")["state"], "cancelled")
         self.assertEqual(self.stored(job_id), [])
 
+    def test_cancel_arriving_after_the_upload_loses_the_race_and_is_answered_honestly(self):
+        """A cancel the coordinator accepts right after the bytes were uploaded is only seen at the next exchange.
+        The worker has no check between the upload and the result commit, so the result is sent; it then answers
+        the cancel with completed_before_cancel (not a false "stopped"), and the stored copy is kept."""
+        pid = self.submit({})
+        job_id = self.job(pid, "consume")["id"]
+        real = outputs.upload_output
+
+        def upload_then_cancel(*args, **kwargs):
+            out = real(*args, **kwargs)
+            self.svc.coord.cancel_job(job_id)
+            return out
+
+        def queued():
+            return [(m["type"], m["payload"].get("state")) for m in
+                    (json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing"))]
+
+        with patch.object(outputs, "upload_output", side_effect=upload_then_cancel) as up:
+            self.linux.cycle()
+            self.assertEqual(queued(), [("complete", None)])
+            self.linux.cycle()  # delivers the result, receives the cancel, answers it; no second upload
+            self.assertEqual(up.call_count, 1)
+        self.assertEqual(queued(), [("cancel_ack", "completed_before_cancel")])
+        self.assertEqual([r["status"] for r in self.j.db.execute("SELECT status FROM attempts")], ["done"])
+        self.assertFalse((self.j.path / "input-staging").exists())
+        self.linux.exchange()
+        self.tick()
+        self.assertEqual(self.job(pid, "consume")["state"], "succeeded")
+        self.assertEqual(len(self.stored(job_id)), 1)
+
     def test_arguments_are_refused_without_downloading(self):
         pid = self.submit({"path": "x"})
         with patch.object(inputs, "fetch_input") as fetch:
