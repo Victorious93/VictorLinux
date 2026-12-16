@@ -112,6 +112,21 @@ tool, or operate a real coordinator or phone. Verified with Codex CLI
 and other hosts are not verified by this test. This is opt-in and CI does not
 install the Codex CLI.
 
+### Harness acceptance, first fixture
+
+The in-process lifecycle test uses two separately scoped clients, a real
+scheduler and SQLite store, and one synthetic worker. The first client must
+wait for owner approval before the worker gets a single assignment. The worker
+computes a checksum from invented test bytes. The owner-side record gets the
+digest; the client sees only completion and attempt metadata. The other client
+cannot read the first plan, and revoking the first blocks both readback and new
+submissions without disabling the second.
+
+This does not stage a real file via the gateway, expose a checksum to an agent,
+or verify Claude Code, Codex or Grokbot execution. A next slice needs an
+owner-approved input path and narrowly scoped result verification before trying
+two actual hosts. Do not add generic file or shell access to satisfy the test.
+
 ## Remaining stages (not implemented here)
 
 1. Define typed development operations and dedicated Linux worker executor:
