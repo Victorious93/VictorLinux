@@ -46,7 +46,7 @@ Start the llama-server yourself, then name it and the one model jobs may use:
 victor-linux-worker run --model-port 8080 --model YOUR_MODEL_ALIAS [--model-key-file FILE]
 ```
 
-Without both `--model-port` and `--model` the worker never offers `inference.run`. The name, arguments and result match the Android worker's operation in droidcommand-AI:
+Without both `--model-port` and `--model` the worker never offers `inference.run`. Add `--ai-budget-cap-mib N` to cap the AI memory budget the worker reports (it can only lower the figure, never raise it above free RAM minus 1 GiB headroom); it is refused without `--model-port`. The name, arguments and result match the Android worker's operation in droidcommand-AI:
 
 | Arguments | Result |
 |---|---|

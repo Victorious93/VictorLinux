@@ -1,4 +1,5 @@
 """The worker's hello and heartbeat carry a vos_resources block only when it offers inference. No network, no model."""
+import io
 import json
 import os
 import tempfile
@@ -43,8 +44,8 @@ class WorkerResourcesTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def sent(self, model):
-        w = lw.Worker(self.j, Dropped(), "dev1", model=model)
+    def sent(self, model, cap=None):
+        w = lw.Worker(self.j, Dropped(), "dev1", model=model, ai_cap_bytes=cap)
         with self.assertRaises(lw.ConnectionLost):
             w.exchange()
         return [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
@@ -66,6 +67,21 @@ class WorkerResourcesTests(unittest.TestCase):
         hello, beat = self.sent(Model(lw.local_inference.InferenceError("unavailable", "no server")))
         self.assertFalse(hello["payload"]["capabilities"]["vos_resources"]["inference_ready"])
         self.assertFalse(beat["payload"]["vos_resources"]["inference_ready"])
+
+    def test_owner_cap_lowers_the_budget_in_hello_and_heartbeat_but_never_raises_it(self):
+        hello, beat = self.sent(Model(), cap=2 << 30)
+        for block in (hello["payload"]["capabilities"]["vos_resources"], beat["payload"]["vos_resources"]):
+            self.assertEqual(block["ai_budget_bytes"], 2 << 30)
+        self.j.db.execute("DELETE FROM outgoing")
+        hello, _ = self.sent(Model(), cap=64 << 30)  # above free RAM minus headroom: no effect
+        self.assertEqual(hello["payload"]["capabilities"]["vos_resources"]["ai_budget_bytes"], 7 << 30)
+
+    def test_cap_flag_needs_local_inference_and_a_sane_value(self):
+        for argv in (["run", "--ai-budget-cap-mib", "512"],
+                     ["run", "--model-port", "1", "--model", "m", "--ai-budget-cap-mib", "-1"]):
+            with patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(lw.main(argv), 2)
+            self.assertIn("--ai-budget-cap-mib needs", err.getvalue())
 
     def test_unreadable_meminfo_sends_no_block_so_the_budget_is_not_trusted(self):
         with patch.object(lr, "read_meminfo", side_effect=lr.ResourceError("x")):

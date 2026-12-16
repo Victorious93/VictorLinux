@@ -208,17 +208,18 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
-def resources_block(inference_ready):
+def resources_block(inference_ready, cap_bytes=None):
     """vos_resources v1 for this worker, or None if /proc/meminfo cannot be read.
 
     None is deliberate: a heartbeat without the block makes the coordinator stop trusting the last budget
     (`_vos_resources_missing`), so a failed read can only make inference less available, never more."""
     try:
-        return linux_resources.build_report(linux_resources.read_meminfo(), inference_ready=bool(inference_ready))
+        return linux_resources.build_report(linux_resources.read_meminfo(), inference_ready=bool(inference_ready),
+                                            cap_bytes=cap_bytes)
     except linux_resources.ResourceError:
         return None
 
-def capabilities(workspace=None, model=None, inputs=False, outputs=False):
+def capabilities(workspace=None, model=None, inputs=False, outputs=False, cap_bytes=None):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
     if model is not None:
         try:
@@ -236,7 +237,7 @@ def capabilities(workspace=None, model=None, inputs=False, outputs=False):
             "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
             "platform": "linux"}
     if model is not None:  # only a worker that offers inference has an AI budget to report
-        block = resources_block(ops[INFERENCE_OP]["available"])
+        block = resources_block(ops[INFERENCE_OP]["available"], cap_bytes)
         if block is not None:
             caps["vos_resources"] = block
     return caps
@@ -345,7 +346,8 @@ def enroll(j, url, pin, name, secret):
     return p["device_id"]
 
 class Worker:
-    def __init__(self, j, transport, device, workspace=None, model=None, inputs=False, outputs=False):
+    def __init__(self, j, transport, device, workspace=None, model=None, inputs=False, outputs=False, ai_cap_bytes=None):
+        self.ai_cap_bytes = ai_cap_bytes
         self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
         self.model, self.inputs, self.outputs = model, inputs, outputs
         self.revoked = False
@@ -397,7 +399,7 @@ class Worker:
         if self.revoked or self.j.identity().get("revoked"):
             raise WorkerError("Device was revoked")
         if not self.started:
-            hello_caps = capabilities(self.workspace, self.model, self.inputs, self.outputs)
+            hello_caps = capabilities(self.workspace, self.model, self.inputs, self.outputs, self.ai_cap_bytes)
             # The model is checked once, here; heartbeats reuse this answer instead of calling the server again.
             self.inference_ready = bool(hello_caps.get("operations", {}).get(INFERENCE_OP, {}).get("available"))
             with db:
@@ -408,7 +410,7 @@ class Worker:
             # Keep one heartbeat in flight when disconnected.
             if not any(json.loads(r["body"])["type"] == "heartbeat" for r in db.execute("SELECT body FROM outgoing")):
                 beat = {"device_state": capabilities(self.workspace)["device_state"]}
-                block = resources_block(self.inference_ready) if self.model is not None else None
+                block = resources_block(self.inference_ready, self.ai_cap_bytes) if self.model is not None else None
                 if block is not None:
                     beat["vos_resources"] = block
                 self.j.queue(self.device, "heartbeat", beat)
@@ -611,10 +613,17 @@ def main(argv=None):
                    help="offer linux.hash_input, which downloads one job input from the coordinator")
     r.add_argument("--accept-outputs", action="store_true",
                    help="offer linux.copy_input, which downloads one job input and uploads it back as that job's result file")
+    r.add_argument("--ai-budget-cap-mib", type=int,
+                   help="owner ceiling on the AI memory budget reported to the coordinator (default: free RAM minus headroom only)")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     j = None
     try:
+        cap = None
+        if a.action == "run" and a.ai_budget_cap_mib is not None:
+            if a.model_port is None or not 0 <= a.ai_budget_cap_mib <= 1 << 24:
+                raise WorkerError("--ai-budget-cap-mib needs local inference and a value from 0 to 16777216")
+            cap = a.ai_budget_cap_mib << 20
         if os.geteuid() == 0:
             raise WorkerError("Run as the normal VictorLinux owner, never root")
         os.umask(0o077)
@@ -647,7 +656,7 @@ def main(argv=None):
                     model = local_inference.LocalModel(a.model_port, a.model, key)
                 except local_inference.InferenceError as e:
                     raise WorkerError(str(e)) from None
-            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model, a.accept_inputs, a.accept_outputs)
+            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model, a.accept_inputs, a.accept_outputs, cap)
             if model is not None:
                 print("Local inference offered with model " + model.model + " (checked once, at first connection).")
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
