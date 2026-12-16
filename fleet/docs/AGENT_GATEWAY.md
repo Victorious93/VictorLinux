@@ -122,10 +122,20 @@ digest; the client sees only completion and attempt metadata. The other client
 cannot read the first plan, and revoking the first blocks both readback and new
 submissions without disabling the second.
 
-This does not stage a real file via the gateway, expose a checksum to an agent,
-or verify Claude Code, Codex or Grokbot execution. A next slice needs an
-owner-approved input path and narrowly scoped result verification before trying
-two actual hosts. Do not add generic file or shell access to satisfy the test.
+The [owner-selected checksum handoff](LINUX_WORKER.md#owner-selected-checksum-handoff)
+is implemented and tested separately with synthetic bytes. It creates its own
+owner-only `linux.hash_input` plan, not a continuation of an agent's
+`hash_files` proposal. A gateway client cannot stage the input or see the
+owner-only plan through proposal status. No path or digest is returned to the
+client.
+
+The next compatibility check should invoke proposal tools from two actual MCP
+hosts against one disposable coordinator with distinct client scopes. Check
+duplicate submission, approval before one assignment, cross-client status
+denial, and revocation of one client while the other remains usable. This
+verifies the proposal lifecycle only, not a file round trip tied to an agent
+request. Keep the worker synthetic and check the owner file flow separately.
+Do not add generic file or shell access to satisfy the test.
 
 ## Remaining stages (not implemented here)
 
