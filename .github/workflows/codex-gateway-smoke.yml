@@ -1,0 +1,102 @@
+name: Codex gateway local smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/codex-gateway-smoke.yml'
+      - 'fleet/tests/smoke_codex_gateway.py'
+      - 'fleet/tests/smoke_claude_gateway.py'
+      - 'fleet/tests/smoke_two_hosts.py'
+      - 'fleet/tests/claude_fixture.py'
+      - 'fleet/tests/test_claude_fixture.py'
+      - 'fleet/victorfleet/**'
+      - 'fleet/agent-gateway-requirements.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-proposal:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned Codex release binary
+        env:
+          CODEX_ARCHIVE_URL: https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-x86_64-unknown-linux-musl.tar.gz
+          CODEX_ARCHIVE_SHA256: 65a1b2a60fb8c4190d9be43bd895654e92e698afb2b37cab8b8ec77d8405289c
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/victor-codex-host"
+          mkdir -m 700 "$dir"
+          curl --proto '=https' --proto-redir '=https' --fail --location --max-time 120 \
+            --silent --show-error "$CODEX_ARCHIVE_URL" --output "$dir/codex.tar.gz"
+          printf '%s  %s\n' "$CODEX_ARCHIVE_SHA256" "$dir/codex.tar.gz" | sha256sum --check --strict
+          member="$(tar -tzf "$dir/codex.tar.gz" | grep -E '^(\./)?codex-x86_64-unknown-linux-musl$')"
+          test "$(printf '%s\n' "$member" | wc -l)" -eq 1
+          tar -xOzf "$dir/codex.tar.gz" "$member" > "$dir/codex"
+          chmod 700 "$dir/codex"
+      - name: Create a disposable gateway environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/victor-codex-venv"
+          "$RUNNER_TEMP/victor-codex-venv/bin/python" -m pip install -r fleet/agent-gateway-requirements.txt
+      - name: Invoke the three proposal tools without a model turn
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/victor-codex-temp"
+          TMPDIR="$RUNNER_TEMP/victor-codex-temp" "$RUNNER_TEMP/victor-codex-venv/bin/python" fleet/tests/smoke_codex_gateway.py \
+            "$RUNNER_TEMP/victor-codex-host/codex" --invoke
+  offline-claude-proposal:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned Codex release binary
+        env:
+          CODEX_ARCHIVE_URL: https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-x86_64-unknown-linux-musl.tar.gz
+          CODEX_ARCHIVE_SHA256: 65a1b2a60fb8c4190d9be43bd895654e92e698afb2b37cab8b8ec77d8405289c
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/victor-codex-host"
+          mkdir -m 700 "$dir"
+          curl --proto '=https' --proto-redir '=https' --fail --location --max-time 120 \
+            --silent --show-error "$CODEX_ARCHIVE_URL" --output "$dir/codex.tar.gz"
+          printf '%s  %s\n' "$CODEX_ARCHIVE_SHA256" "$dir/codex.tar.gz" | sha256sum --check --strict
+          member="$(tar -tzf "$dir/codex.tar.gz" | grep -E '^(\./)?codex-x86_64-unknown-linux-musl$')"
+          test "$(printf '%s\n' "$member" | wc -l)" -eq 1
+          tar -xOzf "$dir/codex.tar.gz" "$member" > "$dir/codex"
+          chmod 700 "$dir/codex"
+      - name: Fetch the pinned Claude Code release binary
+        env:
+          CLAUDE_ARCHIVE_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.350.tgz
+          CLAUDE_ARCHIVE_SRI: sha512-vuOeFO7OxCuF0I+5UOq0nMG5BUpDrOcdBR9aCK18bYtMgyvzWIvfRLImPnb4WmlWdYsELoMwYOI+ruYRoUn7aw==
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/victor-claude-host"
+          mkdir -m 700 "$dir"
+          curl --proto '=https' --proto-redir '=https' --fail --location --max-time 120 \
+            --silent --show-error "$CLAUDE_ARCHIVE_URL" --output "$dir/claude.tgz"
+          actual="$(openssl dgst -sha512 -binary "$dir/claude.tgz" | openssl base64 -A)"
+          test "sha512-$actual" = "$CLAUDE_ARCHIVE_SRI"
+          tar -xOzf "$dir/claude.tgz" package/claude > "$dir/claude"
+          chmod 700 "$dir/claude"
+      - name: Create a disposable gateway environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/victor-claude-venv"
+          "$RUNNER_TEMP/victor-claude-venv/bin/python" -m pip install -r fleet/agent-gateway-requirements.txt
+          "$RUNNER_TEMP/victor-claude-venv/bin/python" -B -m unittest discover -s fleet/tests -p test_claude_fixture.py
+      - name: Invoke both hosts against one loopback-only coordinator
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/victor-claude-temp"
+          sudo unshare --net -- /bin/sh -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin TMPDIR="$2" "$3" -B "$4" "$5" "$6"
+          ' sh "$(id -un)" "$RUNNER_TEMP/victor-claude-temp" "$RUNNER_TEMP/victor-claude-venv/bin/python" \
+            "$GITHUB_WORKSPACE/fleet/tests/smoke_two_hosts.py" "$RUNNER_TEMP/victor-codex-host/codex" "$RUNNER_TEMP/victor-claude-host/claude"
