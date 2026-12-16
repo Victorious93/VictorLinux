@@ -1,0 +1,46 @@
+name: Codex gateway local smoke
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/codex-gateway-smoke.yml'
+      - 'fleet/tests/smoke_codex_gateway.py'
+      - 'fleet/agent-gateway-requirements.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-proposal:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned Codex release binary
+        env:
+          CODEX_ARCHIVE_URL: https://github.com/openai/codex/releases/download/rust-v0.172.0-alpha.2/codex-x86_64-unknown-linux-musl.tar.gz
+          CODEX_ARCHIVE_SHA256: 65a1b2a60fb8c4190d9be43bd895654e92e698afb2b37cab8b8ec77d8405289c
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/victor-codex-host"
+          mkdir -m 700 "$dir"
+          curl --proto '=https' --proto-redir '=https' --fail --location --max-time 120 \
+            --silent --show-error "$CODEX_ARCHIVE_URL" --output "$dir/codex.tar.gz"
+          printf '%s  %s\n' "$CODEX_ARCHIVE_SHA256" "$dir/codex.tar.gz" | sha256sum --check --strict
+          member="$(tar -tzf "$dir/codex.tar.gz" | grep -E '^(\./)?codex-x86_64-unknown-linux-musl$')"
+          test "$(printf '%s\n' "$member" | wc -l)" -eq 1
+          tar -xOzf "$dir/codex.tar.gz" "$member" > "$dir/codex"
+          chmod 700 "$dir/codex"
+      - name: Create a disposable gateway environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/victor-codex-venv"
+          "$RUNNER_TEMP/victor-codex-venv/bin/python" -m pip install -r fleet/agent-gateway-requirements.txt
+      - name: Invoke the three proposal tools without a model turn
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/victor-codex-temp"
+          TMPDIR="$RUNNER_TEMP/victor-codex-temp" "$RUNNER_TEMP/victor-codex-venv/bin/python" fleet/tests/smoke_codex_gateway.py \
+            "$RUNNER_TEMP/victor-codex-host/codex" --invoke
