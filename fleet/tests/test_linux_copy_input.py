@@ -1,6 +1,7 @@
 """linux.copy_input: a real Linux Worker downloads an input a simulated producer uploaded and uploads it back as its own
 result file, against a real local coordinator (TLS + SQLite). Network faults are simulated, not real."""
 import hashlib
+import http.client
 import json
 import os
 from tempfile import TemporaryDirectory
@@ -131,6 +132,40 @@ class CopyInputTests(Base):
         self.assertNotIn("complete", queued)
         self.assertNotIn("fail", queued)
         self.assertFalse((self.j.path / "input-staging").exists())
+        self.linux.exchange()
+        self.tick()
+        self.assertEqual(self.job(pid, "consume")["state"], "cancelled")
+        self.assertEqual(self.stored(job_id), [])
+
+    def test_cancel_after_a_partial_download_is_not_retried(self):
+        pid = self.submit({})
+        job_id = self.job(pid, "consume")["id"]
+        real_read = http.client.HTTPResponse.read
+        reads = []
+
+        def interrupted_read(response, amount=None):
+            if amount != 65536:
+                return real_read(response, amount)
+            reads.append(amount)
+            if len(reads) == 1:
+                chunk = real_read(response, amount)
+                self.assertEqual(chunk, DATA[:amount])
+                return chunk
+            self.assertEqual(len(list((self.j.path / "input-staging").glob(".partial-*"))), 1)
+            self.svc.coord.cancel_job(job_id)
+            raise ConnectionResetError("synthetic read interruption")
+
+        with patch.object(http.client.HTTPResponse, "read", interrupted_read), \
+             patch.object(outputs, "upload_output") as upload:
+            with self.assertRaises(lw.ConnectionLost):
+                self.linux.cycle()
+            self.assertFalse((self.j.path / "input-staging").exists())
+            self.linux.cycle()  # consumes the cancel before retrying any download
+            upload.assert_not_called()
+        self.assertEqual(len(reads), 2)
+        messages = [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing")]
+        self.assertEqual([m["type"] for m in messages], ["cancel_ack"])
+        self.assertEqual(self.j.copy_upload_tries(job_id, 1), 0)
         self.linux.exchange()
         self.tick()
         self.assertEqual(self.job(pid, "consume")["state"], "cancelled")
