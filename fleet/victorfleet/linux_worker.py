@@ -484,6 +484,22 @@ class Worker:
             path = linux_inputs.fetch_input(self.transport, ref, staging)
             data = path.read_bytes()
             artifact = {"name": COPY_NAME, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            # A cancel or revocation may have arrived during the download. Do not
+            # begin sending the artifact before processing available coordinator decisions.
+            try:
+                self.exchange()
+            except ConnectionLost:
+                raise
+            except WorkerError as e:
+                raise Fatal(e) from None
+            row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+            if row["status"] != "ready":
+                self.upload_losses.pop((job, n), None)
+                raise WorkerError("Copy attempt cancelled before upload")
+            now = int(time.time() * 1000)
+            if p["lease_expires_ms"] <= now or p.get("deadline_ms") is not None and p["deadline_ms"] <= now:
+                self.upload_losses.pop((job, n), None)
+                raise WorkerError("Copy lease or deadline elapsed before upload")
             try:
                 linux_outputs.upload_output(self.transport, job, n, path, name=COPY_NAME)
             except ConnectionLost:
@@ -499,8 +515,8 @@ class Worker:
     def cycle(self):
         self.exchange()
         db = self.j.db
-        # Execute only after the coordinator has accepted the attempt ACK. No operation has
-        # side effects; a crash before committing a result may repeat a read or a generation.
+        # Execute only after the coordinator has accepted the attempt ACK. A crash may
+        # repeat a read, generation, or a result upload for the same attempt.
         row = db.execute("SELECT * FROM attempts WHERE status='ready' ORDER BY rowid LIMIT 1").fetchone()
         if row:
             p = json.loads(row["assignment"])
