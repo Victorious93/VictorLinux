@@ -21,7 +21,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from . import local_inference, node, persistence
+from . import linux_resources, local_inference, node, persistence
 from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
@@ -208,6 +208,16 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
+def resources_block(inference_ready):
+    """vos_resources v1 for this worker, or None if /proc/meminfo cannot be read.
+
+    None is deliberate: a heartbeat without the block makes the coordinator stop trusting the last budget
+    (`_vos_resources_missing`), so a failed read can only make inference less available, never more."""
+    try:
+        return linux_resources.build_report(linux_resources.read_meminfo(), inference_ready=bool(inference_ready))
+    except linux_resources.ResourceError:
+        return None
+
 def capabilities(workspace=None, model=None, inputs=False, outputs=False):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
     if model is not None:
@@ -222,9 +232,14 @@ def capabilities(workspace=None, model=None, inputs=False, outputs=False):
         ops[INPUT_OP] = {"available": True, "granted": True}
     if outputs:
         ops[COPY_OP] = {"available": True, "granted": True}
-    return {"operations": ops, "root": {"available": False, "granted": False},
+    caps = {"operations": ops, "root": {"available": False, "granted": False},
             "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
             "platform": "linux"}
+    if model is not None:  # only a worker that offers inference has an AI budget to report
+        block = resources_block(ops[INFERENCE_OP]["available"])
+        if block is not None:
+            caps["vos_resources"] = block
+    return caps
 
 def hash_workspace(root, relative):
     if (not isinstance(relative, str) or not 1 <= len(relative) <= 512
@@ -335,6 +350,7 @@ class Worker:
         self.model, self.inputs, self.outputs = model, inputs, outputs
         self.revoked = False
         self.started = False
+        self.inference_ready = False
 
     def running(self):
         return [{"job_id": r["job"], "attempt": r["n"]} for r in
@@ -381,14 +397,21 @@ class Worker:
         if self.revoked or self.j.identity().get("revoked"):
             raise WorkerError("Device was revoked")
         if not self.started:
+            hello_caps = capabilities(self.workspace, self.model, self.inputs, self.outputs)
+            # The model is checked once, here; heartbeats reuse this answer instead of calling the server again.
+            self.inference_ready = bool(hello_caps.get("operations", {}).get(INFERENCE_OP, {}).get("available"))
             with db:
-                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace, self.model, self.inputs, self.outputs),
+                self.j.queue(self.device, "hello", {"capabilities": hello_caps,
                     "app_version": "victor-linux-worker-1", "running": self.running()})
             self.started = True
         with db:
             # Keep one heartbeat in flight when disconnected.
             if not any(json.loads(r["body"])["type"] == "heartbeat" for r in db.execute("SELECT body FROM outgoing")):
-                self.j.queue(self.device, "heartbeat", {"device_state": capabilities(self.workspace)["device_state"]})
+                beat = {"device_state": capabilities(self.workspace)["device_state"]}
+                block = resources_block(self.inference_ready) if self.model is not None else None
+                if block is not None:
+                    beat["vos_resources"] = block
+                self.j.queue(self.device, "heartbeat", beat)
         rows = db.execute("SELECT id,body FROM outgoing ORDER BY rowid LIMIT 32").fetchall()
         messages = [json.loads(r["body"]) for r in rows]
         sent = {m["msg_id"]: m for m in messages}
