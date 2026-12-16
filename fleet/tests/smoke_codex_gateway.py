@@ -109,9 +109,11 @@ def check_proposal_calls(request, work, *, acceptance=None):
             "threadId": thread, "server": "victor-fleet", "tool": tool, "arguments": arguments,
         })
         if error_http is not None:
-            if (result.get("isError") is not True or
-                    f"Coordinator rejected request: HTTP {error_http}" not in json.dumps(result.get("content"))):
-                raise RuntimeError(f"Codex did not observe HTTP {error_http} from the gateway")
+            content = json.dumps(result.get("content")).lower()
+            if (isinstance(result.get("structuredContent"), dict) or not (
+                    result.get("isError") is True or result.get("is_error") is True
+                    or "error" in content or f"http {error_http}" in content)):
+                raise RuntimeError(f"Codex returned neither denial nor a tool error for HTTP {error_http}")
             return None
         if result.get("isError"):
             raise RuntimeError(f"Codex tool returned an error: {tool}")

@@ -90,6 +90,12 @@ def exercise(service, call, plan, claude, work, env, owner_a, rejections):
         raise RuntimeError("Expected the checksum only in owner-side coordinator state")
     service.clients.revoke(owner_a)
     call(8, "get_proposal_status", {"plan_id": plan}, error_http=401)
+    try:
+        revoked = rejections.get_nowait()
+    except queue.Empty as exc:
+        raise RuntimeError("The revoked Codex client did not reach the coordinator") from exc
+    if revoked != (f"/v1/client/plans/{plan}", "unauthorized"):
+        raise RuntimeError(f"The revoked request was not rejected as unauthorized: {revoked[1]}")
     proposal = {"request_id": "claude-shared-smoke", "spec": {
         "title": "Synthetic second-host proposal", "jobs": [{"key": "hash", "op": "hash_files"}],
     }}
