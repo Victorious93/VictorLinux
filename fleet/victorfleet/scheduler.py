@@ -685,6 +685,23 @@ class Coordinator:
         j, a = self._attempt_for(dev, p)
         refs = p.get("artifacts", [])
         with self.s.tx() as db:
+            if j["op"] == "linux.hash_input":
+                # Accept only a checksum receipt that matches the finalized dependency
+                # already bound to this current attempt. No worker path or raw data is trusted.
+                assigned = self._input_refs(j)
+                result = p["result"]
+                if (not assigned or len(assigned) != 1 or refs or not isinstance(result, dict)
+                        or set(result) != {"sha256", "bytes"} or type(result["bytes"]) is not int
+                        or result["bytes"] != assigned[0]["size"] or result["sha256"] != assigned[0]["sha256"]):
+                    message = "Checksum receipt did not match the assigned artifact"
+                    db.execute("UPDATE jobs SET state='failed', result_json=NULL, error_json=?, "
+                               "note=?, updated_ms=? WHERE id=?",
+                               (json.dumps({"code": "bad_request", "message": message}), message,
+                                self.now(), p["job_id"]))
+                    db.execute("UPDATE attempts SET state='done', finished_ms=?, note=? WHERE job_id=? AND n=?",
+                               (self.now(), message, p["job_id"], p["attempt"]))
+                    self.s.event("job_failed", "warn", p["job_id"], dev["id"], "checksum receipt mismatch", db=db)
+                    return
             have = {r["name"]: r for r in db.execute("SELECT * FROM artifacts WHERE job_id=? AND attempt=?", (p["job_id"], p["attempt"])).fetchall()}
             for r in refs:                                       # every claimed artifact must have been uploaded and verified
                 x = have.get(r["name"])
