@@ -23,7 +23,7 @@ from victorfleet.tlsutil import server_context
 TOOLS = {"submit_proposal", "get_proposal_status", "withdraw_proposal"}
 
 
-def check_catalog(codex, work, config, child_env, *, invoke=False):
+def check_catalog(codex, work, config, child_env, *, invoke=False, acceptance=None):
     home = work / "codex-home"
     home.mkdir()
     # Neither discover nor inherit the user's real Codex config, auth, or API keys.
@@ -86,7 +86,7 @@ def check_catalog(codex, work, config, child_env, *, invoke=False):
                     or found.get("resources") or found.get("resourceTemplates")):
                 raise RuntimeError("Unexpected or unavailable tool catalog")
             if invoke:
-                check_proposal_calls(request, work)
+                check_proposal_calls(request, work, acceptance=acceptance)
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -99,15 +99,20 @@ def check_catalog(codex, work, config, child_env, *, invoke=False):
                 proc.wait(timeout=5)
 
 
-def check_proposal_calls(request, work):
+def check_proposal_calls(request, work, *, acceptance=None):
     thread = request(3, "thread/start", {
         "cwd": str(work), "ephemeral": True, "approvalPolicy": "never", "sandbox": "read-only",
     })["thread"]["id"]
 
-    def call(number, tool, arguments):
+    def call(number, tool, arguments, *, error_http=None):
         result = request(number, "mcpServer/tool/call", {
             "threadId": thread, "server": "victor-fleet", "tool": tool, "arguments": arguments,
         })
+        if error_http is not None:
+            if (result.get("isError") is not True or
+                    f"Coordinator rejected request: HTTP {error_http}" not in json.dumps(result.get("content"))):
+                raise RuntimeError(f"Codex did not observe HTTP {error_http} from the gateway")
+            return None
         if result.get("isError"):
             raise RuntimeError(f"Codex tool returned an error: {tool}")
         data = result.get("structuredContent")
@@ -129,6 +134,9 @@ def check_proposal_calls(request, work):
     if (status.get("plan") != plan or status.get("state") != "proposed" or not isinstance(jobs, list)
             or len(jobs) != 1 or jobs[0].get("attempts") != 0):
         raise RuntimeError("Codex status did not show a single unassigned job")
+    if acceptance is not None:
+        acceptance(call, plan)
+        return
     withdrawn = call(7, "withdraw_proposal", {"plan_id": plan})
     if withdrawn.get("plan") != plan or withdrawn.get("state") != "cancelled":
         raise RuntimeError("Codex could not withdraw its unapproved proposal")
