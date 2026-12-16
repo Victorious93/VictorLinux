@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/codex-gateway-smoke.yml'
       - 'fleet/tests/smoke_codex_gateway.py'
+      - 'fleet/tests/smoke_claude_gateway.py'
+      - 'fleet/tests/claude_fixture.py'
+      - 'fleet/tests/test_claude_fixture.py'
+      - 'fleet/victorfleet/**'
       - 'fleet/agent-gateway-requirements.txt'
   workflow_dispatch:
 
@@ -44,3 +48,39 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/victor-codex-temp"
           TMPDIR="$RUNNER_TEMP/victor-codex-temp" "$RUNNER_TEMP/victor-codex-venv/bin/python" fleet/tests/smoke_codex_gateway.py \
             "$RUNNER_TEMP/victor-codex-host/codex" --invoke
+  offline-claude-proposal:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned Claude Code release binary
+        env:
+          CLAUDE_ARCHIVE_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.350.tgz
+          CLAUDE_ARCHIVE_SRI: sha512-vuOeFO7OxCuF0I+5UOq0nMG5BUpDrOcdBR9aCK18bYtMgyvzWIvfRLImPnb4WmlWdYsELoMwYOI+ruYRoUn7aw==
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/victor-claude-host"
+          mkdir -m 700 "$dir"
+          curl --proto '=https' --proto-redir '=https' --fail --location --max-time 120 \
+            --silent --show-error "$CLAUDE_ARCHIVE_URL" --output "$dir/claude.tgz"
+          actual="$(openssl dgst -sha512 -binary "$dir/claude.tgz" | openssl base64 -A)"
+          test "sha512-$actual" = "$CLAUDE_ARCHIVE_SRI"
+          tar -xOzf "$dir/claude.tgz" package/claude > "$dir/claude"
+          chmod 700 "$dir/claude"
+      - name: Create a disposable gateway environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/victor-claude-venv"
+          "$RUNNER_TEMP/victor-claude-venv/bin/python" -m pip install -r fleet/agent-gateway-requirements.txt
+          "$RUNNER_TEMP/victor-claude-venv/bin/python" -B -m unittest discover -s fleet/tests -p test_claude_fixture.py
+      - name: Invoke Claude with a scripted API and no network egress
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/victor-claude-temp"
+          sudo unshare --net -- /bin/sh -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin TMPDIR="$2" "$3" -B "$4" "$5"
+          ' sh "$(id -un)" "$RUNNER_TEMP/victor-claude-temp" "$RUNNER_TEMP/victor-claude-venv/bin/python" \
+            "$GITHUB_WORKSPACE/fleet/tests/smoke_claude_gateway.py" "$RUNNER_TEMP/victor-claude-host/claude"
