@@ -361,6 +361,8 @@ def main(argv=None):
     wsp = wf.add_subparsers(dest="wf", required=True)
     bh = wsp.add_parser("batch-hash"); bh.add_argument("--root", required=True); bh.add_argument("--shards", type=int, default=4); bh.add_argument("--device", action="append")
     ak = wsp.add_parser("apk-test"); ak.add_argument("--root", required=True); ak.add_argument("--apk", required=True); ak.add_argument("--package", required=True); ak.add_argument("--device", required=True)
+    ck = wsp.add_parser("checksum", help="propose one selected file for a named Linux worker")
+    ck.add_argument("--file", required=True); ck.add_argument("--device", required=True)
     hd = wsp.add_parser("handoff"); hd.add_argument("--op-a", required=True); hd.add_argument("--op-b", required=True)
     hd.add_argument("--args-a", default="{}"); hd.add_argument("--args-b", default="{}"); hd.add_argument("--device-a"); hd.add_argument("--device-b")
     tm = sp.add_parser("terminal", help="open a terminal on a paired phone (VictorSuite on the phone owns the shell; its owner must approve)")
@@ -457,6 +459,11 @@ def main(argv=None):
     elif a.cmd == "report": show(call("GET", f"/plans/{a.plan}/report"))
     elif a.cmd == "workflow":
         from . import workflows
+        if a.wf == "checksum":
+            try: spec = workflows.owner_checksum_plan(a.file, a.device)
+            except ValueError as e: print(f"ERROR: {e}", file=sys.stderr); return 2
+            show(call("POST", "/plans", {"spec": spec, "auto_approve": False}))
+            return
         if a.wf == "batch-hash":
             root = os.path.realpath(a.root)
             files = sorted(os.path.relpath(os.path.join(dp, f), root) for dp, _, fs in os.walk(root) for f in fs if os.path.isfile(os.path.join(dp, f)) and not os.path.islink(os.path.join(dp, f)))
