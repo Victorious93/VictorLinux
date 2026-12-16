@@ -3,11 +3,12 @@
   2. APK testing selected by live device capability (install/launch alone is never a PASS);
   3. dependent hand-off: one phone's output artifact becomes another phone's input via the coordinator.
 Coordinator-local ops run inside the coordinator process (no device involved)."""
-import hashlib, io, json, os, tarfile
-from .protocol import new_id
+import hashlib, io, json, os, stat, tarfile
+from .protocol import ID_RE, new_id
 
 MAX_STAGE_FILES = 5000
 MAX_STAGE_BYTES = 1 << 30
+MAX_CHECKSUM_INPUT_BYTES = 1 << 20
 
 
 def _put_artifact(coord, job_id, name, data: bytes, attempt=0):
@@ -19,6 +20,32 @@ def _put_artifact(coord, job_id, name, data: bytes, attempt=0):
         db.execute("INSERT INTO artifacts(id,job_id,attempt,device_id,name,size,sha256,rel_path,created_ms,owner_job_final) VALUES(?,?,?,?,?,?,?,?,?,1)",
                    (aid, job_id, attempt, None, name, len(data), hashlib.sha256(data).hexdigest(), aid, coord.now()))
     return aid
+
+
+def _read_owner_checksum_input(path):
+    """Read one bounded regular file; a special file must not block the coordinator."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_CHECKSUM_INPUT_BYTES:
+                raise ValueError("Choose one regular file of at most 1 MiB")
+            data = stream.read(MAX_CHECKSUM_INPUT_BYTES + 1)
+    except OSError:
+        raise ValueError("Cannot open the selected regular file without following a symlink") from None
+    if len(data) > MAX_CHECKSUM_INPUT_BYTES:
+        raise ValueError("Choose one regular file of at most 1 MiB")
+    return data
+
+
+def stage_owner_checksum_input(coord, job):
+    args = json.loads(job["args_json"])
+    data = _read_owner_checksum_input(args["path"])
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != args["sha256"] or len(data) != args["bytes"]:
+        raise ValueError("Checksum input changed after it was selected; submit a new plan")
+    _put_artifact(coord, job["id"], "output", data)
+    return {"sha256": digest, "bytes": len(data)}
 
 
 def _read_artifact(coord, art):
@@ -127,6 +154,7 @@ def apk_verdict(coord, job):
 
 def register(coord):
     coord.local_handlers["coordinator.stage_files"] = stage_files
+    coord.local_handlers["coordinator.stage_checksum_input"] = stage_owner_checksum_input
     coord.local_handlers["coordinator.merge_manifests"] = merge_manifests
     coord.local_handlers["coordinator.apk_verdict"] = apk_verdict
 
@@ -177,3 +205,16 @@ def handoff_plan(op_a, args_a, op_b, args_b, artifact="output", device_a=None, d
     b = {"key": "consume", "op": op_b, "args": args_b, "deps": ["produce"], "inputs": [{"job": "produce", "name": artifact}],
          **({"device": device_b} if device_b else {})}
     return {"title": "handoff", "jobs": [a, b]}
+
+
+def owner_checksum_plan(path, device_id):
+    """Build an owner-side plan for one explicit file and one named worker."""
+    if not isinstance(device_id, str) or not ID_RE.fullmatch(device_id):
+        raise ValueError("Select a paired worker by device ID")
+    path = os.path.abspath(path)
+    data = _read_owner_checksum_input(path)
+    spec = handoff_plan("coordinator.stage_checksum_input", {
+        "path": path, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+    }, "linux.hash_input", {}, device_b=device_id)
+    spec["title"] = "Owner-selected checksum"
+    return spec
