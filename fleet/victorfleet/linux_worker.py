@@ -32,6 +32,11 @@ MAX_INFERENCE_RESULT = 2000     # characters
 INFERENCE_SECONDS = 120
 # Opt-in: hashes the one input artifact the assignment names, then deletes the downloaded copy.
 INPUT_OP = "linux.hash_input"
+# Opt-in: downloads the one input artifact and uploads the same bytes back as this attempt's output named "copy".
+# It exists to exercise the result-upload path end to end; it changes nothing else.
+COPY_OP = "linux.copy_input"
+COPY_NAME = "copy"
+MAX_UPLOAD_TRIES = 3  # a coordinator refusal can look like a reset, so a lost upload is not retried forever
 MAX_FILE = 16 * 1024 * 1024
 MAX_RESPONSE = 2 * 1024 * 1024
 # Finished attempts are kept this long past their lease; a replay after that is refused by the lease check.
@@ -182,7 +187,7 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
-def capabilities(workspace=None, model=None, inputs=False):
+def capabilities(workspace=None, model=None, inputs=False, outputs=False):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
     if model is not None:
         try:
@@ -194,6 +199,8 @@ def capabilities(workspace=None, model=None, inputs=False):
         ops[OPS[2]] = {"available": True, "granted": True}
     if inputs:
         ops[INPUT_OP] = {"available": True, "granted": True}
+    if outputs:
+        ops[COPY_OP] = {"available": True, "granted": True}
     return {"operations": ops, "root": {"available": False, "granted": False},
             "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
             "platform": "linux"}
@@ -302,9 +309,10 @@ def enroll(j, url, pin, name, secret):
     return p["device_id"]
 
 class Worker:
-    def __init__(self, j, transport, device, workspace=None, model=None, inputs=False):
+    def __init__(self, j, transport, device, workspace=None, model=None, inputs=False, outputs=False):
         self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
-        self.model, self.inputs = model, inputs
+        self.model, self.inputs, self.outputs = model, inputs, outputs
+        self.upload_losses = {}
         self.revoked = False
         self.started = False
 
@@ -354,7 +362,7 @@ class Worker:
             raise WorkerError("Device was revoked")
         if not self.started:
             with db:
-                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace, self.model, self.inputs),
+                self.j.queue(self.device, "hello", {"capabilities": capabilities(self.workspace, self.model, self.inputs, self.outputs),
                     "app_version": "victor-linux-worker-1", "running": self.running()})
             self.started = True
         with db:
@@ -436,23 +444,55 @@ class Worker:
             raise out["error"]
         return out["result"]
 
+    @staticmethod
+    def _one_input(p):
+        refs = p.get("inputs")
+        if (p.get("requires_root") or p.get("ui_exclusive") or p.get("args") != {}
+                or not isinstance(refs, list) or len(refs) != 1):
+            raise WorkerError("Exactly one input and no arguments are accepted")
+        return refs[0]
+
     def hash_input(self, p):
         """Fetch the assignment's one input, hash the verified bytes and delete them again.
 
         ConnectionLost is passed up so the attempt stays ready and is tried again.
         """
         from . import linux_inputs  # it imports this module
-        refs = p.get("inputs")
-        if (p.get("requires_root") or p.get("ui_exclusive") or p.get("args") != {}
-                or not isinstance(refs, list) or len(refs) != 1):
-            raise WorkerError("Exactly one input and no arguments are accepted")
+        ref = self._one_input(p)
         staging = self.j.path / "input-staging"
         shutil.rmtree(staging, ignore_errors=True)  # left by a killed process; one attempt runs at a time
         try:
-            path = linux_inputs.fetch_input(self.transport, refs[0], staging)
+            path = linux_inputs.fetch_input(self.transport, ref, staging)
             with path.open("rb") as stream:
                 digest = hashlib.sha256(stream.read()).hexdigest()
             return {"sha256": digest, "bytes": path.stat().st_size}
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def copy_input(self, p, job, n):
+        """Fetch the one input, upload it back as this attempt's output "copy" and return (result, artifacts).
+
+        A lost download is retried without limit like hash_input (the cancel check ends it). A lost upload is retried
+        at most MAX_UPLOAD_TRIES times in this process, because the coordinator can refuse an upload by closing the
+        socket, which looks the same; after that the job fails. The staged copy is always deleted.
+        """
+        from . import linux_inputs, linux_outputs  # they import this module
+        ref = self._one_input(p)
+        staging = self.j.path / "input-staging"
+        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            path = linux_inputs.fetch_input(self.transport, ref, staging)
+            data = path.read_bytes()
+            artifact = {"name": COPY_NAME, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            try:
+                linux_outputs.upload_output(self.transport, job, n, path, name=COPY_NAME)
+            except ConnectionLost:
+                tries = self.upload_losses[(job, n)] = self.upload_losses.get((job, n), 0) + 1
+                if tries >= MAX_UPLOAD_TRIES:
+                    raise WorkerError("Upload to the coordinator kept failing") from None
+                raise
+            self.upload_losses.pop((job, n), None)
+            return {"sha256": artifact["sha256"], "bytes": artifact["size"]}, [artifact]
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -475,6 +515,8 @@ class Worker:
                     result["result"] = self.infer(p, row["job"], row["n"])
                 elif p.get("op") == INPUT_OP and self.inputs:
                     result["result"] = self.hash_input(p)
+                elif p.get("op") == COPY_OP and self.outputs:
+                    result["result"], result["artifacts"] = self.copy_input(p, row["job"], row["n"])
                 else:
                     result["result"] = execute(p, self.workspace)
                 typ = "complete"
@@ -507,6 +549,8 @@ def main(argv=None):
     r.add_argument("--model-key-file", type=Path, help="file holding that server's API key")
     r.add_argument("--accept-inputs", action="store_true",
                    help="offer linux.hash_input, which downloads one job input from the coordinator")
+    r.add_argument("--accept-outputs", action="store_true",
+                   help="offer linux.copy_input, which downloads one job input and uploads it back as that job's result file")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     j = None
@@ -543,7 +587,7 @@ def main(argv=None):
                     model = local_inference.LocalModel(a.model_port, a.model, key)
                 except local_inference.InferenceError as e:
                     raise WorkerError(str(e)) from None
-            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model, a.accept_inputs)
+            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model, a.accept_inputs, a.accept_outputs)
             if model is not None:
                 print("Local inference offered with model " + model.model + " (checked once, at first connection).")
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
