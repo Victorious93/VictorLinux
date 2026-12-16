@@ -3,6 +3,8 @@ result file, against a real local coordinator (TLS + SQLite). Network faults are
 import hashlib
 import json
 import os
+from tempfile import TemporaryDirectory
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -110,6 +112,30 @@ class CopyInputTests(Base):
         self.tick()
         self.assertEqual(self.job(pid, "consume")["state"], "failed")
 
+    def test_cancel_after_download_stops_upload_and_clears_staging(self):
+        pid = self.submit({})
+        job_id = self.job(pid, "consume")["id"]
+        real = inputs.fetch_input
+
+        def download_then_cancel(*args, **kwargs):
+            path = real(*args, **kwargs)
+            self.svc.coord.cancel_job(job_id)
+            return path
+
+        with patch.object(inputs, "fetch_input", side_effect=download_then_cancel), \
+             patch.object(outputs, "upload_output") as upload:
+            self.linux.cycle()
+        upload.assert_not_called()
+        queued = [json.loads(r["body"])["type"] for r in self.j.db.execute("SELECT body FROM outgoing")]
+        self.assertEqual(queued.count("cancel_ack"), 1)
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        self.assertFalse((self.j.path / "input-staging").exists())
+        self.linux.exchange()
+        self.tick()
+        self.assertEqual(self.job(pid, "consume")["state"], "cancelled")
+        self.assertEqual(self.stored(job_id), [])
+
     def test_arguments_are_refused_without_downloading(self):
         pid = self.submit({"path": "x"})
         with patch.object(inputs, "fetch_input") as fetch:
@@ -128,6 +154,97 @@ class CopyInputTests(Base):
             self.finish(pid)
         up.assert_not_called()
         self.assertNotEqual(self.job(pid, "consume")["state"], "succeeded")
+
+
+class PreUploadDecisionTests(unittest.TestCase):
+    def test_upload_budget_survives_restart_and_expires_with_attempt(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        with TemporaryDirectory() as directory:
+            state = Path(directory) / "worker"
+            now = int(time.time() * 1000)
+            assignment = {"inputs": [{}], "args": {}, "op": lw.COPY_OP,
+                          "fence": 1, "lease_expires_ms": now + 60_000}
+
+            def stage(_transport, _ref, directory):
+                directory.mkdir()
+                file = directory / "synthetic"
+                file.write_bytes(b"fixture")
+                return file
+
+            with patch.object(inputs, "fetch_input", side_effect=stage) as fetch, \
+                 patch.object(outputs, "upload_output", side_effect=lw.ConnectionLost("cut")) as send:
+                for index in range(lw.MAX_UPLOAD_TRIES):
+                    journal = lw.Journal(state)
+                    try:
+                        worker = lw.Worker(journal, None, "fixture-device", outputs=True)
+                        if index == 0:
+                            with journal.db:
+                                journal.db.execute("INSERT INTO attempts VALUES (?,?,?,?)",
+                                                   ("fixture-job", 1, "ready", json.dumps(assignment)))
+                        with patch.object(worker, "exchange"):
+                            if index + 1 < lw.MAX_UPLOAD_TRIES:
+                                with self.assertRaises(lw.ConnectionLost):
+                                    worker.cycle()
+                            else:
+                                worker.cycle()
+                    finally:
+                        journal.close()
+                journal = lw.Journal(state)
+                try:
+                    worker = lw.Worker(journal, None, "fixture-device", outputs=True)
+                    with patch.object(worker, "exchange"):
+                        worker.cycle()
+                    self.assertEqual(send.call_count, lw.MAX_UPLOAD_TRIES)
+                    self.assertEqual(fetch.call_count, lw.MAX_UPLOAD_TRIES)
+                    queued = [json.loads(r["body"]) for r in journal.db.execute("SELECT body FROM outgoing")]
+                    self.assertEqual(len(queued), 1)
+                    self.assertEqual(queued[0]["type"], "fail")
+                    self.assertEqual(queued[0]["payload"]["side_effects"], "possible")
+                    self.assertEqual(journal.copy_upload_tries("fixture-job", 1), lw.MAX_UPLOAD_TRIES)
+                    with journal.db:
+                        journal.db.execute("UPDATE attempts SET status='done'")
+                    self.assertEqual(journal.prune(now + 60_001 + lw.RETAIN_MS), 1)
+                    self.assertEqual(journal.copy_upload_tries("fixture-job", 1), 0)
+                finally:
+                    journal.close()
+
+    def test_cancel_expiry_and_lost_exchange_stop_before_upload(self):
+        for outcome in ("cancelled", "expired", "offline"):
+            with self.subTest(outcome=outcome), TemporaryDirectory() as directory:
+                journal = lw.Journal(Path(directory) / "worker")
+                try:
+                    worker = lw.Worker(journal, None, "fixture-device", outputs=True)
+                    now = int(time.time() * 1000)
+                    assignment = {"inputs": [{}], "args": {}, "lease_expires_ms": now + 10_000}
+                    if outcome == "expired":
+                        assignment["deadline_ms"] = now - 1
+                    with journal.db:
+                        journal.db.execute("INSERT INTO attempts VALUES (?,?,?,?)",
+                                           ("fixture-job", 1, "ready", json.dumps(assignment)))
+
+                    def stage(_transport, _ref, directory):
+                        directory.mkdir()
+                        file = directory / "synthetic"
+                        file.write_bytes(b"fixture")
+                        return file
+
+                    def exchange():
+                        if outcome == "offline":
+                            raise lw.ConnectionLost("fixture connection lost")
+                        if outcome == "cancelled":
+                            with journal.db:
+                                journal.db.execute("UPDATE attempts SET status='cancelled'")
+
+                    with patch.object(inputs, "fetch_input", side_effect=stage), \
+                         patch.object(worker, "exchange", side_effect=exchange) as refresh, \
+                         patch.object(outputs, "upload_output") as send:
+                        with self.assertRaises(lw.WorkerError):
+                            worker.copy_input(assignment, "fixture-job", 1)
+                    refresh.assert_called_once()
+                    send.assert_not_called()
+                    self.assertFalse((journal.path / "input-staging").exists())
+                finally:
+                    journal.close()
 
 
 if __name__ == "__main__":
