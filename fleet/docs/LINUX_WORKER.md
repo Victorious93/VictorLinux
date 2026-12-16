@@ -89,3 +89,7 @@ VICTOR_LLAMA_TEST_PORT=18391 python3 -m unittest discover -s fleet/tests -p 'tes
 ```
 
 The model's output is noise, so this checks the protocol only, not quality, speed or GPU backends. The cancel and deadline tests expect generation of 400 tokens to take more than about 0.2 s.
+
+## Owner-selected checksum handoff
+
+On the local coordinator, use `victor-fleet workflow checksum --file /path/to/synthetic.txt --device DEVICE_ID` for one explicitly selected regular file of at most 1 MiB and one paired Linux worker opted in with `--accept-inputs`. This command proposes a plan even if global auto-approval is enabled. Review and approve it locally using the existing `victor-fleet review` and `victor-fleet approve` commands. The coordinator checks the selected bytes again at approval time and refuses input that changed. Only the named worker receives the artifact reference and temporary bytes; its assignment contains no original source path. Use disposable synthetic files until the named physical worker has been independently tested. The proposal gateway cannot stage the file or exercise this owner operation.
