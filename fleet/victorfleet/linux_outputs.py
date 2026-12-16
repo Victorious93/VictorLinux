@@ -31,6 +31,9 @@ def upload_output(transport, job_id, attempt, path, name=None, max_bytes=MAX_OUT
     """
     if not isinstance(job_id, str) or not ID_RE.fullmatch(job_id) or type(attempt) is not int or attempt < 1:
         raise WorkerError("Invalid job or attempt")
+    # This override may only lower the worker's fixed read limit.
+    if type(max_bytes) is not int or not 0 <= max_bytes <= MAX_OUTPUT:
+        raise WorkerError("Invalid output size limit")
     name = os.path.basename(os.fspath(path)) if name is None else name
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
