@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import socket
+import queue
 import sys
 import tempfile
 import threading
@@ -33,7 +34,7 @@ def issue(service, work, listener, name, sdk):
     }
 
 
-def exercise(service, call, plan, claude, work, env, owner_a):
+def exercise(service, call, plan, claude, work, env, owner_a, rejections):
     coord = service.coord
     store = service.store
     worker = {"id": "fixture-worker"}
@@ -57,9 +58,16 @@ def exercise(service, call, plan, claude, work, env, owner_a):
 
     foreign = call_claude(claude, work / "claude-foreign", env, sys.executable,
                           "get_proposal_status", {"plan_id": plan})
-    if (foreign.get("is_error") is not True or
-            "Coordinator rejected request: HTTP 404" not in json.dumps(foreign.get("content"))):
-        raise RuntimeError("Claude did not observe the gateway reject cross-client status")
+    try:
+        rejected = rejections.get_nowait()
+    except queue.Empty as exc:
+        raise RuntimeError("Claude did not reach the coordinator's status rejection") from exc
+    if rejected != (f"/v1/client/plans/{plan}", "unknown_job"):
+        raise RuntimeError(f"The coordinator rejected the wrong request type: {rejected[1]}")
+    content = json.dumps(foreign.get("content"))
+    if (foreign.get("is_error") is not True and "<tool_use_error>" not in content
+            and "Coordinator rejected request: HTTP 404" not in content):
+        raise RuntimeError("Claude did not receive a tool error for denied cross-client status")
 
     coord.approve_plan(plan)
     coord.tick()
@@ -113,7 +121,15 @@ def main():
         work = Path(temp)
         service = FleetService(work / "fleet", {"port": 0, "plan_approval": True})
         try:
-            handler = type("SyntheticHandler", (WorkerHandler,), {"service": service})
+            rejections = queue.SimpleQueue()
+
+            class SyntheticHandler(WorkerHandler):
+                def _err(self, error):
+                    rejections.put((self.path, error.code))
+                    super()._err(error)
+
+            SyntheticHandler.service = service
+            handler = SyntheticHandler
             with ThreadedHTTPS(("127.0.0.1", 0), handler) as listener:
                 tls_per_connection(listener, server_context(service.crt, service.key))
                 thread = threading.Thread(target=listener.serve_forever, daemon=True)
@@ -132,7 +148,7 @@ def main():
                     )
                     check_catalog(codex, codex_work, config, env_a, invoke=True,
                                   acceptance=lambda call, plan: exercise(
-                                      service, call, plan, claude, work, env_b, owner_a))
+                                      service, call, plan, claude, work, env_b, owner_a, rejections))
                 finally:
                     listener.shutdown()
                     thread.join(timeout=5)
