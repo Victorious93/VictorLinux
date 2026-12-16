@@ -217,8 +217,9 @@ def test_write_ledger_leaves_an_existing_directory_alone(tmp_path):
 
 
 def test_nft_namespace_records_outbound_and_skips_loopback():
-    if shutil.which("nft") is None or shutil.which("unshare") is None:
-        pytest.skip("nft or unshare is not installed")
+    missing = [tool for tool in ("nft", "unshare", "ip", "sudo") if shutil.which(tool) is None]
+    if missing:
+        pytest.skip(", ".join(missing) + " not installed")
     # sudo drops the environment, so the probe flag is an argument, not a variable.
     result = subprocess.run(["sudo", "-n", "unshare", "--net", sys.executable, __file__, "--probe", str(CONF)],
                             capture_output=True, text=True, timeout=40)

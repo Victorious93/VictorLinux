@@ -1,5 +1,6 @@
 """SSH bug fixes: option-prefixed authorized_keys lines (Arch), keys persisted on storage (both), Tk SSH controls (Debian)."""
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -13,6 +14,8 @@ DEB = ROOT / "debian-edition/config/includes.chroot_after_packages"
 
 @pytest.fixture(scope="module")
 def pubkey(tmp_path_factory):
+    if shutil.which("ssh-keygen") is None:
+        pytest.skip("ssh-keygen is not installed")
     d = tmp_path_factory.mktemp("k")
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "owner@test", "-f", str(d / "id")], check=True)
     return (d / "id.pub").read_text().strip()
