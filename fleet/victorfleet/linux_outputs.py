@@ -1,6 +1,6 @@
 """Upload one result file from a Linux worker to the coordinator for its current attempt.
 
-First slice: a standalone client. It is NOT wired into the worker and no operation produces an output yet.
+The opt-in linux.copy_input worker operation uses this helper after refreshing its attempt; other worker operations do not upload.
 The coordinator decides whether the attempt is still current (stale, cancelled or foreign attempts get a 4xx);
 this module only makes sure a local file is read safely, hashed from the exact bytes sent, and that the
 coordinator's answer agrees with what was sent.
