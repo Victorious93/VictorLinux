@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +12,9 @@ from test_fleet import Base
 from victorfleet import linux_inputs as inputs
 from victorfleet import linux_worker as lw
 from victorfleet import workflows
+from victorfleet.protocol import envelope
+from victorfleet.scheduler import Coordinator
+from victorfleet.store import Store
 
 DATA = b"PHONE-A-RESULT" * 20000  # several read chunks
 
@@ -233,6 +237,71 @@ class HashInputTests(Base):
     def test_not_offered_without_the_opt_in(self):
         self.assertNotIn(lw.INPUT_OP, lw.capabilities()["operations"])
         self.assertIn(lw.INPUT_OP, lw.capabilities(inputs=True)["operations"])
+
+
+class ChecksumReceiptTests(unittest.TestCase):
+    def test_coordinator_matches_report_to_approved_artifact(self):
+        sha = hashlib.sha256(DATA).hexdigest()
+        for result, missing, expected in (
+            ({"sha256": sha, "bytes": len(DATA)}, False, "succeeded"),
+            ({"sha256": "0" * 64, "bytes": len(DATA)}, False, "failed"),
+            ({"sha256": sha, "bytes": len(DATA) + 1}, False, "failed"),
+            ({"sha256": sha, "bytes": len(DATA), "extra": "private fixture"}, False, "failed"),
+            ({"sha256": sha, "bytes": len(DATA)}, True, "failed"),
+        ):
+            with self.subTest(result=result, missing=missing), tempfile.TemporaryDirectory() as tmp:
+                store = Store(tmp)
+                try:
+                    coord = Coordinator(store, {"plan_approval": True})
+                    worker = {"id": "fixture-worker"}
+
+                    def receive(kind, payload):
+                        return coord.handle(worker, envelope(kind, worker["id"], "coordinator", payload))
+
+                    with store.tx() as db:
+                        db.execute("INSERT INTO devices(id,name,pubkey_pem,key_fpr,token_hash,created_ms) "
+                                   "VALUES(?,?,?,?,?,?)",
+                                   (worker["id"], "Fixture", "fixture-key", "fixture-pin", "fixture-token",
+                                    coord.now()))
+                    receive("hello", {"capabilities": lw.capabilities(inputs=True),
+                                      "app_version": "fixture-1", "running": []})
+
+                    def stage(owner_coord, job):
+                        workflows._put_artifact(owner_coord, job["id"], "output", DATA)
+                        return {}
+
+                    coord.local_handlers["coordinator.fixture"] = stage
+                    spec = workflows.handoff_plan("coordinator.fixture", {}, lw.INPUT_OP, {})
+                    plan = coord.submit_plan(spec, auto_approve=False)
+                    coord.tick()
+                    self.assertEqual(coord.drain(worker["id"]), [])
+                    coord.approve_plan(plan)
+                    coord.tick()
+                    messages = coord.drain(worker["id"])
+                    assignments = [m["payload"] for m in messages if m["type"] == "assignment"]
+                    self.assertEqual(len(assignments), 1)
+                    assigned = assignments[0]
+                    self.assertEqual(assigned["inputs"][0]["sha256"], sha)
+                    self.assertEqual(assigned["inputs"][0]["size"], len(DATA))
+                    ids = {"job_id": assigned["job_id"], "attempt": assigned["attempt"]}
+                    receive("ack", ids)
+                    if missing:
+                        with store.tx() as db:
+                            db.execute("DELETE FROM artifacts WHERE id=?", (assigned["inputs"][0]["artifact_id"],))
+                    receive("complete", dict(ids, result=result))
+                    row = store.one("SELECT state,result_json,error_json FROM jobs WHERE id=?", (ids["job_id"],))
+                    self.assertEqual(row["state"], expected)
+                    if expected == "succeeded":
+                        self.assertEqual(json.loads(row["result_json"]), result)
+                    else:
+                        self.assertIsNone(row["result_json"])
+                        self.assertEqual(json.loads(row["error_json"])["message"],
+                                         "Checksum receipt did not match the assigned artifact")
+                        self.assertNotIn("private fixture", row["error_json"])
+                    attempt = store.one("SELECT n,state FROM attempts WHERE job_id=?", (ids["job_id"],))
+                    self.assertEqual(dict(attempt), {"n": 1, "state": "done"})
+                finally:
+                    store.close()
 
 
 if __name__ == "__main__":
