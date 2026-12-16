@@ -1,4 +1,5 @@
 """Gateway integration tests against the real coordinator TLS/SQLite boundary."""
+import hashlib
 import json
 import os
 import tempfile
@@ -10,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from victorfleet.agent_gateway import GatewayError, ProposalClient, load_credential, build_server
 from victorfleet.server import FleetService
 from victorfleet.cli import UnixConn
+from victorfleet.client_api import ClientAPI
+from victorfleet.protocol import ProtocolError, envelope
+from victorfleet.scheduler import Coordinator
+from victorfleet.store import Store, sha256_hex
 
 
 class GatewayIntegration(unittest.TestCase):
@@ -129,6 +134,88 @@ class GatewayIntegration(unittest.TestCase):
             self.assertFalse(withdrawn.is_error)
             self.assertEqual(withdrawn.structured_content["state"], "cancelled")
         asyncio.run(check())
+
+
+class HarnessLifecycle(unittest.TestCase):
+    def test_two_scoped_clients_and_one_owner_approved_checksum(self):
+        # Real scheduler and SQLite state; synthetic worker and in-process client
+        # calls. Companion tests cover TLS and stdio separately.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = Store(tmp.name)
+        self.addCleanup(store.close)
+        coord = Coordinator(store, {"plan_approval": True})
+        api = ClientAPI(store, coord)
+        owner_a, owner_b = (api.create({"name": name, "project": "fixture",
+                                        "operations": ["hash_files"]})
+                            for name in ("agent-a", "agent-b"))
+        first, second = (sha256_hex(client["credential"]) for client in (owner_a, owner_b))
+        worker = {"id": "fixture-worker"}
+        with store.tx() as db:
+            db.execute("INSERT INTO devices(id,name,pubkey_pem,key_fpr,token_hash,created_ms) "
+                       "VALUES(?,?,?,?,?,?)",
+                       (worker["id"], "Fixture", "fixture-key", "fixture-pin", "fixture-token", coord.now()))
+
+        def receive(kind, payload):
+            return coord.handle(worker, envelope(kind, worker["id"], "coordinator", payload))
+
+        receive("hello", {"capabilities": {
+            "operations": {"hash_files": {"available": True, "granted": True}},
+            "root": {"available": False, "granted": False},
+            "device_state": {"battery_percent": 80, "charging": True, "thermal": "none",
+                             "free_storage_bytes": 1 << 30},
+            "max_concurrent": 1,
+        }, "app_version": "fixture-1", "running": []})
+        req = {"project": "fixture", "request_id": "checksum-1", "spec": {
+            "title": "Checksum fixture", "jobs": [{"key": "hash", "op": "hash_files"}],
+        }}
+        proposed = api.submit(first, req)
+        plan = proposed["plan"]
+        self.assertEqual(proposed["state"], "proposed")
+        self.assertEqual(api.submit(first, req)["plan"], plan)
+        with self.assertRaises(ProtocolError) as foreign:
+            api.status(second, plan)
+        self.assertEqual(foreign.exception.code, "unknown_job")
+        coord.tick()
+        self.assertEqual(coord.drain(worker["id"]), [])
+
+        coord.approve_plan(plan)
+        coord.tick()
+        messages = coord.drain(worker["id"])
+        assignments = [m for m in messages if m["type"] == "assignment"]
+        self.assertEqual(len(assignments), 1)
+        assignment = assignments[0]["payload"]
+        coord.ack_outbox(worker["id"], [m["msg_id"] for m in messages])
+        ids = {"job_id": assignment["job_id"], "attempt": assignment["attempt"]}
+        self.assertEqual(ids, {"job_id": f"{plan}.hash", "attempt": 1})
+        receive("ack", ids)
+        fixture = Path(tmp.name) / "synthetic.txt"
+        fixture.write_bytes(b"victor-harness-fixture\n")
+        digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+        receive("complete", dict(ids, result={"sha256": digest}))
+        coord.tick()
+        self.assertFalse(any(m["type"] == "assignment" for m in coord.drain(worker["id"])))
+
+        result = api.status(first, plan)
+        self.assertEqual(result["jobs"], [
+            {"id": ids["job_id"], "op": "hash_files", "state": "succeeded", "attempts": 1},
+        ])
+        self.assertNotIn(digest, json.dumps(result))
+        owner_record = store.one("SELECT result_json FROM jobs WHERE id=?", (ids["job_id"],))
+        self.assertEqual(json.loads(owner_record["result_json"]), {
+            "sha256": "b8be48a3ff1b37225663661cea997389d062757a48949ca44eafaa2610d83718",
+        })
+        api.revoke(owner_a["client_id"])
+        for call in (lambda: api.status(first, plan),
+                     lambda: api.submit(first, dict(req, request_id="new-checksum"))):
+            with self.assertRaises(ProtocolError) as revoked:
+                call()
+            self.assertEqual(revoked.exception.code, "unauthorized")
+        second_plan = api.submit(second, req)
+        self.assertEqual(second_plan["state"], "proposed")
+        self.assertNotEqual(second_plan["plan"], plan)
+        coord.tick()
+        self.assertFalse(any(m["type"] == "assignment" for m in coord.drain(worker["id"])))
 
 
 if __name__ == "__main__":
