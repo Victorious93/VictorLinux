@@ -12,6 +12,7 @@ from unittest.mock import patch
 from test_fleet import Base
 from victorfleet import linux_resources as lr
 from victorfleet import linux_worker as lw
+from victorfleet.server import FleetService
 
 GIB = 1 << 30
 
@@ -115,6 +116,31 @@ class MixedLinuxFleet(Base):
         for _ in range(5):
             self.cycle("small")
         self.assertEqual(self.job(job, "run")["state"], "succeeded")
+
+    def test_queued_job_survives_a_coordinator_restart_and_runs_once_on_the_worker_that_fits(self):
+        small, large = (self.workers[n].device for n in ("small", "large"))
+        big = self.submit(6)  # queued, not yet placed
+        self.assertEqual(self.job(big, "run")["state"], "queued")
+        fp = self.svc.fingerprint
+        self.svc.stop()
+        self.svc = FleetService(self.dir, {"port": 0, "plan_approval": False}).start()  # same state directory
+        self.assertEqual(self.svc.fingerprint, fp)
+        self.url = f"https://127.0.0.1:{self.svc.port}"
+        for name, w in self.workers.items():  # the workers keep their enrollment and pin; only the port changed
+            w.transport = lw.Transport(self.url, fp, w.j.identity()["credential"])
+        self.assertEqual(self.job(big, "run")["state"], "queued")
+        for name in ("small", "large"):
+            self.cycle(name)  # fresh heartbeats with their budgets
+        self.svc.coord.tick()
+        self.assertEqual(self.device_of(big), large)
+        for _ in range(5):
+            self.cycle("large")
+            self.cycle("small")
+        self.assertEqual(self.job(big, "run")["state"], "succeeded")
+        self.assertEqual(json.loads(self.job(big, "run")["result_json"])["output"], "ok")
+        rows = self.svc.store.q("SELECT device_id FROM attempts WHERE job_id=?", (f"{big}.run",))
+        self.assertEqual([r["device_id"] for r in rows], [large])  # one attempt, never on the 3 GiB worker
+        self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE device_id=?", (small,)))
 
 
 if __name__ == "__main__":
