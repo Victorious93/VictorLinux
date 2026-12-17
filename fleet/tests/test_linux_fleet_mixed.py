@@ -1,0 +1,121 @@
+"""Two real Linux Workers with different AI budgets enrolled on one real local coordinator (TLS + SQLite): placement by
+budget and by capacity, concurrent jobs on distinct workers, a revoked worker, and an offline/online transition.
+/proc/meminfo is patched per exchange and the model is a fake object, so this checks the wire and the scheduler, not real
+memory or a real llama-server, and not a real network fault (offline is simulated by advancing the coordinator clock).
+Every worker runs one job at a time (max_concurrent 1), so these tests do not exercise overcommit inside one worker."""
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from test_fleet import Base
+from victorfleet import linux_resources as lr
+from victorfleet import linux_worker as lw
+
+GIB = 1 << 30
+
+
+class Model:
+    model = "victor-local"
+
+    def available(self):
+        pass
+
+    def complete(self, prompt, max_tokens, seconds, cancelled):
+        return lw.local_inference.InferenceResult("ok", "stop", self.model)
+
+
+class MixedLinuxFleet(Base):
+    def setUp(self):
+        super().setUp()
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        self.url = f"https://127.0.0.1:{self.svc.port}"
+        self.workers = {}
+        self.avail = {}
+        self.add("small", 4)   # 4 GiB available - 1 GiB headroom = 3 GiB AI budget
+        self.add("large", 8)   # 7 GiB AI budget
+
+    def add(self, name, avail_gib):
+        j = lw.Journal(Path(self.dir) / name)
+        self.addCleanup(j.close)
+        device = lw.enroll(j, self.url, self.svc.fingerprint, name, self.svc.pairing_payload()["pairing_secret"])
+        w = lw.Worker(j, lw.Transport(self.url, self.svc.fingerprint, j.identity()["credential"]), device, model=Model())
+        self.workers[name] = w
+        self.avail[name] = avail_gib
+        self.cycle(name)
+
+    def cycle(self, name):
+        gib = self.avail[name]
+        with patch.object(lr, "read_meminfo", lambda: {"MemTotal": 16 * GIB, "MemAvailable": gib * GIB}):
+            self.workers[name].cycle()
+
+    def submit(self, need_gib):
+        return self.plan([{"key": "run", "op": lw.INFERENCE_OP,
+                           "args": {"model_id": "victor-local", "prompt": "hi", "estimated_bytes": need_gib * GIB}}],
+                         auto_approve=True)
+
+    def device_of(self, pid):
+        row = self.svc.store.one("SELECT device_id FROM attempts WHERE job_id=?", (f"{pid}.run",))
+        return row["device_id"] if row else None
+
+    def test_budget_and_capacity_place_concurrent_jobs_on_distinct_workers(self):
+        small, large = (self.workers[n].device for n in ("small", "large"))
+        big = self.submit(6)
+        self.tick()
+        self.assertEqual(self.device_of(big), large)  # only the 7 GiB worker can hold it
+        mid = self.submit(1)
+        self.tick()
+        self.assertEqual(self.device_of(mid), small)  # large is at capacity, so the other worker takes it
+        third = self.submit(1)
+        self.tick()
+        self.assertEqual(self.job(third, "run")["state"], "queued")  # both workers hold a job
+        self.assertIsNone(self.device_of(third))
+        # The small worker finishes its job; its freed slot takes the queued one while large still holds `big`.
+        for _ in range(5):
+            self.cycle("small")
+            if self.job(mid, "run")["state"] == "succeeded":
+                break
+        self.assertEqual(self.job(mid, "run")["state"], "succeeded")
+        self.assertEqual(self.job(big, "run")["state"], "assigned")
+        self.tick()
+        self.assertEqual(self.device_of(third), small)
+        for _ in range(5):
+            self.cycle("large")
+            self.cycle("small")
+        for pid in (big, mid, third):
+            self.assertEqual(self.job(pid, "run")["state"], "succeeded")
+            self.assertEqual(json.loads(self.job(pid, "run")["result_json"])["output"], "ok")
+
+    def test_revoked_worker_gets_nothing_and_a_job_only_it_could_hold_stays_queued(self):
+        small, large = (self.workers[n].device for n in ("small", "large"))
+        self.svc.coord.revoke_device(large)
+        with self.assertRaises(lw.WorkerError):
+            self.cycle("large")
+        big = self.submit(6)
+        fits = self.submit(1)
+        self.tick()
+        self.assertEqual(self.job(big, "run")["state"], "queued")
+        self.assertIsNone(self.device_of(big))
+        self.assertEqual(self.device_of(fits), small)
+        self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE device_id=?", (large,)))
+
+    def test_offline_worker_is_skipped_until_its_next_exchange(self):
+        small = self.workers["small"].device
+        self.svc.coord.revoke_device(self.workers["large"].device)
+        self.tick(advance=60)  # past offline_after_s (45): no heartbeat from `small` for 60 s
+        job = self.submit(1)
+        self.tick()
+        self.assertEqual(self.job(job, "run")["state"], "queued")
+        self.assertIsNone(self.device_of(job))
+        self.cycle("small")  # a real exchange marks it online again
+        self.tick()
+        self.assertEqual(self.device_of(job), small)
+        for _ in range(5):
+            self.cycle("small")
+        self.assertEqual(self.job(job, "run")["state"], "succeeded")
+
+
+if __name__ == "__main__":
+    unittest.main()
