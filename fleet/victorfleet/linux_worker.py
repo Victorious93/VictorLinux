@@ -9,6 +9,7 @@ import http.client
 import ipaddress
 import json
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -49,6 +50,39 @@ class WorkerError(RuntimeError):
 
 class ConnectionLost(WorkerError):
     pass
+
+
+class Backoff:
+    """Delay before the next attempt after the coordinator could not be reached: base, doubling up to cap, each
+    reduced by up to `jitter` (a fraction) so several workers do not retry in step. The delay never exceeds cap
+    and is never below base * (1 - jitter). A successful cycle starts again from base. Local timing only; it
+    changes no protocol message and no journal state."""
+
+    def __init__(self, base=5.0, cap=300.0, jitter=0.2, rand=random.random):
+        if not (0 < base <= cap) or not (0 <= jitter < 1):
+            raise ValueError("backoff needs 0 < base <= cap and 0 <= jitter < 1")
+        self.base, self.cap, self.jitter, self.rand, self.failures = base, cap, jitter, rand, 0
+
+    def failure(self):
+        delay = min(self.cap, self.base * (2 ** min(self.failures, 30)))
+        self.failures += 1
+        return delay * (1 - self.jitter * self.rand())
+
+    def success(self):
+        self.failures = 0
+
+
+def run_forever(w, sleep=time.sleep, backoff=None, keep_going=lambda: True):
+    """The foreground worker loop. An unreachable coordinator is retried with backoff; every other error
+    (revoked, pin mismatch, journal trouble) still ends the loop, exactly as before."""
+    backoff = backoff or Backoff()
+    while keep_going():
+        try:
+            w.cycle()
+        except ConnectionLost:
+            sleep(backoff.failure())
+        else:
+            backoff.success()
 
 class Fatal(Exception):
     """A fatal coordinator error seen during a generation; it stops the worker, not just the job."""
@@ -668,11 +702,7 @@ def main(argv=None):
             if model is not None:
                 print("Local inference offered with model " + model.model + " (checked once, at first connection).")
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
-            while True:
-                try:
-                    w.cycle()
-                except ConnectionLost:
-                    time.sleep(5)
+            run_forever(w)
         return 0
     except KeyboardInterrupt:
         return 0
