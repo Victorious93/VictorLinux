@@ -1,0 +1,35 @@
+# OPT-IN template for the foreground Linux worker as a systemd USER service.
+# fleet/install.sh does not install, link or enable this file, and the worker still never starts by itself.
+# The owner copies it to ~/.config/systemd/user/ and runs `systemctl --user enable --now victor-linux-worker`
+# only after `victor-linux-worker enroll` was done by hand with a fingerprint read on the primary PC.
+# It runs the plain read-only worker. Inference, --accept-inputs, --accept-outputs and --workspace are separate
+# owner decisions: add them to ExecStart yourself, one at a time. See fleet/docs/LINUX_WORKER.md.
+[Unit]
+Description=VictorLinux Linux worker (opt-in, owner-enrolled, read-only operations)
+After=network-online.target
+Wants=network-online.target
+# Stop retrying a crash loop; the worker already backs off while the coordinator is unreachable.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/victor-linux-worker run
+# Exit status 2 is the worker refusing to continue (not enrolled, revoked, certificate pin mismatch,
+# journal or storage trouble). Never restart on that: the owner has to look. Other failures restart after 30 s.
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+# A user unit starts only when the owner enables it; this does not make it a system or boot-time service.
+WantedBy=default.target
