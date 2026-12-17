@@ -1324,6 +1324,43 @@ class LinuxJournalSafetyTests(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             lw.Journal(state)
 
+    def test_run_with_lost_journal_requires_enrollment_without_contacting_coordinator(self):
+        import contextlib
+        import io
+
+        state = self.root / "linux-worker"
+        original = lw.Journal(state)
+        try:
+            original.put({"device_id": "fixture-device", "credential": "synthetic-not-a-token"})
+            with original.db:
+                original.queue("fixture-device", "complete", {"job_id": "fixture-hash", "attempt": 1,
+                    "result": {"bytes": 3, "sha256": hashlib.sha256(b"abc").hexdigest()}})
+        finally:
+            original.close()
+        # Simulate missing media; retain the old fixture so this test does not destroy evidence.
+        saved = state.rename(self.root / "saved-fixture")
+        error = io.StringIO()
+        with patch.object(lw.persistence, "resolve", return_value={"durable": True, "path": str(self.root)}), \
+                patch.object(lw.os, "geteuid", return_value=1000), \
+                patch.object(lw.os, "umask"), patch.object(lw, "Transport") as transport, \
+                patch.object(lw, "enroll") as enroll, contextlib.redirect_stderr(error):
+            self.assertEqual(lw.main(["run"]), 2)
+        self.assertIn("Enroll a non-revoked worker first", error.getvalue())
+        transport.assert_not_called()
+        enroll.assert_not_called()
+
+        fresh = lw.Journal(state)
+        try:
+            self.assertEqual(fresh.identity(), {})
+            self.assertEqual(fresh.db.execute("SELECT COUNT(*) FROM outgoing").fetchone()[0], 0)
+        finally:
+            fresh.close()
+        parked = lw.Journal(saved)
+        try:
+            self.assertEqual(parked.db.execute("SELECT COUNT(*) FROM outgoing").fetchone()[0], 1)
+        finally:
+            parked.close()
+
     def test_identity_survives_close_and_reopen(self):
         j = lw.Journal(self.root / "j")
         j.put({"device_id": "dev-1", "k2": "v2"})
