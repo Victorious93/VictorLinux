@@ -527,6 +527,34 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
         self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
 
+    def test_storage_full_while_recording_an_assignment_acks_nothing_then_runs_once_after_recovery(self):
+        import sqlite3
+        w = self.worker("fullrecv")
+        w.cycle()
+        db = w.j.db
+        # A full disk at the moment the assignment would be stored in the journal.
+        db.execute("CREATE TEMP TRIGGER fullrecv BEFORE INSERT ON attempts "
+                   "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "hash", "op": "linux.hash_text", "args": {"text": "abc"}}]}, auto_approve=True)
+        with self.assertRaises(sqlite3.Error):
+            for _ in range(5):
+                w.cycle()
+        # Nothing was half-recorded: no attempt, no inbox entry (so the coordinator is not told it
+        # was received) and no ack or result queued, and the job did not run.
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM incoming").fetchone()[0], 0)
+        queued = [json.loads(r["body"])["type"] for r in db.execute("SELECT body FROM outgoing")]
+        self.assertFalse({"ack", "complete", "fail"} & set(queued))
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+        db.execute("DROP TRIGGER fullrecv")
+        for _ in range(8):
+            w.cycle()
+            if self.job(pid, "hash")["state"] == "succeeded":
+                break
+        self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
     def test_impostor_coordinator_gets_neither_credential_nor_result(self):
         w = self.worker("pinned")
         w.cycle()
