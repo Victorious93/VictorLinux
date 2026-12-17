@@ -134,6 +134,7 @@ class Journal:
     def __init__(self, path):
         self.path = private_directory(path)
         self.lock = os.open(self.path / "worker.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        self.db = None
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for name in ("worker.db", "worker.db-wal", "worker.db-shm", "device.pem"):
@@ -158,7 +159,14 @@ class Journal:
             """)
             self.prune(int(time.time() * 1000))
         except BaseException:
-            os.close(self.lock)
+            try:
+                if self.db is not None:
+                    self.db.close()
+            except sqlite3.Error:
+                # Preserve the original startup error.
+                pass
+            finally:
+                os.close(self.lock)
             raise
 
     def prune(self, now_ms):

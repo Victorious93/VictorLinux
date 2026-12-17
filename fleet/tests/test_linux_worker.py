@@ -1295,6 +1295,35 @@ class LinuxJournalSafetyTests(unittest.TestCase):
         with self.assertRaises(lw.WorkerError):
             lw.Journal(self.root / "j")
 
+    def test_corrupt_database_is_preserved_and_failed_open_closes_connection(self):
+        import sqlite3
+        state = self.root / "j"
+        lw.Journal(state).close()
+        db = state / "worker.db"
+        corrupt = b"not a SQLite worker journal" * 64
+        db.write_bytes(corrupt)
+        opened = []
+        real_connect = sqlite3.connect
+
+        def open_database(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            opened.append(conn)
+            self.addCleanup(conn.close)
+            return conn
+
+        with patch.object(lw.sqlite3, "connect", side_effect=open_database):
+            with self.assertRaises(sqlite3.DatabaseError):
+                lw.Journal(state)
+
+        self.assertEqual(db.read_bytes(), corrupt)
+        self.assertEqual(len(opened), 1)
+        with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+            opened[0].execute("SELECT 1")
+
+        # Refuse the same journal again, rather than retaining the process lock or resetting it.
+        with self.assertRaises(sqlite3.DatabaseError):
+            lw.Journal(state)
+
     def test_identity_survives_close_and_reopen(self):
         j = lw.Journal(self.root / "j")
         j.put({"device_id": "dev-1", "k2": "v2"})
