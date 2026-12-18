@@ -41,7 +41,8 @@ The step-by-step script to run on a real PC and phones is [docs/FLEET_ACCEPTANCE
 - [ ] Validate Control Center's fleet UI on the actual Arch/Debian editions, including phone readiness, running sessions, error/retry state, approval, cancel and output/exit status.
 - [ ] Add any missing UI affordances only after the above hardware test identifies the gap; keep CLI as the authoritative debug path.
 - [ ] Test USB boot on intended flash/phone-as-USB target and SSD/HDD persistence. A green ISO workflow is not proof of a bootable device on target PCs.
-- [ ] Add an explicitly reviewed, schema-validated route for VictorTasker workflows if required. VictorLinux owns fleet scheduling; Android's WorkManager currently provides local **review reminders**, not unattended shell execution.
+- [x] Add an explicitly reviewed, schema-validated route for VictorTasker workflows. `victor-fleet workflow tasker` (see [FLEET.md](FLEET.md#built-in-workflows)); simulated phones only. VictorLinux owns fleet scheduling; Android's WorkManager provides local **review reminders**, not unattended shell execution.
+- [ ] Run one VictorTasker request against a real phone: offered workflow, the owner's approval on the phone, a decline, the route turned off, and a workflow longer than the lease while the phone keeps sending heartbeats.
 - [ ] Keep optional mesh/VPN, RustDeskV, phone control, microphones and AI execution separately permissioned. Never silently widen shell/root permissions through discovery or retries.
 
 ## Dependencies and merge rules
