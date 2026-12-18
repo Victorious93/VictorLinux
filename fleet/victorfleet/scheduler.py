@@ -7,6 +7,7 @@ parked in `needs_review` instead of being replayed.
 import json, sqlite3, threading, time
 from .model_link import allow as model_link_allow
 from .vos_resources import inference_eligible, is_inference_op, placement_key
+from .workflows import TASKER_OP, check_tasker_args
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
 
@@ -28,6 +29,10 @@ DEFAULTS = {
 JOB_KEYS = {"key", "op", "args", "deps", "priority", "deadline_s", "device", "requires_root", "ui_exclusive",
             "idempotent", "max_attempts", "inputs", "min_battery", "min_free_bytes"}
 LOCAL_PREFIX = "coordinator."
+# Operations whose phone-side contract is to ask the owner during the job itself (and report it with
+# `owner_interaction_required`). For these the flag is the expected path, not a reason to hold the job back;
+# the attempt shows `awaiting_approval` while the phone waits and heartbeats keep its lease.
+OWNER_APPROVES_DURING_JOB = frozenset({TASKER_OP})
 
 
 class Coordinator:
@@ -87,6 +92,13 @@ class Coordinator:
                     raise ProtocolError("bad_request", f"job {k}: {b} must be boolean")
             if j.get("requires_root") and op.startswith(LOCAL_PREFIX):
                 raise ProtocolError("bad_request", f"job {k}: coordinator jobs cannot require device root")
+            if op == TASKER_OP:
+                try:
+                    check_tasker_args(args)
+                except ValueError as e:
+                    raise ProtocolError("bad_request", f"job {k}: {e}") from None
+                if not isinstance(j.get("device"), str) or not ID_RE.fullmatch(j["device"]):
+                    raise ProtocolError("bad_request", f"job {k}: {TASKER_OP} must name the phone that offered the workflow")
             norm.append({"key": k, "op": op, "args": args, "deps": list(deps), "priority": pr, "max_attempts": ma,
                          "deadline_s": dl, "device": j.get("device"), "requires_root": bool(j.get("requires_root")),
                          "ui_exclusive": bool(j.get("ui_exclusive")), "idempotent": bool(j.get("idempotent")),
@@ -211,7 +223,7 @@ class Coordinator:
             return False, "operation unsupported or executor unavailable"
         if not o.get("granted", True):
             return False, "permission not granted"
-        if o.get("owner_interaction_required") and not probe:
+        if o.get("owner_interaction_required") and not probe and j["op"] not in OWNER_APPROVES_DURING_JOB:
             return False, "owner interaction required on device"
         if j["requires_root"]:
             r = caps.get("root", {})

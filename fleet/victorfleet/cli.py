@@ -363,6 +363,9 @@ def main(argv=None):
     ak = wsp.add_parser("apk-test"); ak.add_argument("--root", required=True); ak.add_argument("--apk", required=True); ak.add_argument("--package", required=True); ak.add_argument("--device", required=True)
     ck = wsp.add_parser("checksum", help="propose one selected file for a named Linux worker")
     ck.add_argument("--file", required=True); ck.add_argument("--device", required=True)
+    tk = wsp.add_parser("tasker", help="ask one paired phone to run a VictorTasker workflow its owner offered (the owner approves on the phone)")
+    tk.add_argument("--device", required=True); tk.add_argument("--workflow-id", required=True)
+    tk.add_argument("--deadline-s", type=int, help="give up if not finished in this many seconds (default: no deadline)")
     hd = wsp.add_parser("handoff"); hd.add_argument("--op-a", required=True); hd.add_argument("--op-b", required=True)
     hd.add_argument("--args-a", default="{}"); hd.add_argument("--args-b", default="{}"); hd.add_argument("--device-a"); hd.add_argument("--device-b")
     tm = sp.add_parser("terminal", help="open a terminal on a paired phone (VictorSuite on the phone owns the shell; its owner must approve)")
@@ -461,6 +464,11 @@ def main(argv=None):
         from . import workflows
         if a.wf == "checksum":
             try: spec = workflows.owner_checksum_plan(a.file, a.device)
+            except ValueError as e: print(f"ERROR: {e}", file=sys.stderr); return 2
+            show(call("POST", "/plans", {"spec": spec, "auto_approve": False}))
+            return
+        if a.wf == "tasker":
+            try: spec = workflows.tasker_workflow_plan(a.workflow_id, a.device, a.deadline_s)
             except ValueError as e: print(f"ERROR: {e}", file=sys.stderr); return 2
             show(call("POST", "/plans", {"spec": spec, "auto_approve": False}))
             return

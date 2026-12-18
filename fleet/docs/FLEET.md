@@ -48,7 +48,7 @@ The doctor requires an online DroidCommand worker and both VictorSuite Terminal 
 
 Everything the Control Center's **Fleet** section (Debian: Tk tab; Arch: web tab) does is one of these commands.
 Implemented verbs: `serve start stop status logs [--file] pair devices pause resume enable disable revoke unpair config
-submit plans review approve jobs cancel report workflow batch-hash|apk-test|handoff`.
+submit plans review approve jobs cancel report workflow batch-hash|apk-test|checksum|handoff|tasker`.
 
 * Networking is **local-only until you enable it**. `--enable-network ADDR` binds that one address; `0.0.0.0` needs a
   deliberate `allow_wildcard` in `config.json`. Opening a router port is out of scope and never done.
@@ -157,6 +157,19 @@ upload (SHA-256 + size) and again by the receiving phone. There are no direct ph
   Verdict: **FAIL** if any step failed, **PASS only if a behavioural check (accessibility walkthrough or instrumentation) ran and passed**,
   else **INCONCLUSIVE** (installed/launched only). Evidence artifacts are kept.
 * `workflow handoff --op-a X --op-b Y` — job B consumes job A's `output` artifact through the coordinator.
+* `workflow tasker --device ID --workflow-id ID [--deadline-s N]` — asks one paired phone to run one VictorTasker workflow its
+  owner offered (DroidCommand-AI operation `victortasker_workflow`). The plan is one job pinned to that phone, submitted
+  **unapproved**, with arguments `{"workflow_id": "<id>"}` only (1-128 letters, digits or `-`). The coordinator refuses any other
+  arguments, and a plan for this operation that names no phone, from any submitter. The phone still checks that the workflow is offered
+  and valid, asks its owner before the run, and asks again for every step; the job shows `awaiting_approval` meanwhile. It is
+  assigned only while the phone reports the operation available (the owner turned requests on and offered a workflow). Not idempotent,
+  one attempt: a decline fails it, and a phone that goes silent mid-run parks it in `needs_review` instead of re-sending it.
+  Heartbeats keep the lease alive, so a workflow longer than `lease_s` is fine while the phone stays connected.
+  Contract: [DroidCommand-AI VICTORTASKER.md](https://github.com/Victorious93/droidcommand-AI/blob/main/docs/VICTORTASKER.md#victorlinux-workflow-requests-optional-off-by-default).
+  Simulated phones only (`fleet/tests/test_victortasker_route.py`); not run against a real phone.
+
+`owner_interaction_required` normally holds a job back until the owner has acted. Operations whose contract is to ask the owner
+during the job (currently only `victortasker_workflow`) are assigned anyway; the phone reports `approval_needed` while it waits.
 
 ## What is and is not verified
 

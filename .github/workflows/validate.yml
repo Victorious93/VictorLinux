@@ -92,6 +92,7 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_inputs.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_owner_checksum.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_victortasker_route.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_outputs.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_copy_input.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_local_inference.py' -v
