@@ -3,7 +3,7 @@
   2. APK testing selected by live device capability (install/launch alone is never a PASS);
   3. dependent hand-off: one phone's output artifact becomes another phone's input via the coordinator.
 Coordinator-local ops run inside the coordinator process (no device involved)."""
-import hashlib, io, json, os, stat, tarfile
+import hashlib, io, json, os, re, stat, tarfile
 from .protocol import ID_RE, new_id
 
 MAX_STAGE_FILES = 5000
@@ -205,6 +205,35 @@ def handoff_plan(op_a, args_a, op_b, args_b, artifact="output", device_a=None, d
     b = {"key": "consume", "op": op_b, "args": args_b, "deps": ["produce"], "inputs": [{"job": "produce", "name": artifact}],
          **({"device": device_b} if device_b else {})}
     return {"title": "handoff", "jobs": [a, b]}
+
+
+TASKER_OP = "victortasker_workflow"
+TASKER_ARG = "workflow_id"
+TASKER_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,128}$")
+
+
+def check_tasker_args(args):
+    """The phone's contract for `victortasker_workflow` (DroidCommand-AI docs/VICTORTASKER.md): exactly
+    {"workflow_id": "<id>"}, the id 1-128 letters, digits or '-'. Checked here too so a malformed request is refused
+    at submission instead of costing the owner a trip to the phone. The phone still checks it is offered and valid."""
+    if not isinstance(args, dict) or set(args) != {TASKER_ARG}:
+        raise ValueError(f"{TASKER_OP} takes exactly one argument, '{TASKER_ARG}'; no steps, commands or options")
+    wid = args[TASKER_ARG]
+    if not isinstance(wid, str) or not TASKER_ID_RE.fullmatch(wid):
+        raise ValueError(f"'{TASKER_ARG}' must be 1-128 letters, digits or '-'")
+
+
+def tasker_workflow_plan(workflow_id, device_id, deadline_s=None):
+    """One job asking one named phone to run one workflow its owner offered. The owner approves the run and every step
+    on the phone. Not idempotent and one attempt: a lost attempt goes to needs_review rather than being replayed."""
+    if not isinstance(device_id, str) or not ID_RE.fullmatch(device_id):
+        raise ValueError("Select a paired phone by device ID")
+    args = {TASKER_ARG: workflow_id}
+    check_tasker_args(args)
+    job = {"key": "tasker", "op": TASKER_OP, "args": args, "device": device_id, "idempotent": False, "max_attempts": 1}
+    if deadline_s is not None:
+        job["deadline_s"] = deadline_s
+    return {"title": f"VictorTasker workflow {workflow_id} on {device_id}", "jobs": [job]}
 
 
 def owner_checksum_plan(path, device_id):
