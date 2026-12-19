@@ -1,5 +1,7 @@
 # Victorious Framework — Fleet integration handoff
 
+[**Night School synthetic pilot**](tools/night-school/README.md) runs from the VictorLinux checkout. GPU qualification and coordinator routing are separate milestones.
+
 Snapshot: 2026-11-30. Scope: scheduled reviews, companion apps and coordinator shell acceptance. This is not a complete audit of every fleet repository.
 
 ## Completed (merge metadata rechecked)
