@@ -50,11 +50,11 @@ class WorkerBudgetPlacement(Base):
         self.assertEqual(block["ai_budget_bytes"], 3 * GIB)  # 4 GiB available minus 1 GiB headroom
 
     def test_job_over_the_budget_stays_queued_and_a_fitting_job_is_assigned(self):
-        big = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"estimated_bytes": 8 * GIB}}])
+        big = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"model_id": self.linux.model.model, "estimated_bytes": 8 * GIB}}])
         self.tick()
         self.assertEqual(self.job(big, "run")["state"], "queued")
         self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{big}.run",)))
-        small = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"estimated_bytes": 1 * GIB}}])
+        small = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"model_id": self.linux.model.model, "estimated_bytes": 1 * GIB}}])
         self.tick()
         row = self.svc.store.one("SELECT device_id FROM attempts WHERE job_id=?", (f"{small}.run",))
         self.assertEqual(row["device_id"], self.device)
@@ -67,7 +67,7 @@ class WorkerBudgetPlacement(Base):
     def test_a_heartbeat_with_less_memory_lowers_the_budget_and_requeues_placement(self):
         self.report(lambda: {"MemTotal": 16 * GIB, "MemAvailable": 2 * GIB})
         self.assertEqual(self.caps()["vos_resources"]["ai_budget_bytes"], 1 * GIB)  # 2 GiB minus 1 GiB headroom
-        job = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"estimated_bytes": 2 * GIB}}])
+        job = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"model_id": self.linux.model.model, "estimated_bytes": 2 * GIB}}])
         self.tick()
         self.assertEqual(self.job(job, "run")["state"], "queued")  # fitted the hello budget (3 GiB), not this one
         self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{job}.run",)))
@@ -79,7 +79,7 @@ class WorkerBudgetPlacement(Base):
         caps = self.caps()
         self.assertNotIn("vos_resources", caps)
         self.assertTrue(caps.get("_vos_resources_missing"))
-        job = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"estimated_bytes": 1 * GIB}}])
+        job = self.plan([{"key": "run", "op": lw.INFERENCE_OP, "args": {"model_id": self.linux.model.model, "estimated_bytes": 1 * GIB}}])
         self.tick()
         self.assertEqual(self.job(job, "run")["state"], "queued")
         self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{job}.run",)))
