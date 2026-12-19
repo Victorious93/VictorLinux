@@ -96,6 +96,7 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p 'test_linux_outputs.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_copy_input.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_local_inference.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_night_school_preview.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_resources.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker_resources.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker_budget_e2e.py' -v
