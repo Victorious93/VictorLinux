@@ -302,6 +302,7 @@ class LinuxInferencePolicyTests(unittest.TestCase):
         down = FakeModel(error=lw.local_inference.InferenceError("unavailable", "not loaded"))
         self.assertFalse(lw.capabilities(model=down)["operations"]["inference.run"]["available"])
         self.assertTrue(lw.capabilities(model=FakeModel())["operations"]["inference.run"]["available"])
+        self.assertEqual(lw.capabilities(model=FakeModel())["operations"]["inference.run"]["model_id"], "victor-local")
 
     def test_only_the_approved_model_and_bounded_arguments(self):
         model = FakeModel()
