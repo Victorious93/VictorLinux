@@ -32,3 +32,7 @@ erase progress. Switching or revoking that pairing clears the receipt and
 does not silently fetch from another PC. This fixture does not implement a
 pairing, freshness clock, authorization, or persistence; Android and transport
 verification are separate.
+
+## Shared receiver checks
+
+[`training_receipt_vectors.json`](training_receipt_vectors.json) contains synthetic wire strings for Linux and Android contract tests. Feed `payload` and, when present, `previous` to the decoder as UTF-8. `invalid` means decoding must fail; `rejected` means the decoded frame must not replace the last accepted status for `expected_run_id`; `accepted` means it may be displayed. Keep the embedded strings intact so duplicate-key cases actually reach the decoder. These vectors do not authorize or exercise transport, model training, or promotion.
