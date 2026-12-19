@@ -4,7 +4,10 @@ Each phone enrolls with the real pairing secret and speaks the real worker API o
 certificate. The owner sets a per-device allowlist through the private admin socket (the same
 path as `victor-fleet model-link`). This is not Android and no phone app was run.
 """
+import io
 import json
+from unittest.mock import patch
+from types import SimpleNamespace
 import os
 import subprocess
 import sys
@@ -16,6 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from simworker import SimWorker  # noqa: E402
+from victorfleet import cli, model_link
+from victorfleet.store import Store
+from victorfleet.scheduler import Coordinator
+from victorfleet.protocol import envelope
+from victorfleet.server import AdminHandler
 from victorfleet.cli import UnixConn  # noqa: E402
 from victorfleet.server import FleetService  # noqa: E402
 
@@ -169,6 +177,88 @@ class FleetModelLinkTest(unittest.TestCase):
         pid = self.infer(pixel.device_id, "not-on-the-old-list")
         self.coord.tick()
         self.assertEqual(self.assigned(pid), pixel.device_id)
+
+
+class VictorRouteTest(unittest.TestCase):
+    """Exercise CLI parsing, admin dispatch and SQLite in-process without binding sockets."""
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.store = Store(Path(root.name) / "state")
+        self.addCleanup(self.store.close)
+        self.coord = Coordinator(self.store, {"plan_approval": False})
+
+    def call(self, method, path, body):
+        handler = AdminHandler.__new__(AdminHandler)
+        handler.service = SimpleNamespace(coord=self.coord, store=self.store)
+        handler.path = path
+        handler._body = lambda limit: json.dumps(body)
+        with patch.object(handler, "_json") as send:
+            handler._dispatch(method)
+        return send.call_args.args
+
+    def candidate(self, alias, passed=90, latency=100, advertise=True):
+        with self.store.tx() as db:
+            db.execute("INSERT INTO devices(id,name,pubkey_pem,key_fpr,token_hash,created_ms) VALUES(?,?,?,?,?,?)",
+                       (alias, "Fixture", "fixture-key", alias, alias, self.coord.now()))
+        op = dict(available=True, granted=True)
+        if advertise:
+            op["model_id"] = alias
+        caps = {"operations": {"inference.run": op}, "device_state": {},
+                "vos_resources": dict(schema=1, profile="balanced", thermal="none", inference_ready=True,
+                                      ram_total_bytes=4096, ram_available_bytes=2048, ai_budget_bytes=1024)}
+        self.coord.handle({"id": alias}, envelope("hello", alias, "coordinator", {
+            "capabilities": caps, "app_version": "fixture-1", "running": []}))
+        return dict(device=alias, model_id=alias, passed=passed, total=100,
+                    p95_ms=latency, estimated_bytes=1024)
+
+    def test_victorroute_cli_ranks_without_dispatch(self):
+        slow = self.candidate("slow", 97, 200)
+        fast = self.candidate("fast", 97, 100)
+        weak = self.candidate("weak", 89, 1)
+        spec = dict(app="VictorSMS", task="draft", candidates=[slow, weak, fast])
+        with patch.object(cli, "call", side_effect=lambda m, path, body: self.call(m, path, body)[1]), \
+                patch.object(cli, "show") as show, patch("sys.stdin", io.StringIO(json.dumps(spec))):
+            cli.main(["victorroute", "-"])
+        result = show.call_args.args[0]
+        self.assertTrue(result["preview_only"])
+        self.assertEqual(result["selected"], fast)
+        self.assertEqual(result["eligible"], [fast, slow])
+        self.assertEqual(result["rejected"][0]["model_id"], "weak")
+        self.assertFalse(self.store.q("SELECT id FROM jobs"))
+
+    def test_victorroute_rechecks_policy_and_resources(self):
+        top = self.candidate("top", 99)
+        alt = self.candidate("alt")
+        spec = dict(app="VictorBots", task="chat", candidates=[alt, top])
+        self.assertEqual(self.call("POST", "/victorroute", spec)[1]["selected"], top)
+        model_link.apply(self.store, top["device"], {"models": ["top"]})
+        model_link.apply(self.store, top["device"], {"paused": True})
+        self.assertEqual(self.call("POST", "/victorroute", spec)[1]["selected"], alt)
+        alt["estimated_bytes"] += 1
+        result = self.call("POST", "/victorroute", spec)[1]
+        self.assertIsNone(result["selected"])
+        self.assertIn("insufficient AI memory budget", [r["reason"] for r in result["rejected"]])
+
+    def test_victorroute_alias_and_legacy(self):
+        row = self.candidate("loaded")
+        self.candidate("legacy", advertise=False)
+        spec = dict(app="VictorSMS", task="draft", candidates=[
+            dict(row, model_id="wrong"), dict(row, device="legacy")])
+        self.assertIsNone(self.call("POST", "/victorroute", spec)[1]["selected"])
+        pid = self.coord.submit_plan({"jobs": [{"key": "run", "op": "inference.run",
+            "device": row["device"], "args": {"model_id": "wrong", "prompt": "hi"}}]})
+        self.coord.tick()
+        self.assertFalse(self.store.q("SELECT * FROM attempts"))
+        job = self.store.one("SELECT * FROM jobs WHERE id=?", (pid + ".run",))
+        device = self.store.one("SELECT * FROM devices WHERE id=?", (row["device"],))
+        self.assertEqual(self.coord._eligible(device, job), (False, "worker offers a different model"))
+
+    def test_victorroute_rejects_malformed_input(self):
+        row = self.candidate("test")
+        for rows in ([row, row], [dict(row, passed=True)], [dict(row, prompt="private")], []):
+            spec = dict(app="VictorSMS", task="draft", candidates=rows)
+            self.assertEqual(self.call("POST", "/victorroute", spec)[0], 400)
 
 
 if __name__ == "__main__":

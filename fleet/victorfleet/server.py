@@ -491,6 +491,9 @@ class AdminHandler(Base):
         body = json.loads(self._body(4 << 20) or b"{}") if method == "POST" else {}
         k = (method, parts[0] if parts else "")
         if k == ("GET", "status"): return s.status()
+        if k == ("POST", "victorroute") and len(parts) == 1:
+            from .victorroute import preview
+            return preview(c, body)
         if k == ("GET", "model-link") and len(parts) == 1: return model_link_listing(s.store)
         if k == ("GET", "clients") and len(parts) == 1: return s.clients.list()
         if k == ("POST", "clients") and len(parts) == 1: return s.clients.create(body)
