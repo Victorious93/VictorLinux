@@ -38,6 +38,34 @@ are time-bounded and a failed preparation removes only its newly created
 directory. An interrupted process or host crash may leave an orphan workspace;
 inspect it locally instead of reusing it automatically.
 
+## Save and recover tracked changes
+
+Pause editors or agents in the attempt before taking a checkpoint. Pass the attempt
+directory that contains `workspace.json`:
+
+```sh
+PYTHONPATH=/path/to/VictorLinux/fleet python3 -m victorfleet.dev_workspace \
+  --checkpoint /path/to/workspaces/example-task-ATTEMPT
+```
+
+The reported patch contains tracked changes against the original pinned commit,
+including staged new files and later commits. It excludes untracked files, changes
+inside submodules, staging state and Git history. Checkpoints are private local
+files capped at 8 MiB. Review the patch before sharing it because tracked files
+may still contain credentials or private data.
+
+To recover, prepare a **fresh** attempt at the checkpoint's `base_commit`.
+Check the patch there first and apply it only if the check succeeds:
+
+```sh
+git -C /path/to/fresh/checkout apply --check /path/to/changes.patch
+git -C /path/to/fresh/checkout apply /path/to/changes.patch
+```
+
+If the check reports a conflict, inspect the patch and workspace before proceeding.
+Recovery is owner-controlled. Checkpoint creation leaves the checkout and the
+source repository untouched.
+
 ## Security boundary
 
 Only trusted owner-selected source repositories and stable, owner-controlled
