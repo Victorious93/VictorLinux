@@ -1,4 +1,4 @@
-"""Owner-local preparation of disposable, independent Git development workspaces.
+"""Owner-local preparation and checkpoints for independent Git development workspaces.
 
 No scheduler, remote executor, provider credentials, network fetch, or agent launch.
 """
@@ -17,13 +17,14 @@ import tempfile
 TASK_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 COMMIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 GIT = "/usr/bin/git"
+MAX_PATCH_BYTES = 8 * 1024 * 1024
 
 
 class WorkspaceError(RuntimeError):
     pass
 
 
-def _git(args, home, *, capture=False, allow_file=False):
+def _git(args, home, *, capture=False, output=None, allow_file=False):
     # Do not inherit GIT_* variables, credential helpers, global config, hooks,
     # user PATH entries, or proxy configuration.
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "XDG_CONFIG_HOME": str(home),
@@ -34,7 +35,7 @@ def _git(args, home, *, capture=False, allow_file=False):
            ("always" if allow_file else "never"), "-c", "submodule.recurse=false", *args]
     try:
         with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE if capture else (output if output is not None else subprocess.DEVNULL),
                               stderr=subprocess.DEVNULL, start_new_session=True) as proc:
             try:
                 out, _ = proc.communicate(timeout=120)
@@ -117,18 +118,72 @@ def prepare(root, source, commit, task):
         raise
 
 
+def checkpoint(workspace):
+    """Save tracked changes relative to the workspace's original pinned commit."""
+    workspace = Path(workspace).expanduser().absolute()
+    for directory in (workspace, workspace / "home", workspace / "checkout", workspace / "checkout" / ".git"):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise WorkspaceError("Use a stable, owner-controlled workspace from this tool")
+    if stat.S_IMODE(workspace.stat().st_mode) != 0o700:
+        raise WorkspaceError("Workspace must be private (0700)")
+    metadata_path = workspace / "workspace.json"
+    metadata_info = metadata_path.lstat()
+    if (not stat.S_ISREG(metadata_info.st_mode) or metadata_info.st_uid != os.getuid()
+            or metadata_info.st_size > 8192 or metadata_info.st_mode & 0o077):
+        raise WorkspaceError("Invalid workspace metadata")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    checkout, home = workspace / "checkout", workspace / "home"
+    base = metadata.get("base_commit") if isinstance(metadata, dict) else None
+    if (not isinstance(base, str) or not COMMIT_ID.fullmatch(base) or metadata.get("schema") != 1
+            or metadata.get("checkout") != str(checkout)):
+        raise WorkspaceError("Checkpoint requires this tool's original pinned checkout")
+    git_dir = ["-C", str(checkout), "--git-dir=" + str(checkout / ".git"), "--work-tree=" + str(checkout)]
+    if _git([*git_dir, "rev-parse", "--verify", base + "^{commit}"], home, capture=True) != base:
+        raise WorkspaceError("Original pinned commit is unavailable")
+    # TemporaryFile keeps the output out of memory until its size has been checked.
+    # Return the result only after the patch and manifest have both been written.
+    with tempfile.TemporaryFile(dir=workspace) as diff:
+        _git([*git_dir, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames",
+              "--ignore-submodules=all", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, "--"],
+             home, output=diff)
+        size = diff.tell()
+        if size == 0:
+            return {"status": "no_tracked_changes", "base_commit": base}
+        if size > MAX_PATCH_BYTES:
+            raise WorkspaceError("Checkpoint exceeds the 8 MiB patch size limit")
+        diff.seek(0)
+        path = Path(tempfile.mkdtemp(prefix="checkpoint-", dir=workspace))
+        try:
+            manifest = {"schema": 1, "status": "saved", "base_commit": base, "bytes": size,
+                        "patch": str(path / "changes.patch")}
+            with (path / "changes.patch").open("xb") as target:
+                shutil.copyfileobj(diff, target)
+            (path / "checkpoint.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+        except BaseException:
+            shutil.rmtree(path)
+            raise
+    return manifest
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True, type=Path, help="Private workspace directory")
-    parser.add_argument("--repo", required=True, type=Path, help="Owner-selected trusted local repo")
-    parser.add_argument("--commit", required=True, help="Full immutable commit hash")
-    parser.add_argument("--task", required=True, help="Local task identifier")
+    parser.add_argument("--checkpoint", type=Path, help="Save a private patch from a prepared workspace directory")
+    parser.add_argument("--root", type=Path, help="Private workspace directory")
+    parser.add_argument("--repo", type=Path, help="Owner-selected trusted local repo")
+    parser.add_argument("--commit", help="Full immutable commit hash")
+    parser.add_argument("--task", help="Local task identifier")
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         parser.error("Run as an unprivileged owner, not root")
+    prepare_args = (args.root, args.repo, args.commit, args.task)
+    if args.checkpoint is not None and any(value is not None for value in prepare_args):
+        parser.error("--checkpoint cannot be used with checkout preparation options")
+    if args.checkpoint is None and any(value is None for value in prepare_args):
+        parser.error("preparation requires --root, --repo, --commit and --task")
     os.umask(0o077)
     try:
-        result = prepare(args.root, args.repo, args.commit, args.task)
+        result = checkpoint(args.checkpoint) if args.checkpoint is not None else prepare(*prepare_args)
     except (WorkspaceError, OSError, ValueError) as exc:
         print("ERROR: " + str(exc), file=sys.stderr)
         return 2
