@@ -31,6 +31,7 @@ INFERENCE_OP = "inference.run"
 MAX_INFERENCE_PROMPT = 8192     # characters
 MAX_INFERENCE_RESULT = 2000     # characters
 INFERENCE_SECONDS = 120
+MODEL_RECHECK_SECONDS = 60  # how often an idle worker asks its model server again whether the model is loaded
 # Opt-in: hashes the one input artifact the assignment names, then deletes the downloaded copy.
 INPUT_OP = "linux.hash_input"
 # Opt-in: downloads the one input artifact and uploads the same bytes back as this attempt's output named "copy".
@@ -395,6 +396,8 @@ class Worker:
         self.revoked = False
         self.started = False
         self.inference_ready = False
+        self.generating = False     # a generation is running; the model is not asked again meanwhile
+        self.next_model_check = 0.0
 
     def running(self):
         return [{"job_id": r["job"], "attempt": r["n"]} for r in
@@ -440,10 +443,23 @@ class Worker:
         db = self.j.db
         if self.revoked or self.j.identity().get("revoked"):
             raise WorkerError("Device was revoked")
+        if (self.started and self.model is not None and not self.generating
+                and time.monotonic() >= self.next_model_check):
+            # Re-ask the model server now and then. A change (model unloaded, server down, or back again)
+            # is announced with a fresh hello, so placement never relies on a stale answer for long.
+            self.next_model_check = time.monotonic() + MODEL_RECHECK_SECONDS
+            try:
+                self.model.available()
+                ready = True
+            except local_inference.InferenceError:
+                ready = False
+            if ready != self.inference_ready:
+                self.started = False
         if not self.started:
             hello_caps = capabilities(self.workspace, self.model, self.inputs, self.outputs, self.ai_cap_bytes)
-            # The model is checked once, here; heartbeats reuse this answer instead of calling the server again.
+            # Heartbeats reuse this answer; the model is asked again every MODEL_RECHECK_SECONDS while idle.
             self.inference_ready = bool(hello_caps.get("operations", {}).get(INFERENCE_OP, {}).get("available"))
+            self.next_model_check = time.monotonic() + MODEL_RECHECK_SECONDS
             with db:
                 self.j.queue(self.device, "hello", {"capabilities": hello_caps,
                     "app_version": "victor-linux-worker-1", "running": self.running()})
@@ -506,6 +522,7 @@ class Worker:
 
         fatal = None
         thread = threading.Thread(target=generate, daemon=True)
+        self.generating = True
         thread.start()
         try:
             while True:
@@ -525,6 +542,7 @@ class Worker:
         finally:
             stop.set()
             thread.join()
+            self.generating = False
         if fatal is not None:
             raise Fatal(fatal)
         if "error" in out:
@@ -700,7 +718,8 @@ def main(argv=None):
                     raise WorkerError(str(e)) from None
             w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model, a.accept_inputs, a.accept_outputs, cap)
             if model is not None:
-                print("Local inference offered with model " + model.model + " (checked once, at first connection).")
+                print("Local inference offered with model %s (availability re-checked every %d seconds while idle)."
+                      % (model.model, MODEL_RECHECK_SECONDS))
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
             run_forever(w)
         return 0
