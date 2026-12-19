@@ -267,7 +267,7 @@ def capabilities(workspace=None, model=None, inputs=False, outputs=False, cap_by
     if model is not None:
         try:
             model.available()
-            ops[INFERENCE_OP] = {"available": True, "granted": True}
+            ops[INFERENCE_OP] = {"available": True, "granted": True, "model_id": model.model}
         except local_inference.InferenceError as e:
             ops[INFERENCE_OP] = {"available": False, "granted": True, "reason": str(e)[:200]}
     if workspace is not None:

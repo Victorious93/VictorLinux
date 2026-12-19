@@ -99,3 +99,26 @@ The model's output is noise, so this checks the protocol only, not quality, spee
 ## Owner-selected checksum handoff
 
 On the local coordinator, use `victor-fleet workflow checksum --file /path/to/synthetic.txt --device DEVICE_ID` for one explicitly selected regular file of at most 1 MiB and one paired Linux worker opted in with `--accept-inputs`. This command proposes a plan even if global auto-approval is enabled. Review and approve it locally using the existing `victor-fleet review` and `victor-fleet approve` commands. The coordinator checks the selected bytes again at approval time and refuses input that changed. Only the named worker receives the artifact reference and temporary bytes; its assignment contains no original source path. Use disposable synthetic files until the named physical worker has been independently tested. The proposal gateway cannot stage the file or exercise this owner operation.
+
+### VictorRoute preview
+
+Run this on the coordinator as the owner. Use `victor-fleet status` to find the paired device ID and the alias advertised under `capabilities.operations.inference.run.model_id`. Replace the sample values with measurements from the same task and evaluation set for each candidate.
+
+```bash
+victor-fleet victorroute - <<'JSON'
+{
+  "app": "VictorSMS",
+  "task": "draft",
+  "candidates": [
+    {"device": "example-pc", "model_id": "victor-local", "passed": 94, "total": 100,
+     "p95_ms": 1250, "estimated_bytes": 2147483648}
+  ]
+}
+JSON
+```
+
+A JSON filename also works. Supply 1–64 distinct device and model pairs. Use the 95th percentile response time in milliseconds and estimated memory in bytes. Keep prompts and personal messages out of the file. The private admin socket returns a recommendation, eligible alternatives and reasons for exclusion. A null selection means no candidate qualified. The preview never submits jobs, contacts providers or changes policy.
+
+The coordinator rechecks normal scheduling and Model Link restrictions, requires a reported AI memory budget and matching model alias, then filters scores below 90%. Higher pass rates win, followed by lower latency, ordinary fleet placement and stable IDs. App and task label the supplied measurements. The owner must verify sample size, comparability and model version. Scores are self-reported and confer no approval. Recheck after any model change.
+
+Linux workers advertise their configured alias when available. Normal scheduling skips workers advertising a different alias. Older workers without an alias retain their previous scheduling behavior and are excluded from previews.

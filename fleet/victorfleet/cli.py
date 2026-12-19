@@ -332,6 +332,8 @@ def main(argv=None):
     issue.add_argument("--op", action="append", required=True, help="allowed phone operation (repeatable)")
     csp.add_parser("list")
     revoke = csp.add_parser("revoke"); revoke.add_argument("client_id")
+    vr = sp.add_parser("victorroute", help="preview eligible fleet models for one app and task")
+    vr.add_argument("benchmarks", help="local benchmark JSON file or - for stdin")
     ml = sp.add_parser("model-link", help="per-device allowlist and rate limit for inference.run")
     mlp = ml.add_subparsers(dest="ml", required=True)
     mlp.add_parser("list")
@@ -415,6 +417,16 @@ def main(argv=None):
     elif a.cmd == "devices":
         rows = call("GET", "/status")["devices"]
         show(rows) if not os.environ.get("VICTOR_FLEET_BRIEF") else print_features(rows)
+    elif a.cmd == "victorroute":
+        try:
+            if a.benchmarks == "-":
+                spec = json.load(sys.stdin)
+            else:
+                with open(a.benchmarks, encoding="utf-8") as stream:
+                    spec = json.load(stream)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Cannot read VictorRoute benchmarks: {exc}")
+        show(call("POST", "/victorroute", spec))
     elif a.cmd == "model-link":
         if a.ml == "list":
             show(call("GET", "/model-link"))

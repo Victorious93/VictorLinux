@@ -253,6 +253,8 @@ class Coordinator:
             return False, "VictoriousOS resource telemetry unavailable"
         vos = caps.get("vos_resources")
         args = json.loads(j["args_json"] or "{}")
+        if j["op"] == "inference.run" and "model_id" in o and o["model_id"] != args.get("model_id"):
+            return False, "worker offers a different model"
         valid, reason = inference_eligible(j["op"], args, vos, self.cfg["blocked_thermal"])
         if not valid:
             return False, reason
