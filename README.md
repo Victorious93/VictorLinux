@@ -20,7 +20,19 @@ Works on its own; fleet integration (droidcommand-AI) is optional
 VictorLinux is designed to boot a PC from a USB drive, or from an ISO exposed by [Victorious Flash](https://github.com/Victorious93/victorious-flash) on a supported rooted Android phone. See the [hardware boot checklist](docs/BOOT_CHECKLIST.md) for what is not yet verified.
 Inference runs on the **PC's** hardware, with no telemetry, no automatic downloads and no cloud fallback.
 
-[Storage](#use-the-storage-you-already-own) · [Install](#install--download) · [Build](#build-from-source) · [Editions](#choose-an-edition) · [Boot media](#boot-media) · [Capacity & filesystems](#capacity-and-filesystems) · [Troubleshooting](#troubleshooting) · [Manual](docs/MANUAL.md) · [Docs](#documentation) · [Status](#status-and-testing)
+[Storage](#use-the-storage-you-already-own) · [Install](#install--download) · [Build](#build-from-source) · [Editions](#choose-an-edition) · [Boot media](#boot-media) · [Capacity & filesystems](#capacity-and-filesystems) · [Troubleshooting](#troubleshooting) · [Fleet status](#fleet-what-works-today) · [Manual](docs/MANUAL.md) · [Docs](#documentation) · [Status](#status-and-testing)
+
+## Fleet: what works today
+
+Fleet is optional and stays off until you enable it. VictorLinux still works as a standalone workstation.
+
+| Area | Verified today | What remains |
+|---|---|---|
+| [Agent harness](fleet/docs/AGENT_GATEWAY.md) | Real Codex and Claude Code passed an [owner-approved synthetic checksum test](https://github.com/Victorious93/VictorLinux/actions/runs/50444977620) against one local test coordinator with a simulated worker. | Repeat on the home PC with an authorized paired worker. |
+| [VictorRoute model preview](fleet/docs/LINUX_WORKER.md#victorroute-preview) | Recommends eligible model and worker pairs from supplied benchmark results and explains exclusions. The preview does not start jobs or send prompts. | Verify the recommendation with measurements from paired hardware. |
+| [Training Center status](fleet/experiments/TRAINING_RECEIPT.md) | The read-only synthetic status format is merged and tested on Linux. | Phone monitoring, starting and stopping real training, and model activation are not verified. |
+
+The VictorBots → DroidCommand → VictorSMS draft-and-decline test is still pending on an isolated device. CI images and synthetic tests are not a public ISO release or proof of physical-device operation.
 
 ## Development handoff
 
