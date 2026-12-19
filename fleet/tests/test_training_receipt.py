@@ -46,3 +46,19 @@ class TrainingReceiptTest(unittest.TestCase):
         self.assertFalse(receipt.accepts(running, terminal, "synthetic-other"))
         self.assertFalse(receipt.accepts(running, {**running, "progress": {"done": 3, "total": 5}}, running["run_id"]))
         self.assertFalse(receipt.accepts(running, {**running, "revision": 4, "progress": {"done": 1, "total": 5}}, running["run_id"]))
+
+    def test_shared_receiver_vectors(self):
+        cases = json.loads(P.with_name("training_receipt_vectors.json").read_text(encoding="utf-8"))
+        self.assertEqual({case["expected"] for case in cases}, {"accepted", "rejected", "invalid"})
+        self.assertEqual(len({case["name"] for case in cases}), len(cases))
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                raw = case["payload"].encode("utf-8")
+                if case["expected"] == "invalid":
+                    with self.assertRaises(ValueError):
+                        receipt.decode(raw)
+                    continue
+                previous = case["previous"]
+                prior = receipt.decode(previous.encode("utf-8")) if previous is not None else None
+                accepted = receipt.accepts(prior, receipt.decode(raw), case["expected_run_id"])
+                self.assertEqual(accepted, case["expected"] == "accepted")
