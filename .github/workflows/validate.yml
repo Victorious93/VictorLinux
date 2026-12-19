@@ -63,6 +63,8 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p "test_terminal_drain.py"
           python3 -m unittest discover -s fleet/tests -p "test_terminal_multi.py"
           python3 -m unittest discover -s fleet/tests -p "test_terminal_replay.py"
+      - name: Night School offline pilot
+        run: python3 -m unittest discover -s tools/night-school -v
       - name: Four simulated phones (approval, permissions, recovery and cancellation)
         run: python3 -m unittest discover -s fleet/tests -p 'test_fleet.py' -k test_four_synthetic_phones -v
       - name: Fleet client API regression (TLS and SQLite)
