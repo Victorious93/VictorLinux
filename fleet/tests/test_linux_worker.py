@@ -792,6 +792,57 @@ class LinuxIntegration(unittest.TestCase):
         self.assertIsNone(self.job(pid, "hash")["result_json"])
         self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status IN ('result','done')").fetchone()[0], 1)
 
+    def _crash_worker_mid_inference(self, name):
+        """Like _crash_worker_mid_execution, but the attempt is an inference.run job."""
+        w = self.worker(name)
+        w.model = FakeModel("before crash")
+        pid = self.submit_inference(w)
+        crashed = []
+
+        def die(*a, **k):
+            crashed.append(1)
+            raise self._Crash()
+
+        with patch.object(lw.Worker, "infer", side_effect=die):
+            with self.assertRaises(self._Crash):
+                for _ in range(8):
+                    w.cycle()
+        self.assertEqual(len(crashed), 1)
+        self.assertEqual(w.j.db.execute("SELECT status FROM attempts").fetchone()[0], "ready")
+        queued = [json.loads(r["body"])["type"] for r in w.j.db.execute("SELECT body FROM outgoing")]
+        self.assertNotIn("complete", queued)
+        self.assertNotIn("fail", queued)
+        path, did, transport = w.j.path, w.device, w.transport
+        self.journals.remove(w.j); w.j.close()
+        j = lw.Journal(path); self.journals.append(j)
+        return pid, j, lw.Worker(j, transport, did, model=FakeModel("after restart"))
+
+    def test_worker_crash_mid_inference_generates_again_once_and_completes_once(self):
+        # Same documented trade-off as the read-only jobs: generation has no side effects, so a crash
+        # before the result is committed repeats it once while the lease is still valid.
+        pid, j, restarted = self._crash_worker_mid_inference("crash-infer")
+        for _ in range(8):
+            restarted.cycle()
+            if self.job(pid, "run")["state"] == "succeeded":
+                break
+        job = self.job(pid, "run")
+        self.assertEqual(job["state"], "succeeded")
+        self.assertEqual(json.loads(job["result_json"]), {"output": "after restart", "truncated": False})
+        self.assertEqual(restarted.model.calls, 1)
+        self.assertEqual(j.db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+
+    def test_worker_crash_mid_inference_with_lease_expired_while_down_does_not_generate(self):
+        pid, j, restarted = self._crash_worker_mid_inference("crash-infer-expired")
+        row = j.db.execute("SELECT job,n,assignment FROM attempts").fetchone()
+        a = json.loads(row["assignment"]); a["lease_expires_ms"] = 1
+        with j.db:
+            j.db.execute("UPDATE attempts SET assignment=? WHERE job=? AND n=?", (json.dumps(a), row["job"], row["n"]))
+        for _ in range(6):
+            restarted.cycle()
+        self.assertEqual(restarted.model.calls, 0)
+        self.assertNotEqual(self.job(pid, "run")["state"], "succeeded")
+        self.assertIsNone(self.job(pid, "run")["result_json"])
+
     def _sigkill_worker(self, name, text, point):
         """Lease a job to an enrolled worker, run it in a child process and SIGKILL the child at `point`."""
         w = self.worker(name)
