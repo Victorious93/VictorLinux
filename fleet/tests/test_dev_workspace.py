@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from victorfleet.dev_workspace import prepare, WorkspaceError
+from victorfleet.dev_workspace import checkpoint, prepare, WorkspaceError
 
 
 def git(path, *args):
@@ -55,6 +55,42 @@ class DevelopmentWorkspaceTests(unittest.TestCase):
         self.assertEqual((self.repo / "app.txt").read_text(), "original\n")
         self.assertEqual(json.loads((a.parent / "workspace.json").read_text()), first)
         self.assertFalse(first["agent_started"])
+
+    def test_checkpoint_round_trip_tracks_staged_and_unstaged_without_source_changes(self):
+        first = prepare(self.root, self.repo, self.commit, "work")
+        checkout = Path(first["checkout"])
+        self.assertEqual(checkpoint(checkout.parent)["status"], "no_tracked_changes")
+        binary = checkout / "binary.dat"
+        binary.write_bytes(b"\x00\x01\xff")
+        git(checkout, "add", "binary.dat")
+        (checkout / "app.txt").write_text("changed\n")
+        (checkout / "private.txt").write_text("skip untracked content")
+        before = git(checkout, "status", "--porcelain")
+        result = checkpoint(checkout.parent)
+        patch_file = Path(result["patch"])
+        self.assertEqual(result["base_commit"], self.commit)
+        self.assertEqual(result["bytes"], patch_file.stat().st_size)
+        self.assertNotIn(b"private.txt", patch_file.read_bytes())
+        self.assertEqual(git(checkout, "status", "--porcelain"), before)
+        self.assertEqual((self.repo / "app.txt").read_text(), "original\n")
+
+        other = Path(prepare(self.root, self.repo, self.commit, "restore")["checkout"])
+        git(other, "apply", "--check", str(patch_file))
+        git(other, "apply", str(patch_file))
+        self.assertEqual((other / "app.txt").read_text(), "changed\n")
+        self.assertEqual((other / "binary.dat").read_bytes(), binary.read_bytes())
+
+    def test_checkpoint_rejects_symlink_or_oversized_output(self):
+        checkout = Path(prepare(self.root, self.repo, self.commit, "work")["checkout"])
+        link = self.base / "attempt-link"
+        link.symlink_to(checkout.parent)
+        with self.assertRaises(WorkspaceError):
+            checkpoint(link)
+        (checkout / "app.txt").write_text("changed\n")
+        with patch("victorfleet.dev_workspace.MAX_PATCH_BYTES", 16):
+            with self.assertRaisesRegex(WorkspaceError, "size limit"):
+                checkpoint(checkout.parent)
+        self.assertEqual(list(checkout.parent.glob("checkpoint-*")), [])
 
     def test_reject_unpinned_commit_invalid_task_and_cleanup(self):
         for commit, task in (("HEAD", "task"), (self.commit, "../escape"),
