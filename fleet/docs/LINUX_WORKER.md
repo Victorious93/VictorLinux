@@ -10,6 +10,7 @@ The existing VictorLinux fleet coordinator remains the only scheduler. A remote 
 ```sh
 victor-linux-worker enroll --url https://100.64.0.1:19970 --fingerprint YOUR_VERIFIED_64_HEX_FINGERPRINT --name pc-01
 victor-linux-worker status
+victor-linux-worker health
 victor-linux-worker run
 ```
 
@@ -70,9 +71,18 @@ A paused model link blocks `inference.run` only. Revoke still uses `victor-fleet
 
 ## Optional systemd user service (opt-in, not installed)
 
-[`fleet/systemd/user/victor-linux-worker.service`](../systemd/user/victor-linux-worker.service) is a template for running the foreground worker as a systemd **user** service. Nothing installs, links or enables it: `fleet/install.sh` does not ship it, and the worker still never starts at boot by itself. To use it, enroll by hand first (above), copy the file to `~/.config/systemd/user/`, then run `systemctl --user enable --now victor-linux-worker`. Stop it with `systemctl --user disable --now victor-linux-worker`; revoke the worker on the primary PC with `victor-fleet revoke`, which ends the loop.
+[`fleet/systemd/user/victor-linux-worker.service`](../systemd/user/victor-linux-worker.service) is a template for running the foreground worker as a systemd **user** service. Nothing installs, links or enables it: `fleet/install.sh` does not ship it, and the worker still never starts at boot by itself. To use it, enroll by hand first (above), approve this machine, copy the file to `~/.config/systemd/user/`, then run `systemctl --user enable --now victor-linux-worker`. Stop it with `systemctl --user disable --now victor-linux-worker`; revoke host approval with `victor-linux-worker revoke-host`; revoke the worker on the primary PC with `victor-fleet revoke`, which ends the loop.
 
-It runs only `victor-linux-worker run`. Inference, `--accept-inputs`, `--accept-outputs` and `--workspace` stay separate owner decisions you add to `ExecStart` one at a time. Exit status 2 (not enrolled, revoked, certificate pin mismatch, journal or storage trouble) is never restarted; other failures restart after 30 s, at most 5 times in 10 minutes. An unreachable coordinator is handled inside the worker by its own backoff. Static checks of the file are in `fleet/tests/test_linux_worker_unit.py`; the unit has not been started under a real systemd user manager, and a Debian or Arch edition has not been booted with it.
+```sh
+victor-linux-worker approve-host
+victor-linux-worker health
+# after editing ExecStart flags, approve again with the same flags
+victor-linux-worker revoke-host
+```
+
+`--approve-host`, `--revoke-host` and `--health` are accepted as aliases. `health --json` prints the same fields. Health reports enrollment, whether a coordinator pin is stored, host-approval match, and the owner-approved policy summary. It never prints the device credential, pairing secret, coordinator pin value, or private key.
+
+The unit runs `victor-linux-worker run --require-host-approval`. That flag fails closed, with no coordinator contact, unless this machine has a private approval file bound to the enrolled device, the state directory, the local machine identity (`/etc/machine-id` or `/var/lib/dbus/machine-id`) and the approved policy digest. Copied state on an unfamiliar USB host, a missing machine-id, or a policy that no longer matches `ExecStart` is refused. Foreground `victor-linux-worker run` without the flag remains supported. Inference, `--accept-inputs`, `--accept-outputs` and `--workspace` stay separate owner decisions you add to `ExecStart` one at a time. Exit status 2 (not enrolled, revoked, host not approved, copied state, certificate pin mismatch, journal or storage trouble) is never restarted; other failures restart after 30 s, at most 5 times in 10 minutes. An unreachable coordinator is handled inside the worker by its own backoff. Static checks of the file are in `fleet/tests/test_linux_worker_unit.py`; the unit has not been started under a real systemd user manager, and a Debian or Arch edition has not been booted with it.
 
 ## Recovery and limits
 

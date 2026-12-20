@@ -1,5 +1,6 @@
 """The opt-in systemd user unit for the Linux worker. Static checks of the file and of fleet/install.sh only:
-nothing here starts systemd, a worker or a network connection, so it says nothing about a real service run."""
+nothing here starts systemd, a worker or a network connection, so it says nothing about a real service run.
+The unit must pass --require-host-approval so a copied USB state directory cannot auto-start on another host."""
 import configparser
 import re
 import unittest
@@ -19,7 +20,13 @@ def parse():
 class WorkerUnitTest(unittest.TestCase):
     def test_runs_only_the_plain_read_only_worker(self):
         cmd = parse()["Service"]["ExecStart"].split()
-        self.assertEqual(cmd, ["/usr/local/bin/victor-linux-worker", "run"])
+        self.assertEqual(cmd, ["/usr/local/bin/victor-linux-worker", "run", "--require-host-approval"])
+
+    def test_service_start_requires_per_machine_host_approval(self):
+        cmd = parse()["Service"]["ExecStart"].split()
+        self.assertIn("--require-host-approval", cmd)
+        self.assertEqual(cmd[0], "/usr/local/bin/victor-linux-worker")
+        self.assertEqual(cmd[1], "run")
 
     def test_no_privileged_or_broader_option_is_enabled_by_default(self):
         text = "\n".join(l for l in UNIT.read_text().splitlines() if not l.lstrip().startswith("#"))
