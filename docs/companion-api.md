@@ -23,3 +23,23 @@ The report (schema 1) contains: a stable PC id and host name, RAM and GPU names/
 3. *Check PC*. The first successful check pins the PC id. Later checks tell you plainly: **offline / tunnel down**, **bad or rotated key**, **wrong host / certificate problem**, **a different PC answered** (id changed), **model changed**, **unsupported report**.
 
 Rotating or revoking the key in the Control Center makes every phone show *bad key* immediately; there is no grace period.
+
+## VictorSMS PC node status (`GET /node`, `victorlinux_node_v1`)
+
+VictorSMS can ask this PC whether local drafting, TTS and embeddings are ready. The inference gateway (Arch and Debian) serves a second read-only report on the same port, with the same Bearer key, TLS, allowlist and scope rules as `/victor/companion`:
+
+```
+GET /node
+Authorization: Bearer <key>
+```
+
+Every other method is `405`. Remote access stays off until the owner turns it on. The administrative Control Center on `127.0.0.1:8787` does not serve this report.
+
+The JSON body (`200`, `application/json`) uses contract `victorlinux_node_v1` and protocol `{major: 1, minor: 0}`. It contains only counts, booleans, and model or node names:
+
+* `node.role` is `victorlinux-pc`. `node.name` is `VSMS_NODE_NAME` if set, otherwise the hostname, otherwise `victorlinux-pc`.
+* `services.llm`: whether the local `llama-server` is reachable and ready, the active or default model *file name*, whether that file is present, and the approved local model names. A scoped linked-device key sees only models on its allowlist. If `llama-server` is down, `reachable` and `ready` are false.
+* `services.tts` and `services.embeddings`: honest installed / enabled / ready flags for this boot. Voice IDs are never listed; `consented_voices` is a count (VictorLinux Piper voices are not a consented-clone registry, so the count is 0 unless a future consent store exists).
+* `gpu`: `checked`, `available`, and `backend` (`vulkan`, `cuda`, `hip`, `rocm`, `cpu`, or `null`).
+
+The report never includes tokens, filesystem paths, IP addresses, voice IDs, secrets or chat text.

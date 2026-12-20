@@ -1,6 +1,6 @@
 """victor-ctl switch MODEL: change the loaded model without a reboot.
 
-Debian serves the API straight from llama-server (no gateway in front), so clients see the API as unavailable
+The Debian inference gateway fronts llama-server, so clients see the API as unavailable
 (connection refused / 503) for the few seconds to minutes the new model takes to load. If the new model fails to
 start or answer, the previous model is started again.
 """
