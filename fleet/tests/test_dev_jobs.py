@@ -211,8 +211,11 @@ class DevelopmentJobTests(unittest.TestCase):
 
     def test_timeout_kills_process_group(self):
         self._write_hang_test()
+        started = time.monotonic()
         receipt = self.run_local("unittest", ["test_hang"], timeout=2)
+        elapsed = time.monotonic() - started
         self.assertTrue(receipt["timed_out"])
+        self.assertLess(elapsed, 20, "timeout did not stop the job promptly")
         self._assert_dead("child.pid")
         self._assert_dead("parent.pid")
 
@@ -234,6 +237,7 @@ class DevelopmentJobTests(unittest.TestCase):
         handle.cancel()
         thread.join(timeout=10)
         self.assertFalse(thread.is_alive())
+        self.assertIn("receipt", result)
         self.assertTrue(result["receipt"]["cancelled"])
         self._assert_dead("child.pid")
         self._assert_dead("parent.pid")
