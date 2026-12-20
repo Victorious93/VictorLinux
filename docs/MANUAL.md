@@ -66,7 +66,7 @@ Built-in: **Dashboard**, **Models**, **Documents**, **Storage**, **Server & Acce
 | Storage | Destinations on existing drives, health (read-only SMART), encrypted backups of settings and chats |
 | Server & Access | Inference API bind address, API keys, phone pairing QR, microphone, Bluetooth and Wi-Fi keyboard, SSH |
 | Mesh | Join your Headscale, share, mesh SSH and related options |
-| Fleet | Optional coordinator for DroidCommand phones; off until you start it |
+| Fleet | Optional coordinator for enrolled Linux workers and Android devices; off until you start it. Mesh peers are network-only and are not shown as ready workers |
 | Linked devices | Which phones may use this PC's models, with a per-phone allowlist, rate limit, pause and revoke. Stays on this PC. Contract: [model-link.md](model-link.md) |
 | Chat | Encrypted chat history on the data partition |
 | Tune | One benchmark to pick fast settings for this PC and this model |

@@ -170,6 +170,60 @@ class App:
         except ValueError:
             return {"message": r.stdout.strip()}
 
+    def _fleet_lib_paths(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        repo_fleet = os.path.abspath(os.path.join(here, "..", "..", "..", "..", "..", "fleet"))
+        return [os.environ.get("VICTOR_FLEET_LIB", ""), "/usr/local/lib/victorfleet", repo_fleet]
+
+    def fleet_view(self):
+        """Import the shared Control Center dashboard helper from the single fleet package."""
+        for lib in self._fleet_lib_paths():
+            if lib and os.path.isdir(os.path.join(lib, "victorfleet")) and lib not in sys.path:
+                sys.path.insert(0, lib)
+        from victorfleet import control_view
+        return control_view
+
+    def fleet_dashboard(self):
+        """Live worker/job view from the existing coordinator. Never starts a second scheduler."""
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            return {
+                "running": False, "fleet_off": True, "standalone": True, "unavailable": True,
+                "message": "Fleet off. Coordinator is stopped. The fleet coordinator interface is unavailable on this session. Local AI and files still work without it.",
+                "dashboard": {
+                    "running": False, "fleet_off": True, "standalone": True, "unavailable": True,
+                    "message": "Fleet off. Coordinator is stopped. The fleet coordinator interface is unavailable on this session. Local AI and files still work without it.",
+                    "linux_workers": [], "android_devices": [], "unknown_devices": [], "mesh_peers": [],
+                    "jobs_active": [], "jobs_recent": [], "pending_approvals": [], "pending_approval_count": 0,
+                    "plans": [], "devices": [],
+                },
+                "devices": [], "plans": [], "jobs": [],
+            }
+        mesh_peers = []
+        try:
+            code, mesh = self.pc_node_api("list")
+            if code == 200 and isinstance(mesh, dict):
+                mesh_peers = mesh.get("nodes") or []
+        except Exception:
+            mesh_peers = []
+        st = self.fleet(["status"])
+        if not isinstance(st, dict):
+            return view.attach_dashboard({"running": False, "error": "invalid fleet status"}, mesh_peers=mesh_peers)
+        if st.get("error") or not st.get("running"):
+            return view.attach_dashboard(st, mesh_peers=mesh_peers)
+        jobs = self.fleet(["jobs"])
+        plans = self.fleet(["plans"])
+        if isinstance(jobs, dict) and jobs.get("error"):
+            jobs = []
+        if isinstance(plans, dict) and plans.get("error"):
+            plans = []
+        if not isinstance(jobs, list):
+            jobs = []
+        if not isinstance(plans, list):
+            plans = []
+        return view.attach_dashboard(st, jobs=jobs, plans=plans, mesh_peers=mesh_peers)
+
     def pc_node_api(self, action, ip=None):
         """Use the same Mesh peer policy and SSH client as victor-node."""
         lib = os.environ.get("VICTOR_FLEET_LIB", "/usr/local/lib/victorfleet")
@@ -247,6 +301,8 @@ class App:
             return 400, {"error": "unknown fleet action"}
         if want and not (isinstance(arg, str) and self.FLEET_ID.match(arg)):
             return 400, {"error": "a valid device/plan id is required"}
+        if cmd == "revoke" and b.get("confirm") is not True:
+            return 400, {"error": "revoke requires explicit confirmation"}
         r = self.fleet([cmd] + ([arg] if want else []), timeout=60)
         if cmd in ("revoke", "unpair") and not (isinstance(r, dict) and r.get("error")):
             sec = tc.load_secrets()
@@ -255,6 +311,11 @@ class App:
                 tc.save_secrets(sec)
                 if isinstance(r, dict):
                     r = dict(r, model_link_keys_revoked=dropped)
+        if isinstance(r, dict) and cmd != "pair":
+            try:
+                r = self.fleet_view().redact_secrets(r)
+            except (ImportError, AttributeError):
+                pass
         return (400 if isinstance(r, dict) and r.get("error") else 200), r
 
     def tail(self, name, n=200):
@@ -1379,9 +1440,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if u.path == "/api/pc-nodes":
                 return self._send(*APP.pc_node_api("list"))
             if u.path == "/api/fleet":
-                st = APP.fleet(["status"])
-                st["plans"] = APP.fleet(["plans"]) if st.get("running") else []
-                return self._send(200, st)
+                return self._send(200, APP.fleet_dashboard())
             if u.path == "/api/keys":
                 return self._send(200, APP.keys_status())
             if u.path == "/api/input":
