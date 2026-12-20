@@ -52,13 +52,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   console.log('PASS real server, authenticated status, CSP nonce');
   // Fleet tab: start / pair / stop the real coordinator through the UI
   await page.locator('[data-t="fleet"]').click();
-  await page.waitForFunction(() => /stopped/i.test(document.getElementById('fOut').textContent));
+  await page.waitForFunction(() => /Fleet off/i.test(document.getElementById('fOut').textContent) && /stopped/i.test(document.getElementById('fOut').textContent));
+  assert.match(await page.locator('#t-fleet').innerText(), /Linux compute workers/);
+  assert.match(await page.locator('#t-fleet').innerText(), /Android devices/);
+  assert.match(await page.locator('#t-fleet').innerText(), /Network-only/);
   await page.click('#fStart');
   await page.waitForFunction(() => /running on 127\.0\.0\.1/.test(document.getElementById('fOut').textContent), null, {timeout: 15000});
   await page.click('#fPair');
   await page.waitForFunction(() => /Pairing secret/.test(document.getElementById('fOut').textContent) && /[0-9a-f]{64}/.test(document.getElementById('fOut').textContent));
   await page.click('#fStop'); await sleep(1500); await page.click('#fRef');
-  await page.waitForFunction(() => /stopped/i.test(document.getElementById('fOut').textContent));
+  await page.waitForFunction(() => /Fleet off/i.test(document.getElementById('fOut').textContent) && /stopped/i.test(document.getElementById('fOut').textContent));
   console.log('PASS fleet tab start/pair/stop');
   // PC fleet: offline peer cannot launch commands; fixture network metadata only.
   await page.route('**/api/pc-nodes', route => {
@@ -71,6 +74,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   });
   await page.click('#pcNodesRefresh');
   await page.waitForFunction(() => document.querySelector('#pcNodesList').textContent.includes('USB test PC'));
+  assert.match(await page.locator('#pcNodesList').innerText(), /not an enrolled worker/);
   assert.equal(await page.locator('#pcNodesList button').count(),2);
   await page.getByRole('button',{name:'Inspect hardware'}).click();
   await page.waitForFunction(() => document.querySelector('#pcNodesInfo').textContent.includes('x86_64'));

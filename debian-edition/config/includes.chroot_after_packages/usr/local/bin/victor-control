@@ -613,32 +613,39 @@ class App(tk.Tk):
     def kali_term(self):
         subprocess.Popen(["xfce4-terminal", "-e", "podman exec -it victor-kali /bin/bash"])
 
-    # ---- Fleet (phones). Every action is `victor-ctl fleet ...` -> victor-fleet; the GUI holds no state or credentials.
+    # ---- Fleet. Every action is `victor-ctl fleet ...` -> victor-fleet; the GUI holds no state or credentials.
     def tab_fleet(self):
         f = ttk.Frame(self.nb, padding=8); self.nb.add(f, text="Fleet")
-        ttk.Label(f, wraplength=820, text="Coordinator for up to 4 DroidCommand phones. Off until you start it; local-only until you enable fleet networking "
-                  "(victor-ctl fleet config --enable-network ADDR). Phones keep their own policy and approvals; revoke removes a phone immediately.").pack(anchor="w")
+        ttk.Label(f, wraplength=820, text="Optional coordinator for enrolled Linux compute workers and Android devices (shared quota, default 4). "
+                  "Off until you start it; local-only until you enable fleet networking (victor-ctl fleet config --enable-network ADDR). "
+                  "Mesh peers on the PC fleet tab are network-only and are never shown as ready workers. "
+                  "Android phones keep their own policy and approvals; revoke asks for confirmation and takes effect immediately.").pack(anchor="w")
         b = ttk.Frame(f); b.pack(fill="x", pady=4)
         for t, fn in (("Refresh", self.fleet_refresh), ("Start", lambda: self.fleet_do("start")), ("Stop", lambda: self.fleet_do("stop")),
-                      ("Pair phone...", self.fleet_pair), ("Pause", lambda: self.fleet_dev("pause")), ("Resume", lambda: self.fleet_dev("resume")),
+                      ("Pair device...", self.fleet_pair), ("Pause", lambda: self.fleet_dev("pause")), ("Resume", lambda: self.fleet_dev("resume")),
                       ("Disable", lambda: self.fleet_dev("disable")), ("Enable", lambda: self.fleet_dev("enable")), ("Revoke", self.fleet_revoke),
                       ("Terminal...", self.fleet_terminal), ("Draft message...", self.fleet_draft)):
             ttk.Button(b, text=t, command=fn).pack(side="left", padx=2)
-        self.fl_devs = tk.Listbox(f, height=5, exportselection=False); self.fl_devs.pack(fill="x", pady=2); self._themed.append(self.fl_devs)
-        self.fl_feat = ttk.Label(f, wraplength=840, justify="left", text="Select a phone to see terminal and messaging availability."); self.fl_feat.pack(anchor="w")
+        self.fl_devs = tk.Listbox(f, height=6, exportselection=False); self.fl_devs.pack(fill="x", pady=2); self._themed.append(self.fl_devs)
+        self.fl_feat = ttk.Label(f, wraplength=840, justify="left", text="Select an enrolled device to see type, capabilities, AI budget and phone features."); self.fl_feat.pack(anchor="w")
         self.fl_devs.bind("<<ListboxSelect>>", lambda e: self.fleet_show_features())
         self._fl_features = {}
+        self._fl_views = {}
+        b3 = ttk.Frame(f); b3.pack(fill="x", pady=4)
+        ttk.Button(b3, text="Cancel selected job", command=self.fleet_cancel_job).pack(side="left", padx=2)
+        self.fl_jobs = tk.Listbox(f, height=4, exportselection=False); self.fl_jobs.pack(fill="x", pady=2); self._themed.append(self.fl_jobs)
+        self.fl_approve = ttk.Label(f, wraplength=840, justify="left", text="Pending approvals: none."); self.fl_approve.pack(anchor="w")
         b2 = ttk.Frame(f); b2.pack(fill="x", pady=4)
         for t, fn in (("Submit plan file...", self.fleet_submit), ("Batch-hash folder...", self.fleet_batch), ("Review", lambda: self.fleet_plan("review")),
                       ("Approve", lambda: self.fleet_plan("approve")), ("Cancel", lambda: self.fleet_plan("cancel")), ("Report", lambda: self.fleet_plan("report"))):
             ttk.Button(b2, text=t, command=fn).pack(side="left", padx=2)
         self.fl_plans = tk.Listbox(f, height=4, exportselection=False); self.fl_plans.pack(fill="x", pady=2); self._themed.append(self.fl_plans)
-        self.fl_out = self.mkout(f); self._fl_dev_ids = []; self._fl_plan_ids = []
+        self.fl_out = self.mkout(f); self._fl_dev_ids = []; self._fl_plan_ids = []; self._fl_job_ids = []; self._fl_job_cancel = []
 
     def tab_pc_nodes(self):
         f = ttk.Frame(self.nb, padding=8); self.nb.add(f, text="PC fleet")
-        ttk.Label(f, wraplength=820, text="VictorLinux-tagged Mesh peers. Online is not proof of SSH, desktop or worker availability. "
-                  "Enroll via Mesh. Verify host keys before SSH and configure the private RustDesk relay separately.").pack(anchor="w")
+        ttk.Label(f, wraplength=820, text="Network-only VictorLinux-tagged Mesh peers. Online is mesh visibility, not enrollment and not a ready compute worker. "
+                  "Enroll a Linux worker separately. Verify host keys before SSH and configure the private RustDesk relay separately.").pack(anchor="w")
         bar = ttk.Frame(f); bar.pack(fill="x", pady=4)
         for label, fn in (("Refresh PCs", self.pc_nodes_refresh), ("SSH terminal", lambda: self.pc_nodes_action("terminal")),
                           ("Inspect hardware", lambda: self.pc_nodes_action("hardware")), ("Open RustDesk client", lambda: self.pc_nodes_action("desktop"))):
@@ -648,6 +655,16 @@ class App(tk.Tk):
         self.pc_nodes_rows = []
         self.pc_nodes_out = self.mkout(f)
         self.out(self.pc_nodes_out, "Refresh PCs to discover tagged Mesh peers.")
+
+    @staticmethod
+    def _fleet_view():
+        here = os.path.dirname(os.path.abspath(__file__))
+        repo_fleet = os.path.abspath(os.path.join(here, "..", "..", "..", "..", "..", "..", "fleet"))
+        for lib in (os.environ.get("VICTOR_FLEET_LIB", ""), "/usr/local/lib/victorfleet", repo_fleet):
+            if lib and os.path.isdir(os.path.join(lib, "victorfleet")) and lib not in sys.path:
+                sys.path.insert(0, lib)
+        from victorfleet import control_view
+        return control_view
 
     @staticmethod
     def _pc_nodes(action, ip=None):
@@ -669,9 +686,11 @@ class App(tk.Tk):
         def done(r):
             self.pc_nodes_list.delete(0, "end")
             self.pc_nodes_rows = r["nodes"]
+            view = self._fleet_view()
             for n in self.pc_nodes_rows:
-                self.pc_nodes_list.insert("end", f"{n['name']}  {'online' if n['online'] else 'offline'}  {n['os']}  {', '.join(n['ips'])}")
-            self.out(self.pc_nodes_out, ("Mesh connected. " if r["connected"] else "Mesh disconnected. ") + r["note"])
+                self.pc_nodes_list.insert("end", view.debian_mesh_line(view.mesh_peer_view(n)))
+            self.out(self.pc_nodes_out, ("Mesh connected. " if r["connected"] else "Mesh disconnected. ") +
+                     "Network-only peers are not enrolled workers. " + r["note"])
         self.bg(lambda: self._pc_nodes("list"), done)
 
     def pc_nodes_action(self, action):
@@ -686,25 +705,61 @@ class App(tk.Tk):
 
     def fleet_refresh(self):
         def get():
-            st = ctl("fleet", "status")
-            plans = ctl("fleet", "plans") if st.get("running") else []
-            return st, plans
-        def done(r):
-            st, plans = r
-            self.fl_devs.delete(0, "end"); self._fl_dev_ids = []
-            for d in st.get("devices", []):
-                ds = d.get("device_state", {})
-                line = (f"{d['name']}  [{d['state']}{' paused' if d['paused'] else ''}{'' if d['enabled'] else ' disabled'}]  "
-                        f"{'connected' if d['connected'] else 'offline'}  bat={ds.get('battery_percent','?')}% thermal={ds.get('thermal','?')}  "
-                        f"root={'yes' if d.get('capabilities', {}).get('root', {}).get('granted') else 'no'}  jobs={len(d['active_jobs'])}")
-                self.fl_devs.insert("end", line); self._fl_dev_ids.append(d["id"])
-                self._fl_features[d["id"]] = d.get("features", {})
+            try:
+                view = self._fleet_view()
+            except Exception:
+                return {"fleet_off": True, "running": False, "standalone": True, "unavailable": True,
+                        "message": "Fleet off. Coordinator is stopped. The fleet coordinator interface is unavailable on this session. Local AI and files still work without it.",
+                        "linux_workers": [], "android_devices": [], "mesh_peers": [], "jobs_active": [],
+                        "pending_approvals": [], "pending_approval_count": 0, "plans": [], "devices": []}
+            try:
+                st = ctl("fleet", "status")
+            except Exception:
+                return view.fleet_off_dashboard(unavailable=True)
+            if not isinstance(st, dict) or not st.get("running"):
+                return view.build_dashboard(st if isinstance(st, dict) else {"running": False})
+            try:
+                jobs = ctl("fleet", "jobs")
+            except Exception:
+                jobs = []
+            try:
+                plans = ctl("fleet", "plans")
+            except Exception:
+                plans = []
+            if not isinstance(jobs, list):
+                jobs = []
+            if not isinstance(plans, list):
+                plans = []
+            return view.build_dashboard(st, jobs=jobs, plans=plans)
+        def done(dash):
+            self.fl_devs.delete(0, "end"); self._fl_dev_ids = []; self._fl_features = {}; self._fl_views = {}
+            if dash.get("fleet_off") or not dash.get("running"):
+                self.fl_jobs.delete(0, "end"); self._fl_job_ids = []; self._fl_job_cancel = []
+                self.fl_plans.delete(0, "end"); self._fl_plan_ids = []
+                self.fl_approve.config(text="Pending approvals: Fleet off.")
+                self.fl_feat.config(text="Fleet off. This PC is a standalone workstation.")
+                try:
+                    text = self._fleet_view().debian_status_text(dash)
+                except Exception:
+                    text = dash.get("message") or "Fleet off. Coordinator is stopped. This PC is a standalone workstation."
+                self.out(self.fl_out, text)
+                return
+            view = self._fleet_view()
+            for d in dash.get("devices") or []:
+                self.fl_devs.insert("end", view.debian_device_line(d)); self._fl_dev_ids.append(d["id"])
+                self._fl_features[d["id"]] = d.get("features") or {}
+                self._fl_views[d["id"]] = d
+            self.fl_jobs.delete(0, "end"); self._fl_job_ids = []; self._fl_job_cancel = []
+            for job in (dash.get("jobs_active") or []) + (dash.get("jobs_recent") or []):
+                self.fl_jobs.insert("end", view.debian_job_line(job))
+                self._fl_job_ids.append(job["id"]); self._fl_job_cancel.append(bool(job.get("cancellable")))
+            pending = dash.get("pending_approvals") or []
+            self.fl_approve.config(text=("Pending approvals: %d" % len(pending)) +
+                                   (("\n" + "\n".join(view.debian_approval_line(x) for x in pending[:8])) if pending else ""))
             self.fl_plans.delete(0, "end"); self._fl_plan_ids = []
-            for p_ in plans:
+            for p_ in dash.get("plans") or []:
                 self.fl_plans.insert("end", f"{p_['id']}  {p_['state']}  {p_['title']}"); self._fl_plan_ids.append(p_["id"])
-            note = st.get("durability_warning") or ("persistent: " + st["persistence"]["reason"] if st.get("running") else "")
-            self.out(self.fl_out, json.dumps({k: st.get(k) for k in ("running", "bind", "network_enabled", "fingerprint_sha256", "job_counts")}, indent=2) +
-                     ("\n" + note if note else "") + ("" if st.get("running") else "\nCoordinator is stopped (press Start)."))
+            self.out(self.fl_out, view.debian_status_text(dash))
         self.bg(get, done)
 
     FLEET_FEATURES = (("terminal", "Terminal"), ("shell_oneshot", "One-shot command"), ("messaging_sms", "SMS drafts"), ("messaging_email", "Email drafts"))
@@ -719,11 +774,22 @@ class App(tk.Tk):
 
     def fleet_show_features(self):
         i = self.fl_devs.curselection()
-        if i: self.fl_feat.config(text=self.fleet_feature_text(self._fl_dev_ids[i[0]]))
+        if not i:
+            return
+        dev_id = self._fl_dev_ids[i[0]]
+        view = self._fl_views.get(dev_id) or {}
+        lines = [view.get("node_label") or "Enrolled device", self._fleet_view().debian_device_line(view)]
+        if view.get("phone_controls"):
+            lines.append(self.fleet_feature_text(dev_id))
+        else:
+            lines.append("Phone terminal and drafts apply only to enrolled Android devices.")
+        self.fl_feat.config(text="\n".join(lines))
 
     def fleet_terminal(self):
         d = self._fl_sel(self.fl_devs, self._fl_dev_ids)
         if not d: return
+        if not (self._fl_views.get(d) or {}).get("phone_controls"):
+            messagebox.showinfo("Fleet", "Terminal is only available on an enrolled Android device."); return
         st = self._fl_features.get(d, {}).get("terminal", {})
         if st.get("state") != "ready":
             messagebox.showinfo("Terminal not available", f"{st.get('state', 'unknown').replace('_', ' ')}: {st.get('action') or st.get('detail') or ''}"); return
@@ -737,6 +803,8 @@ class App(tk.Tk):
     def fleet_draft(self):
         d = self._fl_sel(self.fl_devs, self._fl_dev_ids)
         if not d: return
+        if not (self._fl_views.get(d) or {}).get("phone_controls"):
+            messagebox.showinfo("Fleet", "Drafts are only available on an enrolled Android device."); return
         f = self._fl_features.get(d, {})
         win = tk.Toplevel(self); win.title("Draft for the phone's owner to review"); win.transient(self)
         ttk.Label(win, wraplength=560, text="This hands a draft to VictorSMS on the phone. The phone shows the recipients, the sending identity and the contents; only the "
@@ -778,8 +846,18 @@ class App(tk.Tk):
 
     def fleet_revoke(self):
         d = self._fl_sel(self.fl_devs, self._fl_dev_ids)
-        if d and messagebox.askyesno("Revoke", "Revoke this phone? Its credential stops working immediately and its running jobs are parked for review."):
+        if d and messagebox.askyesno("Revoke", "Revoke this device? Its credential stops working immediately and its running jobs are parked for review."):
             self.bg(lambda: ctl("fleet", "revoke", d), lambda r: self.fleet_refresh())
+
+    def fleet_cancel_job(self):
+        job = self._fl_sel(self.fl_jobs, self._fl_job_ids)
+        if not job:
+            return
+        idx = self._fl_job_ids.index(job)
+        if not self._fl_job_cancel[idx]:
+            messagebox.showinfo("Fleet", "That job is not queued or running, so it cannot be cancelled."); return
+        if messagebox.askyesno("Cancel job", "Cancel this job? Queued work stops; running work is asked to stop."):
+            self.bg(lambda: ctl("fleet", "cancel", job), lambda r: self.fleet_refresh())
 
     def fleet_pair(self):
         def done(r):
