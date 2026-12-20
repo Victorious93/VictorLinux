@@ -392,7 +392,7 @@ class ModelLinkTest(unittest.TestCase):
                 return {"error": "coordinator down"}
 
         held = Stub()
-        code, body = control_center.App.fleet_action(held, {"cmd": "revoke", "arg": "dev-aabbccddeeff"})
+        code, body = control_center.App.fleet_action(held, {"cmd": "revoke", "arg": "dev-aabbccddeeff", "confirm": True})
         self.assertEqual(code, 400)
         self.assertEqual(a.chat()[0], 200)
 
@@ -402,7 +402,7 @@ class ModelLinkTest(unittest.TestCase):
                 return {"ok": True}
 
         ok = Ok()
-        code, body = control_center.App.fleet_action(ok, {"cmd": "revoke", "arg": "dev-aabbccddeeff"})
+        code, body = control_center.App.fleet_action(ok, {"cmd": "revoke", "arg": "dev-aabbccddeeff", "confirm": True})
         self.assertEqual((code, ok.args, body.get("model_link_keys_revoked")), (200, ["revoke", "dev-aabbccddeeff"], 1))
         self.assertEqual(a.chat()[0], 401)
         self.assertEqual(b.chat()[0], 200)

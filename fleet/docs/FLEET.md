@@ -46,7 +46,7 @@ The `verify-shell` command checks readiness, sends only a randomly marked `print
 
 The doctor requires an online DroidCommand worker and both VictorSuite Terminal and One-shot permissions. A stale "ready" flag from an offline phone is never treated as ready. Exit codes: 0 ready, 3 not ready, 2 no matching paired device. The actual command still requires on-device user approval in VictorSuite. DroidCommand-AI and VictorSuite must both have the matching live AIDL broker support (see DroidCommand-AI PR #380 / VictorSuite PR #123).
 
-Everything the Control Center's **Fleet** section (Debian: Tk tab; Arch: web tab) does is one of these commands.
+Everything the Control Center's **Fleet** section (Debian: Tk tab; Arch: web tab) does is one of these commands. The Fleet tab classifies enrolled Linux compute workers, enrolled Android devices, and network-only mesh peers separately. A mesh peer is never shown as a ready worker. Live capabilities, queue slots, reported `vos_resources` AI budget (a hardware estimate, not verified inference capacity), jobs, pending approvals, job cancel, and per-node disable/revoke come from this same coordinator.
 Implemented verbs: `serve start stop status logs [--file] pair devices pause resume enable disable revoke unpair config
 submit plans review approve jobs cancel report workflow batch-hash|apk-test|checksum|handoff|tasker`.
 
