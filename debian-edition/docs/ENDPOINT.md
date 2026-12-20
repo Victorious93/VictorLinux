@@ -1,6 +1,6 @@
 # OpenAI-compatible endpoint (for DroidCommand-AI)
 
-Served by `llama-server` from llama.cpp (pinned commit). `victor-ctl api connection` prints base URL, auth mode, TLS certificate SHA-256 and (with `--reveal-key`) the API key.
+Served by the Debian inference gateway, which fronts `llama-server` (pinned llama.cpp) on loopback. `victor-ctl api connection` prints base URL, auth mode, TLS certificate SHA-256 and (with `--reveal-key`) the API key. VictorSMS reads `GET /node` (`victorlinux_node_v1`) on this same port; see [companion-api.md](../../docs/companion-api.md).
 
 | Setting | Default | Remote |
 |---|---|---|

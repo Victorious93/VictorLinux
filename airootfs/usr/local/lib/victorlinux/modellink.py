@@ -46,6 +46,7 @@ LOOPBACK_NETS = tuple(ipaddress.ip_network(n) for n in ("127.0.0.0/8", "::1/128"
 # Paths a linked device may use. Everything else is 404 for linked keys.
 LINK_EXACT = {
     ("GET", "/victor/link"), ("GET", "/victor/capabilities"), ("GET", "/victor/companion"),
+    ("GET", "/node"),
     ("GET", "/v1/models"), ("GET", "/models"),
     ("POST", "/v1/chat/completions"), ("POST", "/v1/completions"), ("POST", "/v1/embeddings"),
     ("POST", "/chat/completions"), ("POST", "/completions"), ("POST", "/embeddings"),

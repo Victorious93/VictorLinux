@@ -80,6 +80,9 @@ install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/model_advisor.py" \
 # encrypted-drive unlock/lock: one shared implementation (also used by the Arch edition)
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/luksunlock.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/luksunlock.py
+# victorlinux_node_v1 GET /node report builder, shared with the Arch edition
+install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/nodestatus.py" \
+  config/includes.chroot_after_packages/usr/local/lib/victorlinux/nodestatus.py
 if [ "$PROFILE" = nvidia ]; then
   cp config/package-lists/90-nvidia.list.chroot.nvidia config/package-lists/90-nvidia.list.chroot
 fi
