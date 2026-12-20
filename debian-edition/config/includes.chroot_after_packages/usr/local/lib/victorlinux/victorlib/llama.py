@@ -1,9 +1,11 @@
 """llama.cpp service control (transient user unit; single instance; no tools/MCP flags ever passed)."""
-import ipaddress, os, secrets, shlex, json
+import ipaddress, os, secrets, shlex, json, sys, time
 from .common import *
 from . import hw, models, vision
 
 UNIT = "victor-llama"
+GW_UNIT = "victor-gateway"
+UPSTREAM_PORT = 18081
 DEFAULTS = {"model": "", "backend": "auto", "ctx": 4096, "mem_limit_gb": 0.0, "port": 8080, "bind": "127.0.0.1",
             "parallel": 1, "cache_ram_mb": "auto", "sleep_idle_minutes": 15, "jinja": False, "threads": 0, "autotune_apply": True,
             "mmproj": "",
@@ -99,6 +101,10 @@ def key_path():
     return data_path("secrets", "api.key")
 
 
+def upstream_key_path():
+    return data_path("secrets", "upstream.key")
+
+
 def ensure_key(rotate=False):
     p = key_path()
     if rotate or not os.path.exists(p):
@@ -134,7 +140,9 @@ def cert_fingerprint():
 
 
 def is_running():
-    return run(["systemctl", "--user", "is-active", UNIT]).stdout.strip() == "active"
+    llama_up = run(["systemctl", "--user", "is-active", UNIT]).stdout.strip() == "active"
+    gw_up = run(["systemctl", "--user", "is-active", GW_UNIT]).stdout.strip() == "active"
+    return llama_up and gw_up
 
 
 def resolve_cache_ram_mb(c, model_bytes, mem_available_bytes):
@@ -241,19 +249,27 @@ def start():
         c = dict(c, threads=tuned)
     ip = ipaddress.ip_address(c["bind"])
     remote = not ip.is_loopback
-    key_file = ensure_key() if remote else None
+    if remote:
+        ensure_key()
     tls = ensure_tls(c["bind"]) if (remote and c["remote"]["tls"]) else None
+    upstream_key = ensure_upstream_key()
     cache_mb = resolve_cache_ram_mb(c, info["size"], mem_info().get("available"))
     try:
         resolved = vision.resolve_mmproj(mp, c.get("mmproj") or "")
     except vision.VisionError as exc:
         raise VictorError(str(exc)) from None
-    argv = build_command(c, backend, mp, key_file, tls, cache_ram_mb=cache_mb, mmproj=resolved.get("path"))
+    internal_port = UPSTREAM_PORT if int(c["port"]) != UPSTREAM_PORT else UPSTREAM_PORT + 1
+    internal = dict(c, bind="127.0.0.1", port=internal_port)
+    argv = build_command(internal, backend, mp, upstream_key, None, cache_ram_mb=cache_mb, mmproj=resolved.get("path"))
     props = ["-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0", "-p", "NoNewPrivileges=yes", "-p", "PrivateTmp=yes",
              "-p", "ProtectSystem=strict", "-p", f"ReadWritePaths={RUN}"]
     r = run(["systemd-run", "--user", f"--unit={UNIT}", "--collect", "--quiet", *props, "--", *argv], timeout=30)
     if r.returncode != 0:
         raise VictorError("Could not start the service: " + (r.stderr.strip() or r.stdout.strip()))
+    gw = _start_gateway(c, internal_port)
+    if not gw:
+        run(["systemctl", "--user", "stop", UNIT])
+        raise VictorError("Could not start the inference gateway.")
     write_json_atomic(f"{RUN}/llama.runtime.json", {"backend": backend, "model": c["model"], "bind": c["bind"],
                       "port": c["port"], "tls": bool(tls), "memory_limit": limit, "warnings": warn,
                       "running": True, "vision": bool(resolved.get("path")), "mmproj": resolved.get("path"),
@@ -261,10 +277,41 @@ def start():
     return {"started": True, "backend": backend, "warnings": warn, "argv_redacted": [shlex.quote(x) for x in argv]}
 
 
+def ensure_upstream_key():
+    p = upstream_key_path()
+    if not os.path.exists(p):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(32))
+    return p
+
+
+def _start_gateway(c, upstream_port):
+    here = os.path.dirname(os.path.abspath(__file__))
+    lib = os.path.dirname(here)
+    env = ["--setenv=PYTHONPATH=" + lib]
+    cmd = [sys.executable, "-m", "victorlib.gateway", "--upstream-port", str(upstream_port),
+           "--bind", c["bind"], "--port", str(int(c["port"]))]
+    run(["systemctl", "--user", "stop", GW_UNIT])
+    r = run(["systemd-run", "--user", f"--unit={GW_UNIT}", "--collect", "--quiet", *env, "--", *cmd], timeout=30)
+    if r.returncode != 0:
+        return False
+    # systemd-run returns as soon as the unit is spawned; a crash on import would otherwise look like success.
+    for _ in range(20):
+        if run(["systemctl", "--user", "is-active", GW_UNIT]).stdout.strip() == "active":
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def stop():
+    gw = run(["systemctl", "--user", "stop", GW_UNIT])
     r = run(["systemctl", "--user", "stop", UNIT])
     if r.returncode not in (0, 5):
         raise VictorError(r.stderr.strip())
+    if gw.returncode not in (0, 5):
+        raise VictorError(gw.stderr.strip())
     return {"stopped": True}
 
 
