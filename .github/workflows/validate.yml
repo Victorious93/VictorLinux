@@ -92,6 +92,8 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p 'test_boot_mesh.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_pc_dashboard.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_linux_worker_host.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_linux_worker_unit.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_inputs.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_owner_checksum.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_victortasker_route.py' -v
