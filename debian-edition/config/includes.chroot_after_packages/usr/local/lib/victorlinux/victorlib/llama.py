@@ -1,5 +1,5 @@
 """llama.cpp service control (transient user unit; single instance; no tools/MCP flags ever passed)."""
-import ipaddress, os, secrets, shlex, json, sys
+import ipaddress, os, secrets, shlex, json, sys, time
 from .common import *
 from . import hw, models, vision
 
@@ -295,7 +295,14 @@ def _start_gateway(c, upstream_port):
            "--bind", c["bind"], "--port", str(int(c["port"]))]
     run(["systemctl", "--user", "stop", GW_UNIT])
     r = run(["systemd-run", "--user", f"--unit={GW_UNIT}", "--collect", "--quiet", *env, "--", *cmd], timeout=30)
-    return r.returncode == 0
+    if r.returncode != 0:
+        return False
+    # systemd-run returns as soon as the unit is spawned; a crash on import would otherwise look like success.
+    for _ in range(20):
+        if run(["systemctl", "--user", "is-active", GW_UNIT]).stdout.strip() == "active":
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def stop():

@@ -20,7 +20,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import victorcommon as tc  # noqa: E402
 import companion  # noqa: E402
-import nodestatus  # noqa: E402
+import arch_nodestatus  # noqa: E402
 import apikeys  # noqa: E402
 import vision  # noqa: E402
 import modellink  # noqa: E402
@@ -296,7 +296,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 denied = modellink.denial(pol, self.client_address[0], bool(self.cfg.get("tls")), self.command, path)
                 if denied:
                     return self._link_err(denied)
-            return self._json(200, nodestatus.arch_report(self.cfg, self._meta))
+            return self._json(200, arch_nodestatus.arch_report(self.cfg, self._meta))
         if pol is not None:
             done = self._model_link(pol, path)
             if done:
