@@ -1,11 +1,15 @@
-"""GET /node (victorlinux_node_v1) on the Debian inference gateway."""
+"""GET /node (victorlinux_node_v1) on the Debian inference gateway.
+
+Uses unittest only: the Debian ISO workflow runs `python3 -I -m unittest discover`.
+"""
+import http.client
 import json
 import os
 import sys
+import tempfile
 import threading
+import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
-
-import pytest
 
 LIB = os.path.join(os.path.dirname(__file__), "..", "config", "includes.chroot_after_packages",
                    "usr", "local", "lib", "victorlinux")
@@ -13,7 +17,7 @@ ARCH = os.path.join(os.path.dirname(__file__), "..", "..", "airootfs", "usr", "l
 sys.path.insert(0, LIB)
 sys.path.insert(0, ARCH)
 
-from victorlib import gateway  # noqa: E402
+from victorlib import common, gateway, nodeinfo  # noqa: E402
 import nodestatus  # noqa: E402
 
 KEY = "debian-test-key-1234567890"
@@ -48,7 +52,6 @@ def serving(handler):
 
 
 def request(port, method, path, body=None, headers=None):
-    import http.client
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         conn.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers or {})
@@ -58,73 +61,87 @@ def request(port, method, path, body=None, headers=None):
         conn.close()
 
 
-@pytest.fixture
-def debian_node(tmp_path, monkeypatch):
-    run = tmp_path / "run"
-    data = run / "data"
-    (data / "models").mkdir(parents=True)
-    (data / "models" / "model.gguf").write_bytes(b"GGUF")
-    (data / "secrets").mkdir()
-    (data / "secrets" / "api.key").write_text(KEY)
-    (data / "config").mkdir()
-    root = run / "root"
-    os.symlink(data, root)
-    monkeypatch.setenv("VICTOR_RUN", str(run))
-    from victorlib import common
-    monkeypatch.setattr(common, "RUN", str(run))
-    monkeypatch.setattr(common, "ROOT_LINK", str(root))
-    monkeypatch.setattr(common, "DATA_MP", str(data))
-    from victorlib import nodeinfo
-    monkeypatch.setattr(nodeinfo, "RUN", str(run))
-    (run / "llama.runtime.json").write_text(json.dumps({
-        "running": True, "model": "model.gguf", "backend": {"backend": "cpu", "accelerated": False},
-    }))
-    Upstream.healthy = True
-    up, up_thread = serving(Upstream)
-    monkeypatch.setattr(nodestatus, "health_ok", lambda port, timeout=2: Upstream.healthy and port != 1)
-    gateway.Handler.cfg = {
-        "require_auth": True, "api_key": KEY, "upstream_port": up.server_port,
-        "upstream_key": "UPSTREAM-SECRET", "max_body": 1024, "tls": False,
-    }
-    gw, gw_thread = serving(gateway.Handler)
-    try:
-        yield gw.server_port, {"Authorization": "Bearer " + KEY}
-    finally:
-        gw.shutdown(); gw.server_close(); gw_thread.join()
-        up.shutdown(); up.server_close(); up_thread.join()
+class DebianNodeGateway(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        run = os.path.join(self.tmp.name, "run")
+        data = os.path.join(run, "data")
+        os.makedirs(os.path.join(data, "models"))
+        os.makedirs(os.path.join(data, "secrets"))
+        os.makedirs(os.path.join(data, "config"))
+        with open(os.path.join(data, "models", "model.gguf"), "wb") as f:
+            f.write(b"GGUF")
+        with open(os.path.join(data, "secrets", "api.key"), "w") as f:
+            f.write(KEY)
+        root = os.path.join(run, "root")
+        os.symlink(data, root)
+        self._saved = {
+            "RUN": common.RUN, "ROOT_LINK": common.ROOT_LINK, "DATA_MP": common.DATA_MP,
+            "node_RUN": nodeinfo.RUN, "health_ok": nodestatus.health_ok, "cfg": gateway.Handler.cfg,
+            "victor_run": os.environ.get("VICTOR_RUN"),
+        }
+        os.environ["VICTOR_RUN"] = run
+        common.RUN = run
+        common.ROOT_LINK = root
+        common.DATA_MP = data
+        nodeinfo.RUN = run
+        with open(os.path.join(run, "llama.runtime.json"), "w") as f:
+            json.dump({"running": True, "model": "model.gguf",
+                       "backend": {"backend": "cpu", "accelerated": False}}, f)
+        Upstream.healthy = True
+        nodestatus.health_ok = lambda port, timeout=2: Upstream.healthy and port != 1
+        self.up, self.up_thread = serving(Upstream)
+        gateway.Handler.cfg = {
+            "require_auth": True, "api_key": KEY, "upstream_port": self.up.server_port,
+            "upstream_key": "UPSTREAM-SECRET", "max_body": 1024, "tls": False,
+        }
+        self.gw, self.gw_thread = serving(gateway.Handler)
+        self.port = self.gw.server_port
+        self.ok = {"Authorization": "Bearer " + KEY}
 
+    def tearDown(self):
+        self.gw.shutdown(); self.gw.server_close(); self.gw_thread.join()
+        self.up.shutdown(); self.up.server_close(); self.up_thread.join()
+        common.RUN = self._saved["RUN"]
+        common.ROOT_LINK = self._saved["ROOT_LINK"]
+        common.DATA_MP = self._saved["DATA_MP"]
+        nodeinfo.RUN = self._saved["node_RUN"]
+        nodestatus.health_ok = self._saved["health_ok"]
+        gateway.Handler.cfg = self._saved["cfg"]
+        if self._saved["victor_run"] is None:
+            os.environ.pop("VICTOR_RUN", None)
+        else:
+            os.environ["VICTOR_RUN"] = self._saved["victor_run"]
+        self.tmp.cleanup()
 
-def _assert_schema(body):
-    assert body["contract"] == "victorlinux_node_v1"
-    assert body["protocol"] == {"major": 1, "minor": 0}
-    assert set(body["services"]) == {"llm", "tts", "embeddings"}
-    assert body["services"]["llm"]["approved_count"] == len(body["services"]["llm"]["approved_models"])
-    assert body["services"]["tts"]["consented_voices"] == 0
-    assert body["services"]["embeddings"]["enabled"] is False
+    def _assert_schema(self, body):
+        self.assertEqual(body["contract"], "victorlinux_node_v1")
+        self.assertEqual(body["protocol"], {"major": 1, "minor": 0})
+        self.assertEqual(set(body["services"]), {"llm", "tts", "embeddings"})
+        self.assertEqual(body["services"]["llm"]["approved_count"], len(body["services"]["llm"]["approved_models"]))
+        self.assertEqual(body["services"]["tts"]["consented_voices"], 0)
+        self.assertIs(body["services"]["embeddings"]["enabled"], False)
 
+    def test_auth_methods_schema_privacy(self):
+        self.assertEqual(request(self.port, "GET", "/node")[0], 401)
+        self.assertEqual(request(self.port, "GET", "/node", headers={"Authorization": "Bearer wrong"})[0], 401)
+        for method in ("POST", "PUT", "DELETE"):
+            self.assertEqual(request(self.port, method, "/node", {}, self.ok)[0], 405)
+        status, raw = request(self.port, "GET", "/node", headers=self.ok)
+        self.assertEqual(status, 200)
+        body = json.loads(raw)
+        self._assert_schema(body)
+        text = raw.decode()
+        for leak in (SECRET_PATH, "/secret/place", "UPSTREAM-SECRET", KEY, os.sep + "secret"):
+            self.assertNotIn(leak, text)
+        self.assertEqual(body["services"]["llm"]["default_model"], "model.gguf")
+        self.assertNotIn("/", json.dumps(body).replace("victorlinux_node_v1", ""))
 
-def test_debian_node_auth_methods_schema_privacy(debian_node):
-    port, ok = debian_node
-    assert request(port, "GET", "/node")[0] == 401
-    assert request(port, "GET", "/node", headers={"Authorization": "Bearer wrong"})[0] == 401
-    for method in ("POST", "PUT", "DELETE"):
-        assert request(port, method, "/node", {}, ok)[0] == 405
-    status, raw = request(port, "GET", "/node", headers=ok)
-    assert status == 200
-    body = json.loads(raw)
-    _assert_schema(body)
-    text = raw.decode()
-    for leak in (SECRET_PATH, "/secret/place", "UPSTREAM-SECRET", KEY, str(os.sep) + "secret"):
-        assert leak not in text
-    assert body["services"]["llm"]["default_model"] == "model.gguf"
-    assert "/" not in json.dumps(body).replace("victorlinux_node_v1", "")
-
-
-def test_debian_node_when_llama_is_down(debian_node, monkeypatch):
-    port, ok = debian_node
-    Upstream.healthy = False
-    monkeypatch.setattr(nodestatus, "health_ok", lambda port, timeout=2: False)
-    status, raw = request(port, "GET", "/node", headers=ok)
-    assert status == 200
-    llm = json.loads(raw)["services"]["llm"]
-    assert llm["reachable"] is False and llm["ready"] is False
+    def test_llama_server_down(self):
+        Upstream.healthy = False
+        nodestatus.health_ok = lambda port, timeout=2: False
+        status, raw = request(self.port, "GET", "/node", headers=self.ok)
+        self.assertEqual(status, 200)
+        llm = json.loads(raw)["services"]["llm"]
+        self.assertIs(llm["reachable"], False)
+        self.assertIs(llm["ready"], False)
