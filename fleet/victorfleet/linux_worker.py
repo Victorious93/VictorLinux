@@ -22,7 +22,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from . import linux_resources, local_inference, node, persistence
+from . import linux_host, linux_resources, local_inference, node, persistence
 from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
@@ -172,7 +172,7 @@ class Journal:
         self.db = None
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            for name in ("worker.db", "worker.db-wal", "worker.db-shm", "device.pem"):
+            for name in ("worker.db", "worker.db-wal", "worker.db-shm", "device.pem", linux_host.APPROVAL_NAME):
                 p = self.path / name
                 if p.exists() or p.is_symlink():
                     st = p.lstat()
@@ -660,30 +660,70 @@ class Worker:
                 self.j.queue(self.device, typ, result)
                 db.execute("UPDATE attempts SET status='result' WHERE job=? AND n=?", (row["job"], row["n"]))
 
+def _add_policy_arguments(parser):
+    parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--model-port", type=int, help="offer inference.run using the llama-server on 127.0.0.1:PORT")
+    parser.add_argument("--model", help="the one model alias coordinator jobs may use")
+    parser.add_argument("--model-key-file", type=Path, help="file holding that server's API key")
+    parser.add_argument("--accept-inputs", action="store_true",
+                        help="offer linux.hash_input, which downloads one job input from the coordinator")
+    parser.add_argument("--accept-outputs", action="store_true",
+                        help="offer linux.copy_input, which downloads one job input and uploads it back as that job's result file")
+    parser.add_argument("--ai-budget-cap-mib", type=int,
+                        help="owner ceiling on the AI memory budget reported to the coordinator (default: free RAM minus headroom only)")
+
+
+def _normalize_cli(argv):
+    """Accept --approve-host / --revoke-host / --health as well as the subcommands."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    aliases = {"--approve-host": "approve-host", "--revoke-host": "revoke-host", "--health": "health"}
+    if args and args[0] in aliases:
+        args[0] = aliases[args[0]]
+    return args
+
+
+def _owner_policy(a):
+    cap = None
+    if a.ai_budget_cap_mib is not None:
+        if a.model_port is None or not 0 <= a.ai_budget_cap_mib <= 1 << 24:
+            raise WorkerError("--ai-budget-cap-mib needs local inference and a value from 0 to 16777216")
+        cap = a.ai_budget_cap_mib << 20
+    workspace = None
+    if a.workspace:
+        workspace = a.workspace.resolve(strict=True)
+        if not workspace.is_dir() or workspace == Path("/") or workspace == Path.home().resolve():
+            raise WorkerError("Choose a dedicated workspace, not the whole filesystem or home")
+    if a.model_port is not None or a.model or a.model_key_file:
+        if a.model_port is None or not a.model:
+            raise WorkerError("Local inference needs both --model-port and --model")
+    policy = linux_host.policy_from_values(
+        workspace=workspace, model_port=a.model_port, model=a.model, model_key_file=a.model_key_file,
+        accept_inputs=a.accept_inputs, accept_outputs=a.accept_outputs, ai_budget_cap_mib=a.ai_budget_cap_mib)
+    return workspace, cap, policy
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="action", required=True)
     e = sub.add_parser("enroll")
     e.add_argument("--url", required=True); e.add_argument("--fingerprint", required=True); e.add_argument("--name", required=True)
-    r = sub.add_parser("run"); r.add_argument("--workspace", type=Path)
-    r.add_argument("--model-port", type=int, help="offer inference.run using the llama-server on 127.0.0.1:PORT")
-    r.add_argument("--model", help="the one model alias coordinator jobs may use")
-    r.add_argument("--model-key-file", type=Path, help="file holding that server's API key")
-    r.add_argument("--accept-inputs", action="store_true",
-                   help="offer linux.hash_input, which downloads one job input from the coordinator")
-    r.add_argument("--accept-outputs", action="store_true",
-                   help="offer linux.copy_input, which downloads one job input and uploads it back as that job's result file")
-    r.add_argument("--ai-budget-cap-mib", type=int,
-                   help="owner ceiling on the AI memory budget reported to the coordinator (default: free RAM minus headroom only)")
+    r = sub.add_parser("run")
+    _add_policy_arguments(r)
+    r.add_argument("--require-host-approval", action="store_true",
+                   help="refuse to start unless this machine has an owner-approved host binding")
+    approve = sub.add_parser("approve-host", help="record owner approval for this machine and the enrolled worker state")
+    _add_policy_arguments(approve)
+    sub.add_parser("revoke-host", help="remove this machine's host approval without re-enabling the worker")
+    h = sub.add_parser("health", help="report enrollment, host approval and policy without secrets")
+    _add_policy_arguments(h)
+    h.add_argument("--json", action="store_true", help="print health as JSON")
     sub.add_parser("status")
-    a = ap.parse_args(argv)
+    a = ap.parse_args(_normalize_cli(argv))
     j = None
     try:
-        cap = None
-        if a.action == "run" and a.ai_budget_cap_mib is not None:
+        if getattr(a, "ai_budget_cap_mib", None) is not None:
             if a.model_port is None or not 0 <= a.ai_budget_cap_mib <= 1 << 24:
                 raise WorkerError("--ai-budget-cap-mib needs local inference and a value from 0 to 16777216")
-            cap = a.ai_budget_cap_mib << 20
         if os.geteuid() == 0:
             raise WorkerError("Run as the normal VictorLinux owner, never root")
         os.umask(0o077)
@@ -698,19 +738,42 @@ def main(argv=None):
             ident = j.identity()
             print(json.dumps({"enrolled": bool(ident.get("device_id")), "device_id": ident.get("device_id"),
                 "revoked": bool(ident.get("revoked")), "pending_messages": j.db.execute("SELECT COUNT(*) FROM outgoing").fetchone()[0]}, indent=2))
+        elif a.action == "approve-host":
+            ident = j.identity()
+            if not ident.get("credential") or ident.get("revoked") or not ident.get("device_id"):
+                raise WorkerError("Enroll a non-revoked worker first")
+            _, _, policy = _owner_policy(a)
+            linux_host.write_approval(j.path, ident["device_id"], policy)
+            print("Host approved for this machine and the enrolled worker state.")
+        elif a.action == "revoke-host":
+            removed = linux_host.revoke_approval(j.path)
+            print("Host approval revoked." if removed else "No host approval was present.")
+        elif a.action == "health":
+            ident = j.identity()
+            policy = None
+            if any((a.workspace, a.model_port, a.model, a.model_key_file, a.accept_inputs, a.accept_outputs,
+                    a.ai_budget_cap_mib is not None)):
+                _, _, policy = _owner_policy(a)
+            report = linux_host.health_report(j.path, ident, policy=policy)
+            if a.json:
+                print(json.dumps(report, indent=2, sort_keys=True))
+            else:
+                print("enrolled: " + ("yes" if report["enrolled"] else "no"))
+                print("device_id: " + (report["device_id"] or "-"))
+                print("revoked: " + ("yes" if report["revoked"] else "no"))
+                print("coordinator_pin_present: " + ("yes" if report["coordinator_pin_present"] else "no"))
+                print("host_approval: " + report["host_approval"])
+                print("policy: " + (json.dumps(report["policy"], sort_keys=True) if report["policy"] else "-"))
         else:
             ident = j.identity()
             if not ident.get("credential") or ident.get("revoked"):
                 raise WorkerError("Enroll a non-revoked worker first")
-            workspace = None
-            if a.workspace:
-                workspace = a.workspace.resolve(strict=True)
-                if not workspace.is_dir() or workspace == Path("/") or workspace == Path.home().resolve():
-                    raise WorkerError("Choose a dedicated workspace, not the whole filesystem or home")
+            workspace, cap, policy = _owner_policy(a)
+            if a.require_host_approval:
+                # Fail closed before any coordinator URL, pin or credential is used.
+                linux_host.require_host_approval(j.path, ident, policy)
             model = None
             if a.model_port is not None or a.model or a.model_key_file:
-                if a.model_port is None or not a.model:
-                    raise WorkerError("Local inference needs both --model-port and --model")
                 key = a.model_key_file.read_text().strip() if a.model_key_file else None
                 try:
                     model = local_inference.LocalModel(a.model_port, a.model, key)
@@ -725,7 +788,7 @@ def main(argv=None):
         return 0
     except KeyboardInterrupt:
         return 0
-    except (WorkerError, OSError, ValueError, ProtocolError, sqlite3.Error, subprocess.SubprocessError) as e:
+    except (WorkerError, linux_host.HostError, OSError, ValueError, ProtocolError, sqlite3.Error, subprocess.SubprocessError) as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 2
     finally:
