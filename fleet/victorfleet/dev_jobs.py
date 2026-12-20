@@ -427,7 +427,7 @@ def _clean_env(home, checkout):
 
 def _bwrap_argv(bwrap, workspace, checkout, command, env):
     argv = [
-        bwrap, "--unshare-net", "--die-with-parent", "--new-session",
+        bwrap, "--unshare-net", "--die-with-parent",
         "--ro-bind", "/usr", "/usr",
         "--ro-bind-try", "/lib", "/lib",
         "--ro-bind-try", "/lib64", "/lib64",
@@ -447,7 +447,7 @@ def _bwrap_argv(bwrap, workspace, checkout, command, env):
 
 def _bwrap_merged_usr_argv(bwrap, workspace, checkout, command, env):
     argv = [
-        bwrap, "--unshare-net", "--die-with-parent", "--new-session",
+        bwrap, "--unshare-net", "--die-with-parent",
         "--ro-bind", "/usr", "/usr",
         "--symlink", "usr/bin", "/bin",
         "--symlink", "usr/lib", "/lib",
@@ -525,11 +525,41 @@ def _read_capped(stream, cap, sink):
         sink["truncated"] = truncated
 
 
+def _iter_proc_parents():
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/" + name + "/stat", encoding="ascii") as stream:
+                stat_line = stream.read()
+        except OSError:
+            continue
+        close = stat_line.rfind(")")
+        if close < 0:
+            continue
+        fields = stat_line[close + 2 :].split()
+        if len(fields) < 3:
+            continue
+        yield int(name), int(fields[1]), int(fields[2])
+
+
+def _kill_pid(pid):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def _kill_group(proc):
     if proc.pid is None:
         return
+    pgid = proc.pid
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     except PermissionError:
@@ -537,6 +567,27 @@ def _kill_group(proc):
             proc.kill()
         except OSError:
             pass
+    # bwrap --new-session or a child setsid() can leave processes outside the
+    # original group; kill remaining descendants and group members as well.
+    descendants = []
+    group_members = []
+    parents = list(_iter_proc_parents() or [])
+    children = {}
+    for pid, ppid, member_pgid in parents:
+        children.setdefault(ppid, []).append(pid)
+        if member_pgid == pgid:
+            group_members.append(pid)
+    stack = [pgid]
+    seen = {pgid}
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, []):
+            if child not in seen:
+                seen.add(child)
+                descendants.append(child)
+                stack.append(child)
+    for pid in descendants + group_members:
+        _kill_pid(pid)
 
 
 class JobHandle:
@@ -649,7 +700,11 @@ def run_job(
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         _kill_group(proc)
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            proc.wait(timeout=5)
     out_thread.join(timeout=5)
     err_thread.join(timeout=5)
     if proc.stdout:
