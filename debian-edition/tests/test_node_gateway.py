@@ -5,6 +5,8 @@ Uses unittest only: the Debian ISO workflow runs `python3 -I -m unittest discove
 import http.client
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -145,3 +147,23 @@ class DebianNodeGateway(unittest.TestCase):
         llm = json.loads(raw)["services"]["llm"]
         self.assertIs(llm["reachable"], False)
         self.assertIs(llm["ready"], False)
+
+
+class DebianIsoImport(unittest.TestCase):
+    def test_gateway_imports_without_arch_modules(self):
+        """The live ISO ships nodestatus.py beside victorlib, without Arch companion/modellink/voice."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = os.path.join(tmp, "victorlinux")
+            os.makedirs(lib)
+            shutil.copytree(os.path.join(LIB, "victorlib"), os.path.join(lib, "victorlib"))
+            shutil.copy(os.path.join(ARCH, "nodestatus.py"), os.path.join(lib, "nodestatus.py"))
+            proc = subprocess.run(
+                [sys.executable, "-c",
+                 "import sys; sys.path.insert(0, %r); "
+                 "import nodestatus, victorlib.gateway, victorlib.nodeinfo; "
+                 "assert nodestatus.CONTRACT == 'victorlinux_node_v1'" % lib],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(os.path.exists(os.path.join(lib, "companion.py")))
+            self.assertFalse(os.path.exists(os.path.join(lib, "modellink.py")))
+            self.assertFalse(os.path.exists(os.path.join(lib, "voice.py")))
