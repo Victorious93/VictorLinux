@@ -366,6 +366,67 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(json.loads(self.job(pid, "run")["result_json"]), {"output": "an answer", "truncated": False})
         self.assertEqual(w.model.calls, 1)
 
+    def _gated_worker(self, name):
+        w = self.worker(name)
+        w.model = FakeModel("an answer")
+        w.require_inference_approval = True
+        return w
+
+    def _wait_for_inference_approval(self, w, pid):
+        for _ in range(8):
+            w.cycle()
+            if self.job(pid, "run")["state"] == "awaiting_approval":
+                return
+        self.fail("inference.run never asked for owner approval")
+
+    def test_require_inference_approval_runs_only_after_owner_approval(self):
+        w = self._gated_worker("approve-infer")
+        pid = self.submit_inference(w)
+        self._wait_for_inference_approval(w, pid)
+        self.assertEqual(w.model.calls, 0)
+        note = self.job(pid, "run")["note"] or ""
+        self.assertIn("model=victor-local", note)
+        self.assertIn("prompt_chars=2", note)
+        self.assertIn("max_tokens=256", note)
+        self.assertNotIn("prompt=hi", note)
+        w.decide_inference(f"{pid}.run", 1, True)
+        for _ in range(6):
+            w.cycle()
+            if self.job(pid, "run")["state"] == "succeeded":
+                break
+        self.assertEqual(json.loads(self.job(pid, "run")["result_json"]), {"output": "an answer", "truncated": False})
+        self.assertEqual(w.model.calls, 1)
+
+    def test_denied_inference_approval_never_calls_the_local_model(self):
+        w = self._gated_worker("deny-infer")
+        pid = self.submit_inference(w)
+        self._wait_for_inference_approval(w, pid)
+        w.decide_inference(f"{pid}.run", 1, False)
+        for _ in range(4):
+            w.cycle()
+            if self.job(pid, "run")["state"] in ("failed", "succeeded"):
+                break
+        job = self.job(pid, "run")
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(w.model.calls, 0)
+        self.assertIsNone(job["result_json"])
+        err = json.loads(job["error_json"] or "{}")
+        self.assertEqual(err.get("code"), "permission_denied")
+        self.assertIn("denied", (err.get("message") or "").lower())
+
+    def test_cancelled_inference_approval_never_calls_the_local_model(self):
+        w = self._gated_worker("cancel-infer-gate")
+        pid = self.submit_inference(w)
+        self._wait_for_inference_approval(w, pid)
+        self.assertEqual(self.svc.coord.cancel_job(f"{pid}.run"), "cancelling")
+        for _ in range(4):
+            w.cycle()
+            if self.job(pid, "run")["state"] == "cancelled":
+                break
+        self.assertEqual(self.job(pid, "run")["state"], "cancelled")
+        self.assertEqual(w.model.calls, 0)
+        self.assertIsNone(self.job(pid, "run")["result_json"])
+
     def test_coordinator_cancel_stops_a_running_generation(self):
         w = self.worker("cancel-infer")
         w.model = FakeModel(block=True)
