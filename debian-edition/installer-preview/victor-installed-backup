@@ -1,0 +1,740 @@
+#!/usr/bin/env python3
+"""Installed VictorLinux backup, verification and restore (installer preview).
+
+Backs up settings, project data and optional model files from an installed
+preview tree. Secrets and credential files are excluded by default. This is
+preview tooling, not a signed OS rollback system.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+
+SCHEMA = "victorlinux_installed_backup_v1"
+VERSION = 1
+PAYLOAD_DIR = "files"
+MANIFEST_NAME = "manifest.json"
+SUMS_NAME = "SHA256SUMS"
+CHUNK = 1024 * 1024
+
+# Relative trees collected from --source-root (installed filesystem root).
+BACKUP_ROOTS = (
+    "etc/victorlinux",
+    "home/victor/.config/victorlinux",
+    "home/victor/projects",
+    "var/lib/victorlinux/installed-data",
+)
+# Present on a typical owner home; never copied, counted so SSH material is not silently ignored.
+EXCLUDED_ROOTS = (
+    ("home/victor/.ssh", "ssh"),
+)
+
+MODEL_WEIGHT_SUFFIXES = (
+    ".gguf", ".bin", ".ggml", ".safetensors", ".ckpt", ".onnx", ".pt", ".pth", ".npz",
+)
+MODEL_CONFIG_SUFFIXES = (
+    ".json", ".txt", ".yaml", ".yml", ".toml", ".md", ".cfg", ".ini",
+)
+MODEL_CONFIG_NAMES = frozenset({"readme", "manifest", "config"})
+
+
+class BackupError(Exception):
+    """Fail-closed backup, verify or restore error."""
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    size = 0
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise BackupError(f"not a regular file: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            while True:
+                chunk = handle.read(CHUNK)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                size += len(chunk)
+    finally:
+        os.close(fd)
+    return digest.hexdigest(), size
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def has_dotdot(value):
+    text = os.fspath(value)
+    if "\0" in text:
+        return True
+    parts = Path(text).parts
+    return ".." in parts or text.startswith("..") or "/../" in f"/{text}/"
+
+
+def reject_cli_path(label, value):
+    if value is None or str(value).strip() == "":
+        raise BackupError(f"{label} is required")
+    if has_dotdot(value):
+        raise BackupError(f"{label} rejects path traversal (..)")
+    return Path(value)
+
+
+def is_within(root, path):
+    try:
+        Path(os.path.realpath(path)).relative_to(Path(os.path.realpath(root)))
+        return True
+    except ValueError:
+        return False
+
+
+def require_real_dir(label, path, must_exist=True):
+    path = Path(path)
+    if path.is_symlink():
+        raise BackupError(f"{label} must not be a symlink: {path}")
+    if must_exist:
+        if not path.exists():
+            raise BackupError(f"{label} does not exist: {path}")
+        if not path.is_dir():
+            raise BackupError(f"{label} is not a directory: {path}")
+    elif path.exists() and not path.is_dir():
+        raise BackupError(f"{label} is not a directory: {path}")
+    return path
+
+
+def safe_relpath(rel):
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or "\0" in rel:
+        raise BackupError(f"unsafe relative path: {rel!r}")
+    if has_dotdot(rel):
+        raise BackupError(f"path traversal rejected: {rel}")
+    parts = Path(rel).parts
+    if any(part in ("", ".", "..") for part in parts):
+        raise BackupError(f"unsafe relative path: {rel}")
+    normalised = "/".join(parts)
+    if normalised != rel.replace("\\", "/"):
+        raise BackupError(f"unsafe relative path: {rel}")
+    return normalised
+
+
+def exclusion_category(rel):
+    parts = Path(rel).parts
+    name = parts[-1] if parts else ""
+    lower = name.lower()
+    if ".ssh" in parts:
+        return "ssh"
+    if "secrets" in parts:
+        return "secrets_dir"
+    if lower.endswith(".key"):
+        return "key_files"
+    if lower.endswith(".pem"):
+        return "pem_files"
+    if name == "host-approval.json":
+        return "host_approval"
+    if lower.startswith("tokens"):
+        return "tokens"
+    if lower.startswith("credentials"):
+        return "credentials"
+    return None
+
+
+def count_excluded_tree(source_root, directory, category, excluded):
+    """Count regular files under an excluded directory; still reject escaping symlinks."""
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        current = Path(dirpath)
+        inspect_entry(source_root, current)
+        for dirname in dirnames:
+            inspect_entry(source_root, current / dirname)
+        for filename in filenames:
+            path = current / filename
+            st = inspect_entry(source_root, path)
+            if not stat.S_ISREG(st.st_mode):
+                raise BackupError(f"non-regular file rejected: {path}")
+            bump(excluded, category)
+
+
+def under_models(rel):
+    return "models" in Path(rel).parts
+
+
+def is_model_config(rel):
+    name = Path(rel).name
+    lower = name.lower()
+    suffix = Path(rel).suffix.lower()
+    if suffix in MODEL_CONFIG_SUFFIXES:
+        return True
+    stem = Path(rel).stem.lower()
+    return lower in MODEL_CONFIG_NAMES or stem in MODEL_CONFIG_NAMES
+
+
+def is_model_weight(rel):
+    return Path(rel).suffix.lower() in MODEL_WEIGHT_SUFFIXES
+
+
+def include_payload(rel, include_models):
+    if not under_models(rel):
+        return True, None
+    if include_models:
+        return True, None
+    if is_model_config(rel) and not is_model_weight(rel):
+        return True, None
+    return False, "model_weights"
+
+
+def empty_excluded():
+    return {
+        "key_files": 0,
+        "pem_files": 0,
+        "host_approval": 0,
+        "ssh": 0,
+        "tokens": 0,
+        "credentials": 0,
+        "secrets_dir": 0,
+        "model_weights": 0,
+    }
+
+
+def bump(excluded, category):
+    excluded[category] = excluded.get(category, 0) + 1
+
+
+def inspect_entry(source_root, path):
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise BackupError(f"cannot stat {path}: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode):
+        target = os.path.realpath(path)
+        if not is_within(source_root, target):
+            raise BackupError(f"symlink escaping source root: {path}")
+        raise BackupError(f"symlink rejected: {path}")
+    return st
+
+
+def collect_files(source_root, include_models):
+    source_root = Path(source_root)
+    files = []
+    excluded = empty_excluded()
+    present_roots = []
+    for rel_root in BACKUP_ROOTS:
+        start = source_root / rel_root
+        if not start.exists() and not start.is_symlink():
+            continue
+        st = inspect_entry(source_root, start)
+        if not stat.S_ISDIR(st.st_mode):
+            raise BackupError(f"backup root is not a directory: {rel_root}")
+        present_roots.append(rel_root)
+        for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
+            current = Path(dirpath)
+            inspect_entry(source_root, current)
+            kept_dirs = []
+            for dirname in sorted(dirnames):
+                child = current / dirname
+                cst = inspect_entry(source_root, child)
+                if not stat.S_ISDIR(cst.st_mode):
+                    raise BackupError(f"unexpected non-directory: {child}")
+                rel_dir = safe_relpath(str(child.relative_to(source_root)))
+                category = exclusion_category(rel_dir)
+                if category:
+                    count_excluded_tree(source_root, child, category, excluded)
+                    continue
+                kept_dirs.append(dirname)
+            dirnames[:] = kept_dirs
+            for filename in sorted(filenames):
+                path = current / filename
+                fst = inspect_entry(source_root, path)
+                if not stat.S_ISREG(fst.st_mode):
+                    raise BackupError(f"non-regular file rejected: {path}")
+                rel = safe_relpath(str(path.relative_to(source_root)))
+                category = exclusion_category(rel)
+                if category:
+                    bump(excluded, category)
+                    continue
+                keep, skip_category = include_payload(rel, include_models)
+                if not keep:
+                    bump(excluded, skip_category)
+                    continue
+                files.append(rel)
+    for rel_root, category in EXCLUDED_ROOTS:
+        start = source_root / rel_root
+        if not start.exists() and not start.is_symlink():
+            continue
+        st = inspect_entry(source_root, start)
+        if not stat.S_ISDIR(st.st_mode):
+            raise BackupError(f"excluded root is not a directory: {rel_root}")
+        count_excluded_tree(source_root, start, category, excluded)
+    files.sort()
+    return files, excluded, present_roots
+
+
+def destination_nonempty(dest):
+    dest = Path(dest)
+    if not dest.exists():
+        return False
+    require_real_dir("destination", dest)
+    return any(dest.iterdir())
+
+
+def refuse_overlap(source_root, dest):
+    source_real = Path(os.path.realpath(source_root))
+    dest_real = Path(os.path.realpath(dest)) if Path(dest).exists() else Path(os.path.abspath(dest))
+    if dest_real == source_real:
+        raise BackupError("destination must not be the source root")
+    try:
+        dest_real.relative_to(source_real)
+        raise BackupError("destination must not be inside the source root")
+    except ValueError:
+        pass
+
+
+def write_json(path, payload):
+    data = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return data.encode()
+
+
+def copy_regular(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    sfd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(sfd)
+        if not stat.S_ISREG(st.st_mode):
+            raise BackupError(f"not a regular file: {src}")
+        dfd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            with os.fdopen(sfd, "rb", closefd=False) as incoming, os.fdopen(dfd, "wb", closefd=False) as outgoing:
+                shutil.copyfileobj(incoming, outgoing, CHUNK)
+                outgoing.flush()
+                os.fsync(outgoing.fileno())
+        finally:
+            os.close(dfd)
+    finally:
+        os.close(sfd)
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def build_manifest(source_root, files_meta, excluded, present_roots, include_models):
+    counts = {key: int(excluded.get(key, 0)) for key in empty_excluded()}
+    categories = [key for key, value in counts.items() if value]
+    return {
+        "schema": SCHEMA,
+        "version": VERSION,
+        "created": utc_now(),
+        "source": {
+            "roots": list(present_roots),
+            "include_models": bool(include_models),
+            "file_count": len(files_meta),
+            "total_bytes": sum(item["size"] for item in files_meta),
+        },
+        "excluded": {
+            "total": sum(counts.values()),
+            "counts": counts,
+            "categories": categories,
+            "secrets_exported": False,
+        },
+        "files": files_meta,
+    }
+
+
+def write_sums(path, entries):
+    lines = [f"{digest}  {rel}\n" for rel, digest in entries]
+    data = "".join(lines).encode()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def plan_backup(source_root, dest, include_models):
+    source_root = require_real_dir("source root", reject_cli_path("source root", source_root))
+    dest = reject_cli_path("destination", dest)
+    if dest.exists() or dest.is_symlink():
+        require_real_dir("destination", dest)
+        if destination_nonempty(dest):
+            raise BackupError("refusing to write into a non-empty destination directory")
+    parent = dest.parent if dest.parent != Path("") else Path(".")
+    if not parent.exists():
+        raise BackupError(f"destination parent does not exist: {parent}")
+    refuse_overlap(source_root, dest)
+    files, excluded, present_roots = collect_files(source_root, include_models)
+    if not files:
+        raise BackupError("nothing to back up under the source root")
+    return {
+        "source_root": source_root,
+        "dest": dest,
+        "files": files,
+        "excluded": excluded,
+        "present_roots": present_roots,
+        "include_models": include_models,
+    }
+
+
+def run_backup(source_root, dest, include_models=False, dry_run=False):
+    plan = plan_backup(source_root, dest, include_models)
+    files_meta = []
+    for rel in plan["files"]:
+        digest, size = sha256_file(plan["source_root"] / rel)
+        files_meta.append({"path": rel, "size": size, "sha256": digest})
+    manifest = build_manifest(
+        plan["source_root"], files_meta, plan["excluded"], plan["present_roots"], include_models
+    )
+    result = {
+        "ok": True,
+        "action": "backup",
+        "dry_run": bool(dry_run),
+        "dest": str(plan["dest"]),
+        "file_count": len(files_meta),
+        "excluded": manifest["excluded"],
+        "include_models": bool(include_models),
+        "files": [item["path"] for item in files_meta],
+    }
+    if dry_run:
+        return result
+
+    dest_path = plan["dest"]
+    parent = dest_path.parent if dest_path.parent != Path("") else Path(".")
+    staging = Path(tempfile.mkdtemp(prefix=f".{dest_path.name}.staging.", dir=parent))
+    try:
+        payload = staging / PAYLOAD_DIR
+        payload.mkdir(mode=0o700)
+        for item in files_meta:
+            copy_regular(plan["source_root"] / item["path"], payload / item["path"])
+            digest, size = sha256_file(payload / item["path"])
+            if digest != item["sha256"] or size != item["size"]:
+                raise BackupError(f"copy verification failed: {item['path']}")
+        manifest_bytes = write_json(staging / MANIFEST_NAME, manifest)
+        sums = [(f"{PAYLOAD_DIR}/{item['path']}", item["sha256"]) for item in files_meta]
+        sums.append((MANIFEST_NAME, sha256_bytes(manifest_bytes)))
+        write_sums(staging / SUMS_NAME, sums)
+        fsync_dir(staging)
+        if dest_path.exists():
+            if destination_nonempty(dest_path):
+                raise BackupError("refusing to write into a non-empty destination directory")
+            for child in staging.iterdir():
+                os.rename(child, dest_path / child.name)
+            staging.rmdir()
+        else:
+            os.rename(staging, dest_path)
+        fsync_dir(parent)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    result["manifest"] = str(dest_path / MANIFEST_NAME)
+    return result
+
+
+def load_json_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise BackupError(f"not a regular file: {path}")
+        with os.fdopen(fd, "r", closefd=False) as handle:
+            return json.loads(handle.read())
+    except json.JSONDecodeError as exc:
+        raise BackupError(f"invalid JSON in {path}: {exc}") from exc
+    finally:
+        os.close(fd)
+
+
+def parse_sums(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise BackupError(f"not a regular file: {path}")
+        with os.fdopen(fd, "r", closefd=False) as handle:
+            text = handle.read()
+    finally:
+        os.close(fd)
+    entries = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if "  " not in line:
+            raise BackupError("SHA256SUMS is malformed")
+        digest, rel = line.split("  ", 1)
+        if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            raise BackupError("SHA256SUMS contains an invalid digest")
+        rel = safe_relpath(rel)
+        if rel in entries:
+            raise BackupError(f"duplicate SHA256SUMS entry: {rel}")
+        entries[rel] = digest
+    return entries
+
+
+def validate_manifest(manifest):
+    if not isinstance(manifest, dict):
+        raise BackupError("manifest.json must be an object")
+    if manifest.get("schema") != SCHEMA or manifest.get("version") != VERSION:
+        raise BackupError("manifest.json schema or version is not victorlinux_installed_backup_v1")
+    created = manifest.get("created")
+    if not isinstance(created, str) or not created.endswith("Z"):
+        raise BackupError("manifest.json created timestamp must be UTC")
+    source = manifest.get("source")
+    if not isinstance(source, dict):
+        raise BackupError("manifest.json source summary is missing")
+    files = manifest.get("files")
+    if not isinstance(files, list) or not files:
+        raise BackupError("manifest.json files list is missing")
+    seen = set()
+    cleaned = []
+    for item in files:
+        if not isinstance(item, dict):
+            raise BackupError("manifest file entry must be an object")
+        rel = safe_relpath(item.get("path"))
+        size = item.get("size")
+        digest = item.get("sha256")
+        if not isinstance(size, int) or size < 0:
+            raise BackupError(f"invalid size for {rel}")
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise BackupError(f"invalid sha256 for {rel}")
+        if rel in seen:
+            raise BackupError(f"duplicate manifest path: {rel}")
+        seen.add(rel)
+        cleaned.append({"path": rel, "size": size, "sha256": digest})
+    excluded = manifest.get("excluded")
+    if not isinstance(excluded, dict) or "counts" not in excluded:
+        raise BackupError("manifest.json excluded summary is missing")
+    return cleaned
+
+
+def walk_backup_files(backup):
+    found = []
+    for dirpath, dirnames, filenames in os.walk(backup, followlinks=False):
+        current = Path(dirpath)
+        if current.is_symlink():
+            raise BackupError(f"symlink rejected in backup: {current}")
+        for dirname in list(dirnames):
+            child = current / dirname
+            if child.is_symlink():
+                raise BackupError(f"symlink rejected in backup: {child}")
+        for filename in filenames:
+            path = current / filename
+            if path.is_symlink():
+                raise BackupError(f"symlink rejected in backup: {path}")
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                raise BackupError(f"non-regular file rejected in backup: {path}")
+            rel = safe_relpath(str(path.relative_to(backup)))
+            found.append(rel)
+    return found
+
+
+def run_verify(backup):
+    backup = require_real_dir("backup", reject_cli_path("backup", backup))
+    manifest_path = backup / MANIFEST_NAME
+    sums_path = backup / SUMS_NAME
+    payload = backup / PAYLOAD_DIR
+    if manifest_path.is_symlink() or sums_path.is_symlink() or payload.is_symlink():
+        raise BackupError("symlink rejected in backup metadata")
+    if not manifest_path.is_file() or not sums_path.is_file() or not payload.is_dir():
+        raise BackupError("backup is missing manifest.json, SHA256SUMS or files/")
+    manifest = load_json_file(manifest_path)
+    listed = validate_manifest(manifest)
+    sums = parse_sums(sums_path)
+    present = set(walk_backup_files(backup))
+    expected = {MANIFEST_NAME, SUMS_NAME}
+    expected.update(f"{PAYLOAD_DIR}/{item['path']}" for item in listed)
+    extra = sorted(present - expected)
+    missing = sorted(expected - present)
+    if extra:
+        raise BackupError(f"unexpected extra files in backup: {', '.join(extra)}")
+    if missing:
+        raise BackupError(f"missing files in backup: {', '.join(missing)}")
+    manifest_digest, _ = sha256_file(manifest_path)
+    if sums.get(MANIFEST_NAME) != manifest_digest:
+        raise BackupError("SHA256SUMS does not match manifest.json")
+    for item in listed:
+        rel = f"{PAYLOAD_DIR}/{item['path']}"
+        path = backup / rel
+        digest, size = sha256_file(path)
+        if size != item["size"]:
+            raise BackupError(f"size mismatch for {item['path']}")
+        if digest != item["sha256"]:
+            raise BackupError(f"SHA-256 mismatch for {item['path']}")
+        if sums.get(rel) != digest:
+            raise BackupError(f"SHA256SUMS mismatch for {item['path']}")
+    extra_sums = set(sums) - expected
+    if extra_sums:
+        raise BackupError("SHA256SUMS lists unexpected paths")
+    return {
+        "ok": True,
+        "action": "verify",
+        "backup": str(backup),
+        "file_count": len(listed),
+        "schema": SCHEMA,
+        "version": VERSION,
+        "files": listed,
+        "excluded": manifest.get("excluded"),
+    }
+
+
+def target_join(target_root, rel):
+    rel = safe_relpath(rel)
+    dest = Path(target_root) / rel
+    current = Path(target_root)
+    if current.is_symlink():
+        raise BackupError(f"target root must not be a symlink: {target_root}")
+    for part in Path(rel).parts:
+        current = current / part
+        if current.is_symlink():
+            raise BackupError(f"symlink rejected in target path: {current}")
+        if current.exists() and current != dest and not current.is_dir():
+            raise BackupError(f"target path parent is not a directory: {current}")
+    if not is_within(target_root, dest.parent if dest.parent.exists() else target_root):
+        # Parent may not exist yet; check the nearest existing ancestor.
+        ancestor = dest.parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if ancestor.exists() and not is_within(target_root, ancestor):
+            raise BackupError(f"target path escapes target root: {rel}")
+    resolved_parent = Path(os.path.abspath(dest.parent))
+    resolved_root = Path(os.path.abspath(target_root))
+    try:
+        resolved_parent.relative_to(resolved_root)
+    except ValueError as exc:
+        raise BackupError(f"target path escapes target root: {rel}") from exc
+    return dest
+
+
+def run_restore(backup, target_root, force=False, dry_run=False):
+    verified = run_verify(backup)
+    target_root = require_real_dir("target root", reject_cli_path("target root", target_root))
+    planned = []
+    conflicts = []
+    for item in verified["files"]:
+        dest = target_join(target_root, item["path"])
+        exists = dest.exists() or dest.is_symlink()
+        if dest.is_symlink():
+            raise BackupError(f"symlink rejected in target path: {dest}")
+        action = "overwrite" if exists else "write"
+        if exists:
+            if dest.is_dir():
+                raise BackupError(f"refusing to overwrite directory: {item['path']}")
+            conflicts.append(item["path"])
+        planned.append({"path": item["path"], "action": action, "size": item["size"]})
+    if conflicts and not force:
+        raise BackupError(
+            "refusing to overwrite existing files without --force: " + ", ".join(conflicts)
+        )
+    result = {
+        "ok": True,
+        "action": "restore",
+        "dry_run": bool(dry_run),
+        "force": bool(force),
+        "target_root": str(target_root),
+        "file_count": len(planned),
+        "planned": planned,
+        "overwrites": conflicts,
+    }
+    if dry_run:
+        return result
+    backup_path = Path(backup)
+    for item in verified["files"]:
+        dest = target_join(target_root, item["path"])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists() or dest.is_symlink():
+            if dest.is_symlink() or dest.is_dir():
+                raise BackupError(f"refusing to write through unsafe target: {dest}")
+            if not force:
+                raise BackupError(f"refusing to overwrite existing file: {item['path']}")
+            os.unlink(dest)
+        copy_regular(backup_path / PAYLOAD_DIR / item["path"], dest)
+        digest, size = sha256_file(dest)
+        if digest != item["sha256"] or size != item["size"]:
+            raise BackupError(f"restore verification failed: {item['path']}")
+    return result
+
+
+def emit(payload, as_json, ok=True):
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return
+    if not ok:
+        print(payload.get("error", "failed"), file=sys.stderr)
+        return
+    action = payload.get("action")
+    if action == "backup":
+        prefix = "dry-run backup" if payload.get("dry_run") else "backup"
+        print(f"{prefix}: {payload['file_count']} files -> {payload['dest']}")
+        excluded = payload.get("excluded") or {}
+        print(f"excluded: {excluded.get('total', 0)} ({', '.join(excluded.get('categories') or []) or 'none'})")
+    elif action == "verify":
+        print(f"verify: {payload['file_count']} files ok")
+    elif action == "restore":
+        prefix = "dry-run restore" if payload.get("dry_run") else "restore"
+        print(f"{prefix}: {payload['file_count']} files -> {payload['target_root']}")
+        if payload.get("overwrites"):
+            print("overwrites: " + ", ".join(payload["overwrites"]))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    backup = sub.add_parser("backup", help="create a versioned installed-OS backup")
+    backup.add_argument("--source-root", required=True)
+    backup.add_argument("--dest", required=True)
+    backup.add_argument("--include-models", action="store_true")
+    backup.add_argument("--dry-run", action="store_true")
+    backup.add_argument("--json", action="store_true")
+
+    verify = sub.add_parser("verify", help="verify a backup directory")
+    verify.add_argument("--backup", required=True)
+    verify.add_argument("--json", action="store_true")
+
+    restore = sub.add_parser("restore", help="restore a verified backup")
+    restore.add_argument("--backup", required=True)
+    restore.add_argument("--target-root", required=True)
+    restore.add_argument("--force", action="store_true")
+    restore.add_argument("--dry-run", action="store_true")
+    restore.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    as_json = bool(getattr(args, "json", False))
+    try:
+        if args.command == "backup":
+            result = run_backup(args.source_root, args.dest, args.include_models, args.dry_run)
+        elif args.command == "verify":
+            result = run_verify(args.backup)
+        elif args.command == "restore":
+            result = run_restore(args.backup, args.target_root, args.force, args.dry_run)
+        else:
+            raise BackupError("unknown command")
+        emit(result, as_json, ok=True)
+        return 0
+    except (BackupError, OSError, ValueError) as exc:
+        emit({"ok": False, "error": str(exc)}, as_json, ok=False)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
