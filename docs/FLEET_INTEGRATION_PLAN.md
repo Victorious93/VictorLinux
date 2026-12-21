@@ -178,6 +178,14 @@ The document today has no `schema` or version field. [Certain] Current keys are:
 
 ---
 
+## 7. Optional fleet health and workload placement (planned)
+
+Extend paired-device capabilities with an opt-in, versioned health summary. Show sample age, battery and charging state, thermal status, available memory, model availability and queued work. Keep raw logs and app histories on the phone. Allow revocation and expire cached summaries.
+
+Start with recommendations for local inference, automation, rest or maintenance. Filter by permission, model fit and freshness before ranking eligible phones by load and power. Explain the choice and let the owner pin a device. Leave dispatch to the existing controller and job approvals.
+
+Verify with three simulated phones, including one overheating and one offline. With no suitable phone, explain why work is deferred and preserve standalone PC operation. Test revocation and older clients without health fields.
+
 ## What this PR does not do
 
 - No feature code, no ISO build, no boot test, no release, and no merge to `main`.
