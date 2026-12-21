@@ -1,11 +1,13 @@
 """Memory report for a Linux worker, in the optional `vos_resources` v1 shape (see vos_resources.py).
 
-Reads /proc/meminfo only: no GPU, VRAM, thermal or backend probing, and no network. Not wired into the worker's
-hello or heartbeat, so nothing changes on the wire today. The scheduler's existing `inference_eligible` check
-would use `ai_budget_bytes` once a worker reports it.
+Reads /proc/meminfo only: no GPU, VRAM, thermal or backend probing, and no network. The Linux worker
+includes this block in hello and heartbeat when it offers inference. The scheduler's existing
+`inference_eligible` check uses `ai_budget_bytes`.
 
 The budget is a conservative figure, not a measurement of what a model needs:
     ai_budget = min(owner cap, MemAvailable - headroom), never below 0.
+The owner cap is optional. `--ai-budget-mb N` on the worker is N MiB (N << 20 bytes) and must be
+positive; a missing cap means free RAM minus headroom only.
 Swap is reported but never counted. Thermal is "unknown" because nothing is read for it, and `profile` is
 "balanced" because a Linux worker has no owner-chosen profile yet.
 """
@@ -16,10 +18,18 @@ from .vos_resources import validate_vos_resources
 MEMINFO = "/proc/meminfo"
 MAX_MEMINFO_BYTES = 64 * 1024
 DEFAULT_HEADROOM_BYTES = 1 << 30  # always leave 1 GiB for the OS and the Control Center
+MIB = 1 << 20
 
 
 class ResourceError(Exception):
     """/proc/meminfo is missing, unreadable or does not contain the fields needed. Never guessed around."""
+
+
+def owner_cap_bytes(ai_budget_mb):
+    """Convert an owner `--ai-budget-mb` value to bytes. Non-positive values are refused."""
+    if not isinstance(ai_budget_mb, int) or isinstance(ai_budget_mb, bool) or ai_budget_mb <= 0:
+        raise ResourceError("ai_budget_mb must be a positive integer")
+    return ai_budget_mb * MIB
 
 
 def parse_meminfo(text: str) -> dict:
@@ -51,6 +61,7 @@ def build_report(meminfo: dict, *, inference_ready: bool, cap_bytes: int | None 
 
     `inference_ready` must come from the caller (the worker only knows it after its own model check); this module
     never decides it. `cap_bytes` is an owner-set ceiling on the AI budget; None means no cap beyond free RAM.
+    The reported budget is min(owner cap, MemAvailable - headroom), never below 0.
     """
     for name, v in (("cap_bytes", cap_bytes), ("headroom_bytes", headroom_bytes), ("tasks_running", tasks_running)):
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 0):

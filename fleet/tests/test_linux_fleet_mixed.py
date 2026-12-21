@@ -38,11 +38,12 @@ class MixedLinuxFleet(Base):
         self.add("small", 4)   # 4 GiB available - 1 GiB headroom = 3 GiB AI budget
         self.add("large", 8)   # 7 GiB AI budget
 
-    def add(self, name, avail_gib):
+    def add(self, name, avail_gib, ai_budget_mb=None):
         j = lw.Journal(Path(self.dir) / name)
         self.addCleanup(j.close)
         device = lw.enroll(j, self.url, self.svc.fingerprint, name, self.svc.pairing_payload()["pairing_secret"])
-        w = lw.Worker(j, lw.Transport(self.url, self.svc.fingerprint, j.identity()["credential"]), device, model=Model())
+        w = lw.Worker(j, lw.Transport(self.url, self.svc.fingerprint, j.identity()["credential"]), device, model=Model(),
+                      ai_budget_mb=ai_budget_mb)
         self.workers[name] = w
         self.avail[name] = avail_gib
         self.cycle(name)
@@ -141,6 +142,29 @@ class MixedLinuxFleet(Base):
         rows = self.svc.store.q("SELECT device_id FROM attempts WHERE job_id=?", (f"{big}.run",))
         self.assertEqual([r["device_id"] for r in rows], [large])  # one attempt, never on the 3 GiB worker
         self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE device_id=?", (small,)))
+
+    def test_owner_capped_worker_refuses_over_cap_job_while_larger_worker_accepts_it(self):
+        # 8 GiB available would otherwise report 7 GiB; --ai-budget-mb 2048 holds this worker to 2 GiB.
+        self.svc.coord.revoke_device(self.workers["small"].device)
+        self.svc.coord.revoke_device(self.workers["large"].device)
+        self.add("capped", 8, ai_budget_mb=2048)
+        self.add("roomy", 8)
+        capped, roomy = self.workers["capped"], self.workers["roomy"]
+        with patch.object(lr, "read_meminfo", lambda: {"MemTotal": 16 * GIB, "MemAvailable": 8 * GIB}):
+            capped_caps = lw.capabilities(model=Model(), cap_bytes=capped.ai_cap_bytes)
+        self.assertEqual(capped.ai_cap_bytes, 2048 << 20)
+        self.assertEqual(capped_caps["vos_resources"]["ai_budget_bytes"], 2048 << 20)
+        over = self.submit(3)  # 3 GiB fits roomy (7 GiB) and not the 2 GiB owner cap
+        self.tick()
+        self.assertEqual(self.device_of(over), roomy.device)
+        self.assertNotEqual(self.device_of(over), capped.device)
+        self.svc.coord.revoke_device(roomy.device)
+        refused = self.submit(3)
+        self.tick()
+        self.assertEqual(self.job(refused, "run")["state"], "queued")
+        self.assertIsNone(self.device_of(refused))
+        self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=? AND device_id=?",
+                                            (f"{refused}.run", capped.device)))
 
 
 if __name__ == "__main__":
