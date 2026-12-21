@@ -22,7 +22,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from . import linux_host, linux_resources, local_inference, node, persistence
+from . import dev_jobs, linux_host, linux_resources, local_inference, node, persistence
 from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
@@ -34,6 +34,11 @@ INFERENCE_SECONDS = 120
 INFERENCE_APPROVAL_SECONDS = 120  # owner must decide a gated inference.run within this window
 MODEL_RECHECK_SECONDS = 60  # how often an idle worker asks its model server again whether the model is loaded
 INFERENCE_APPROVAL_DIR = "inference-approvals"
+# Opt-in allowlisted development jobs. Off unless the owner starts the worker with both flags.
+DEV_OP = "dev.run"
+DEV_APPROVAL_SECONDS = 120  # owner must decide every offered dev.run; remote jobs cannot skip this
+DEV_APPROVAL_DIR = "dev-approvals"
+DEV_ARG_KEYS = frozenset({"profile", "args", "timeout"})
 # Opt-in: hashes the one input artifact the assignment names, then deletes the downloaded copy.
 INPUT_OP = "linux.hash_input"
 # Opt-in: downloads the one input artifact and uploads the same bytes back as this attempt's output named "copy".
@@ -265,31 +270,31 @@ def inference_approval_reason(args):
     return reason[:256]
 
 
-def inference_decision_path(state_dir, job, n):
+def _decision_path(state_dir, dirname, job, n):
     if not isinstance(job, str) or not ID_RE.fullmatch(job) or type(n) is not int or not 1 <= n <= 5:
         raise WorkerError("Invalid attempt identifier")
-    return Path(state_dir) / INFERENCE_APPROVAL_DIR / ("%s.%d" % (job, n))
+    return Path(state_dir) / dirname / ("%s.%d" % (job, n))
 
 
-def _private_decision_dir(state_dir):
-    path = Path(state_dir) / INFERENCE_APPROVAL_DIR
+def _private_named_dir(state_dir, dirname, label):
+    path = Path(state_dir) / dirname
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-        raise WorkerError("Inference approval directory must be private, owned and not a symlink")
+        raise WorkerError(label + " approval directory must be private, owned and not a symlink")
     return path
 
 
-def write_inference_decision(state_dir, job, n, decision):
+def _write_decision(state_dir, dirname, job, n, decision, label):
     if decision not in ("approved", "denied"):
-        raise WorkerError("Inference decision must be approved or denied")
-    _private_decision_dir(state_dir)
-    path = inference_decision_path(state_dir, job, n)
+        raise WorkerError(label + " decision must be approved or denied")
+    _private_named_dir(state_dir, dirname, label)
+    path = _decision_path(state_dir, dirname, job, n)
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
     try:
         fd = os.open(path, flags, 0o600)
     except OSError:
-        raise WorkerError("Could not record the inference approval decision") from None
+        raise WorkerError("Could not record the " + label.lower() + " approval decision") from None
     try:
         os.fchmod(fd, 0o600)
         os.write(fd, (decision + "\n").encode())
@@ -299,21 +304,21 @@ def write_inference_decision(state_dir, job, n, decision):
     return path
 
 
-def read_inference_decision(state_dir, job, n):
-    path = inference_decision_path(state_dir, job, n)
+def _read_decision(state_dir, dirname, job, n, label):
+    path = _decision_path(state_dir, dirname, job, n)
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
     except OSError:
-        raise WorkerError("Inference approval decision is unreadable") from None
+        raise WorkerError(label + " approval decision is unreadable") from None
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
             or info.st_nlink != 1):
-        raise WorkerError("Unsafe inference approval decision file")
+        raise WorkerError("Unsafe " + label.lower() + " approval decision file")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
-        raise WorkerError("Inference approval decision is unreadable") from None
+        raise WorkerError(label + " approval decision is unreadable") from None
     try:
         raw = os.read(fd, 32)
     finally:
@@ -321,10 +326,119 @@ def read_inference_decision(state_dir, job, n):
     try:
         text = raw.decode("ascii").strip()
     except UnicodeError:
-        raise WorkerError("Invalid inference approval decision") from None
+        raise WorkerError("Invalid " + label.lower() + " approval decision") from None
     if text not in ("approved", "denied"):
-        raise WorkerError("Invalid inference approval decision")
+        raise WorkerError("Invalid " + label.lower() + " approval decision")
     return text
+
+
+def inference_decision_path(state_dir, job, n):
+    return _decision_path(state_dir, INFERENCE_APPROVAL_DIR, job, n)
+
+
+def _private_decision_dir(state_dir):
+    return _private_named_dir(state_dir, INFERENCE_APPROVAL_DIR, "Inference")
+
+
+def write_inference_decision(state_dir, job, n, decision):
+    return _write_decision(state_dir, INFERENCE_APPROVAL_DIR, job, n, decision, "Inference")
+
+
+def read_inference_decision(state_dir, job, n):
+    return _read_decision(state_dir, INFERENCE_APPROVAL_DIR, job, n, "Inference")
+
+
+def dev_approval_reason(args):
+    """Coordinator-visible summary. Names the profile and sizes; never includes workspace paths."""
+    args = args if isinstance(args, dict) else {}
+    profile = args.get("profile") if isinstance(args.get("profile"), str) else ""
+    extra = args.get("args") if isinstance(args.get("args"), list) else []
+    timeout = args.get("timeout", dev_jobs.DEFAULT_TIMEOUT)
+    if type(timeout) is not int:
+        timeout = dev_jobs.DEFAULT_TIMEOUT
+    reason = "dev.run profile=%s extra_args=%d timeout=%d" % (profile[:80], len(extra), timeout)
+    return reason[:256]
+
+
+def dev_decision_path(state_dir, job, n):
+    return _decision_path(state_dir, DEV_APPROVAL_DIR, job, n)
+
+
+def write_dev_decision(state_dir, job, n, decision):
+    return _write_decision(state_dir, DEV_APPROVAL_DIR, job, n, decision, "Development")
+
+
+def read_dev_decision(state_dir, job, n):
+    return _read_decision(state_dir, DEV_APPROVAL_DIR, job, n, "Development")
+
+
+def validate_dev_workspace(path):
+    """Validate an owner --dev-workspace with the Stage 2A rules. Fail closed."""
+    try:
+        return dev_jobs.validate_workspace(path)
+    except dev_jobs.JobError as exc:
+        raise WorkerError(str(exc)) from None
+
+
+def preflight_dev_job(workspace, args):
+    """Validate the owner workspace and allowlisted argv before asking for approval."""
+    profile, extra, timeout = parse_dev_args(args)
+    record = validate_dev_workspace(workspace)
+    try:
+        dev_jobs.build_argv(profile, extra, record["checkout"])
+    except dev_jobs.JobError as exc:
+        raise Refused("bad_request", str(exc)[:512]) from None
+    return profile, extra, timeout, record
+
+
+def parse_dev_args(args):
+    """Accept only a named allowlisted profile and bounded extra arguments."""
+    if not isinstance(args, dict):
+        raise Refused("bad_request", "dev.run arguments must be an object")
+    extra_keys = set(args) - DEV_ARG_KEYS
+    if extra_keys:
+        raise Refused("bad_request", "dev.run accepts only profile, args and timeout")
+    profile = args.get("profile")
+    if not isinstance(profile, str) or profile not in dev_jobs.list_profiles():
+        raise Refused("bad_request", "Unknown job profile")
+    extra = args.get("args", [])
+    if extra is None:
+        extra = []
+    if not isinstance(extra, list) or any(not isinstance(item, str) for item in extra):
+        raise Refused("bad_request", "dev.run args must be a list of strings")
+    timeout = args.get("timeout", dev_jobs.DEFAULT_TIMEOUT)
+    if type(timeout) is not int or timeout < 1 or timeout > dev_jobs.MAX_TIMEOUT:
+        raise Refused("bad_request", "Timeout must be an integer from 1 to %d seconds" % dev_jobs.MAX_TIMEOUT)
+    return profile, extra, timeout
+
+
+def bound_dev_timeout(timeout, assignment):
+    seconds = timeout
+    now = time.time()
+    if assignment.get("deadline_ms") is not None:
+        seconds = min(seconds, assignment["deadline_ms"] / 1000.0 - now)
+    if type(assignment.get("lease_expires_ms")) is int:
+        seconds = min(seconds, assignment["lease_expires_ms"] / 1000.0 - now)
+    if seconds < 1:
+        raise Refused("deadline_exceeded", "The development job deadline elapsed before start")
+    return min(dev_jobs.MAX_TIMEOUT, max(1, int(seconds)))
+
+
+def public_dev_result(receipt):
+    """Bounded coordinator result. Local workspace paths and argv stay on the worker."""
+    return {
+        "profile": receipt["profile"],
+        "exit_code": receipt["exit_code"],
+        "stdout": receipt["stdout"],
+        "stderr": receipt["stderr"],
+        "stdout_truncated": bool(receipt["stdout_truncated"]),
+        "stderr_truncated": bool(receipt["stderr_truncated"]),
+        "truncated": bool(receipt["truncated"]),
+        "timed_out": bool(receipt["timed_out"]),
+        "cancelled": bool(receipt["cancelled"]),
+        "sandbox": receipt["sandbox"],
+        "network_isolated": bool(receipt["network_isolated"]),
+    }
 
 
 def resources_block(inference_ready, cap_bytes=None):
@@ -338,7 +452,7 @@ def resources_block(inference_ready, cap_bytes=None):
     except linux_resources.ResourceError:
         return None
 
-def capabilities(workspace=None, model=None, inputs=False, outputs=False, cap_bytes=None):
+def capabilities(workspace=None, model=None, inputs=False, outputs=False, cap_bytes=None, dev_workspace=None):
     ops = {k: {"available": True, "granted": True} for k in OPS[:2]}
     if model is not None:
         try:
@@ -352,6 +466,8 @@ def capabilities(workspace=None, model=None, inputs=False, outputs=False, cap_by
         ops[INPUT_OP] = {"available": True, "granted": True}
     if outputs:
         ops[COPY_OP] = {"available": True, "granted": True}
+    if dev_workspace is not None:
+        ops[DEV_OP] = {"available": True, "granted": True}
     caps = {"operations": ops, "root": {"available": False, "granted": False},
             "max_concurrent": 1, "device_state": {"free_storage_bytes": shutil.disk_usage("/").free},
             "platform": "linux"}
@@ -432,6 +548,8 @@ def execute(p, workspace=None, model=None, cancelled=lambda: False):
             return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
     if op == "linux.hash_file" and workspace is not None and set(args) == {"path"}:
         return hash_workspace(workspace, args["path"])
+    if op == DEV_OP:
+        raise WorkerError("dev.run requires owner opt-in, a validated workspace and a local approval decision")
     raise WorkerError("Operation or arguments not allowed by local worker policy")
 
 def enroll(j, url, pin, name, secret):
@@ -466,7 +584,8 @@ def enroll(j, url, pin, name, secret):
 
 class Worker:
     def __init__(self, j, transport, device, workspace=None, model=None, inputs=False, outputs=False, ai_cap_bytes=None,
-                 ai_budget_mb=None, require_inference_approval=False, inference_approver=None):
+                 ai_budget_mb=None, require_inference_approval=False, inference_approver=None,
+                 dev_workspace=None, allow_unsandboxed_local=False, dev_approver=None):
         if ai_budget_mb is not None:
             try:
                 ai_cap_bytes = linux_resources.owner_cap_bytes(ai_budget_mb)
@@ -478,12 +597,18 @@ class Worker:
         self.model, self.inputs, self.outputs = model, inputs, outputs
         self.require_inference_approval = bool(require_inference_approval)
         self.inference_approver = inference_approver
+        self.dev_workspace = Path(dev_workspace) if dev_workspace is not None else None
+        self.allow_unsandboxed_local = bool(allow_unsandboxed_local) and self.dev_workspace is not None
+        self.dev_approver = dev_approver
         self._approval_asked = set()
         self._approval_deadlines = {}
+        self._dev_approval_asked = set()
+        self._dev_approval_deadlines = {}
         self.revoked = False
         self.started = False
         self.inference_ready = False
         self.generating = False     # a generation is running; the model is not asked again meanwhile
+        self.running_dev = False    # a development job is running; heartbeats and cancel keep flowing
         self.next_model_check = 0.0
 
     def running(self):
@@ -530,7 +655,7 @@ class Worker:
         db = self.j.db
         if self.revoked or self.j.identity().get("revoked"):
             raise WorkerError("Device was revoked")
-        if (self.started and self.model is not None and not self.generating
+        if (self.started and self.model is not None and not self.generating and not self.running_dev
                 and time.monotonic() >= self.next_model_check):
             # Re-ask the model server now and then. A change (model unloaded, server down, or back again)
             # is announced with a fresh hello, so placement never relies on a stale answer for long.
@@ -543,7 +668,8 @@ class Worker:
             if ready != self.inference_ready:
                 self.started = False
         if not self.started:
-            hello_caps = capabilities(self.workspace, self.model, self.inputs, self.outputs, self.ai_cap_bytes)
+            hello_caps = capabilities(self.workspace, self.model, self.inputs, self.outputs, self.ai_cap_bytes,
+                                      dev_workspace=self.dev_workspace)
             # Heartbeats reuse this answer; the model is asked again every MODEL_RECHECK_SECONDS while idle.
             self.inference_ready = bool(hello_caps.get("operations", {}).get(INFERENCE_OP, {}).get("available"))
             self.next_model_check = time.monotonic() + MODEL_RECHECK_SECONDS
@@ -696,6 +822,132 @@ class Worker:
             raise Refused("permission_denied", "Inference approval timed out")
         return None
 
+    def decide_dev(self, job, n, approved):
+        """Record a local owner decision for a gated dev.run attempt."""
+        write_dev_decision(self.j.path, job, n, "approved" if approved else "denied")
+
+    def _dev_decision(self, job, n, summary):
+        if self.dev_approver is not None:
+            decision = self.dev_approver(job, n, summary)
+            if decision in (None, "approved", "denied"):
+                return decision
+            raise WorkerError("Invalid development approval decision")
+        return read_dev_decision(self.j.path, job, n)
+
+    def poll_dev_approval(self, p, job, n):
+        """Ask the owner before every offered dev.run. Remote jobs cannot skip this gate.
+
+        Returns True when the owner approved, False when the attempt is no longer ready (cancel),
+        and None while the decision is still outstanding. Denial, timeout, revoke and an unreadable
+        decision fail closed without starting the allowlisted job.
+        """
+        if self.revoked or self.j.identity().get("revoked"):
+            raise WorkerError("Device was revoked")
+        row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+        if not row or row["status"] != "ready":
+            return False
+        summary = {"job_id": job, "attempt": n, "reason": dev_approval_reason(p.get("args"))}
+        key = (job, n)
+        if key not in self._dev_approval_asked:
+            deadline = time.time() + DEV_APPROVAL_SECONDS
+            if p.get("deadline_ms") is not None:
+                deadline = min(deadline, p["deadline_ms"] / 1000.0)
+            if type(p.get("lease_expires_ms")) is int:
+                deadline = min(deadline, p["lease_expires_ms"] / 1000.0)
+            with self.j.db:
+                self.j.queue(self.device, "approval_needed", summary)
+            self._dev_approval_asked.add(key)
+            self._dev_approval_deadlines[key] = deadline
+            try:
+                self.exchange()
+            except ConnectionLost:
+                pass
+            except WorkerError as e:
+                raise Fatal(e) from None
+            row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+            if not row or row["status"] != "ready":
+                return False
+        try:
+            decision = self._dev_decision(job, n, summary)
+        except WorkerError:
+            raise Refused("permission_denied", "Development approval could not be verified") from None
+        if decision == "approved":
+            with self.j.db:
+                self.j.queue(self.device, "progress",
+                             {"job_id": job, "attempt": n, "note": "owner approved dev.run"})
+            return True
+        if decision == "denied":
+            raise Refused("permission_denied", "Owner denied dev.run")
+        if time.time() >= self._dev_approval_deadlines.get(key, 0):
+            raise Refused("permission_denied", "Development approval timed out")
+        return None
+
+    def _execute_dev(self, p, handle):
+        if self.dev_workspace is None:
+            raise Refused("permission_denied", "dev.run is not enabled on this worker")
+        if p.get("requires_root") or p.get("ui_exclusive") or p.get("inputs"):
+            raise Refused("permission_denied", "Root, UI jobs, and artifact inputs are not supported")
+        profile, extra, timeout = parse_dev_args(p.get("args"))
+        timeout = bound_dev_timeout(timeout, p)
+        try:
+            receipt = dev_jobs.run_job(
+                self.dev_workspace, profile, extra, timeout=timeout,
+                allow_unsandboxed_local=self.allow_unsandboxed_local, handle=handle,
+            )
+        except dev_jobs.JobError as exc:
+            message = str(exc)
+            code = "bad_request" if "Unknown job profile" in message or "Rejected" in message or "argument" in message.lower() or "profile" in message.lower() else "permission_denied"
+            raise Refused(code, message[:512]) from None
+        if receipt["cancelled"] or handle.cancelled:
+            raise Refused("cancelled", "Cancelled")
+        if receipt["timed_out"]:
+            raise Refused("deadline_exceeded", "The development job did not finish in time")
+        return public_dev_result(receipt)
+
+    def run_dev(self, p, job, n):
+        """Run one allowlisted development job on a second thread so heartbeats and cancel keep flowing."""
+        handle, out = dev_jobs.JobHandle(), {}
+
+        def execute_job():
+            try:
+                out["result"] = self._execute_dev(p, handle)
+            except Exception as e:  # re-raised on the worker thread
+                out["error"] = e
+
+        fatal = None
+        thread = threading.Thread(target=execute_job, daemon=True)
+        self.running_dev = True
+        thread.start()
+        try:
+            while True:
+                thread.join(0.5)
+                if not thread.is_alive():
+                    break
+                try:
+                    self.exchange()
+                except ConnectionLost:
+                    continue
+                except WorkerError as e:
+                    fatal = e
+                    handle.cancel()
+                    break
+                row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+                if row["status"] != "ready":
+                    handle.cancel()
+                    break
+        finally:
+            if thread.is_alive():
+                handle.cancel()
+            thread.join()
+            self.running_dev = False
+        if fatal is not None:
+            raise Fatal(fatal)
+        if "error" in out:
+            raise out["error"]
+        if "result" not in out:
+            raise Refused("cancelled", "Cancelled")
+        return out["result"]
+
     @staticmethod
     def _one_input(p):
         refs = p.get("inputs")
@@ -783,6 +1035,16 @@ class Worker:
                         if gate is not True:
                             return
                     result["result"] = self.infer(p, row["job"], row["n"])
+                elif p.get("op") == DEV_OP:
+                    if self.dev_workspace is None:
+                        raise Refused("permission_denied", "dev.run is not enabled on this worker")
+                    if p.get("requires_root") or p.get("ui_exclusive") or p.get("inputs"):
+                        raise Refused("permission_denied", "Root, UI jobs, and artifact inputs are not supported")
+                    preflight_dev_job(self.dev_workspace, p.get("args"))
+                    gate = self.poll_dev_approval(p, row["job"], row["n"])
+                    if gate is not True:
+                        return
+                    result["result"] = self.run_dev(p, row["job"], row["n"])
                 elif p.get("op") == INPUT_OP and self.inputs:
                     result["result"] = self.hash_input(p)
                 elif p.get("op") == COPY_OP and self.outputs:
@@ -826,6 +1088,12 @@ def _add_policy_arguments(parser):
                         help="owner AI memory cap in MiB; reported budget is min(cap, MemAvailable minus 1 GiB headroom)")
     parser.add_argument("--require-inference-approval", action="store_true",
                         help="ask the owner before each inference.run job; deny, cancel, revoke or timeout skips the local model")
+    parser.add_argument("--allow-dev-jobs", action="store_true",
+                        help="offer owner-approved allowlisted dev.run jobs; requires --dev-workspace")
+    parser.add_argument("--dev-workspace", type=Path,
+                        help="prepared Stage 2A workspace used only for allowlisted dev.run profiles")
+    parser.add_argument("--allow-unsandboxed-local", action="store_true",
+                        help="owner-only: run dev.run without network isolation when bwrap/unshare cannot isolate")
 
 
 def _normalize_cli(argv):
@@ -847,6 +1115,15 @@ def _validate_owner_caps(a):
             raise WorkerError("--ai-budget-cap-mib needs local inference and a value from 0 to 16777216")
     if getattr(a, "require_inference_approval", False) and (a.model_port is None or not a.model):
         raise WorkerError("--require-inference-approval needs local inference")
+    allow_dev = bool(getattr(a, "allow_dev_jobs", False))
+    dev_workspace = getattr(a, "dev_workspace", None)
+    unsandboxed = bool(getattr(a, "allow_unsandboxed_local", False))
+    if allow_dev and dev_workspace is None:
+        raise WorkerError("--allow-dev-jobs needs --dev-workspace")
+    if dev_workspace is not None and not allow_dev:
+        raise WorkerError("--dev-workspace needs --allow-dev-jobs")
+    if unsandboxed and not allow_dev:
+        raise WorkerError("--allow-unsandboxed-local needs --allow-dev-jobs and --dev-workspace")
 
 
 def _owner_policy(a):
@@ -875,6 +1152,11 @@ def _owner_policy(a):
         policy["ai_budget_mb"] = a.ai_budget_mb
     if a.require_inference_approval:
         policy["require_inference_approval"] = True
+    if a.allow_dev_jobs:
+        record = validate_dev_workspace(a.dev_workspace)
+        policy["allow_dev_jobs"] = True
+        policy["dev_workspace"] = str(record["workspace"])
+        policy["allow_unsandboxed_local"] = bool(a.allow_unsandboxed_local)
     return workspace, cap, policy
 
 
@@ -894,6 +1176,10 @@ def main(argv=None):
     inf_ok.add_argument("--job", required=True); inf_ok.add_argument("--attempt", type=int, default=1)
     inf_no = sub.add_parser("deny-inference", help="deny one waiting inference.run attempt on this worker")
     inf_no.add_argument("--job", required=True); inf_no.add_argument("--attempt", type=int, default=1)
+    dev_ok = sub.add_parser("approve-dev", help="approve one waiting dev.run attempt on this worker")
+    dev_ok.add_argument("--job", required=True); dev_ok.add_argument("--attempt", type=int, default=1)
+    dev_no = sub.add_parser("deny-dev", help="deny one waiting dev.run attempt on this worker")
+    dev_no.add_argument("--job", required=True); dev_no.add_argument("--attempt", type=int, default=1)
     h = sub.add_parser("health", help="report enrollment, host approval and policy without secrets")
     _add_policy_arguments(h)
     h.add_argument("--json", action="store_true", help="print health as JSON")
@@ -918,6 +1204,13 @@ def main(argv=None):
             print("Inference %s for %s attempt %d." % (
                 "approved" if a.action == "approve-inference" else "denied", a.job, a.attempt))
             return 0
+        if a.action in ("approve-dev", "deny-dev"):
+            private_directory(state)
+            write_dev_decision(state, a.job, a.attempt,
+                               "approved" if a.action == "approve-dev" else "denied")
+            print("Development job %s for %s attempt %d." % (
+                "approved" if a.action == "approve-dev" else "denied", a.job, a.attempt))
+            return 0
         j = Journal(state)
         if a.action == "enroll":
             print("Compare the coordinator certificate fingerprint with the primary PC before proceeding.")
@@ -940,7 +1233,8 @@ def main(argv=None):
             ident = j.identity()
             policy = None
             if any((a.workspace, a.model_port, a.model, a.model_key_file, a.accept_inputs, a.accept_outputs,
-                    a.ai_budget_cap_mib is not None, a.ai_budget_mb is not None, a.require_inference_approval)):
+                    a.ai_budget_cap_mib is not None, a.ai_budget_mb is not None, a.require_inference_approval,
+                    a.allow_dev_jobs, a.dev_workspace, a.allow_unsandboxed_local)):
                 _, _, policy = _owner_policy(a)
             report = linux_host.health_report(j.path, ident, policy=policy)
             if a.json:
@@ -967,18 +1261,24 @@ def main(argv=None):
                     model = local_inference.LocalModel(a.model_port, a.model, key)
                 except local_inference.InferenceError as e:
                     raise WorkerError(str(e)) from None
+            dev_workspace = None
+            if a.allow_dev_jobs:
+                dev_workspace = validate_dev_workspace(a.dev_workspace)["workspace"]
             w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"],
                        workspace, model, a.accept_inputs, a.accept_outputs, cap,
-                       require_inference_approval=a.require_inference_approval)
+                       require_inference_approval=a.require_inference_approval,
+                       dev_workspace=dev_workspace, allow_unsandboxed_local=a.allow_unsandboxed_local)
             if model is not None:
                 print("Local inference offered with model %s (availability re-checked every %d seconds while idle)."
                       % (model.model, MODEL_RECHECK_SECONDS))
+            if dev_workspace is not None:
+                print("Allowlisted development jobs offered; each dev.run waits for a local owner decision.")
             print("Read-only worker running. Press Ctrl-C to stop. No remote shell or root.", flush=True)
             run_forever(w)
         return 0
     except KeyboardInterrupt:
         return 0
-    except (WorkerError, linux_host.HostError, OSError, ValueError, ProtocolError, sqlite3.Error, subprocess.SubprocessError) as e:
+    except (WorkerError, linux_host.HostError, dev_jobs.JobError, OSError, ValueError, ProtocolError, sqlite3.Error, subprocess.SubprocessError) as e:
         print("ERROR: " + str(e), file=sys.stderr)
         return 2
     finally:
