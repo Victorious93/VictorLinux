@@ -94,6 +94,37 @@ def dash_app(monkeypatch, tmp_path):
             return [{"id": "plan-b", "title": "Hashes", "state": "proposed"}]
         if args[0] in ("cancel", "disable", "enable", "revoke", "pause", "resume"):
             return {"ok": True}
+        if args[:2] == ["health", "--json"]:
+            return {
+                "ttl_s": 120, "pin": "dev-phone01", "dispatch": False,
+                "devices": [
+                    {"id": "dev-linux01", "name": "pc-01", "state": "paired", "online": True,
+                     "health_opt_in": False, "pinned": False, "stale": False, "fresh": False,
+                     "sample_age_seconds": None, "summary": None},
+                    {"id": "dev-phone01", "name": "pixel", "state": "paired", "online": True,
+                     "health_opt_in": True, "pinned": True, "stale": True, "fresh": False,
+                     "sample_age_seconds": 200,
+                     "summary": {"schema": "victorlinux_fleet_health_v1", "version": 1,
+                                 "battery_pct": 18, "charging": False, "thermal_status": "overheating",
+                                 "available_memory_bytes": 512 << 20, "models_available": ["victor-local"],
+                                 "queued_work": 1}},
+                ],
+            }
+        if args[0] == "recommend":
+            return {
+                "workload": args[1], "chosen": None, "chosen_name": None, "deferred": True,
+                "explanation": "No suitable phone for %s; work is deferred." % args[1],
+                "devices": [{"id": "dev-phone01", "name": "pixel", "eligible": False,
+                             "reasons": ["thermal status overheating", "health summary stale"]}],
+                "pin": {"device_id": "dev-phone01", "satisfied": False,
+                        "reason": "pinned device dev-phone01 could not be used: thermal status overheating"},
+                "standalone_pc": "Standalone PC operation is preserved. Recommendations are read-only advice; no job was dispatched and the PC workstation continues to run locally.",
+                "dispatch": False,
+            }
+        if args[0] == "pin":
+            return {"ok": True, "pin": args[1]}
+        if args[0] == "unpin":
+            return {"ok": True, "pin": None}
         return {"error": "unexpected " + args[0]}
 
     a.calls = []
@@ -159,3 +190,62 @@ def test_arch_dashboard_missing_fleet_helper_is_fleet_off(dash_app, monkeypatch)
     assert "Fleet off" in payload["message"]
     assert "stopped" in payload["message"]
     assert payload["dashboard"]["linux_workers"] == []
+
+
+def test_arch_dashboard_includes_health_badges_and_stale_overheating(dash_app):
+    payload = dash_app.fleet_dashboard()
+    phone = payload["dashboard"]["android_devices"][0]["health"]
+    linux = payload["dashboard"]["linux_workers"][0]["health"]
+    assert linux["present"] is False
+    assert phone["present"] is True
+    assert phone["battery_pct"] == 18
+    assert phone["charging"] is False
+    assert phone["thermal_status"] == "overheating"
+    assert phone["overheating"] is True
+    assert phone["stale"] is True
+    assert phone["expired"] is True
+    assert phone["pinned"] is True
+    assert phone["opted_in"] is True
+    assert ["health", "--json"] in dash_app.calls
+
+
+def test_arch_health_and_recommend_endpoints_are_read_only(dash_app):
+    code, snap = dash_app.fleet_health()
+    assert code == 200
+    assert snap["dispatch"] is False
+    assert snap["devices"][1]["health"]["overheating"] is True
+    code, rec = dash_app.fleet_recommend({"workload": "local_inference"})
+    assert code == 200
+    assert rec["dispatch"] is False
+    assert rec["deferred"] is True
+    assert "Standalone PC" in (rec["standalone_pc"] or rec["explanation"])
+    assert rec["exclusions"][0]["reasons"][0] == "thermal status overheating"
+    code, bad = dash_app.fleet_recommend({"workload": "dispatch-now"})
+    assert code == 400
+    assert bad["dispatch"] is False
+
+
+def test_arch_pin_unpin_are_explicit_and_never_dispatch(dash_app):
+    code, bad = dash_app.fleet_pin({"device": "../x"})
+    assert code == 400
+    code, pinned = dash_app.fleet_pin({"device": "dev-phone01"})
+    assert code == 200
+    assert pinned["pin"] == "dev-phone01"
+    assert pinned["dispatch"] is False
+    code, cleared = dash_app.fleet_unpin({})
+    assert code == 200
+    assert cleared["pin"] is None
+    assert cleared["dispatch"] is False
+    assert ["pin", "dev-phone01"] in dash_app.calls
+    assert ["unpin"] in dash_app.calls
+
+
+def test_arch_web_ui_shows_health_placement_and_pin_controls():
+    html = (__import__("pathlib").Path(__file__).resolve().parents[1]
+            / "airootfs/usr/local/lib/victorlinux/web/index.html").read_text()
+    for needle in ("Placement recommendation", "local_inference", "automation", "rest", "maintenance",
+                   "OVERHEATING", "stale / expired", "data-pin", "Unpin", "healthBadges",
+                   "never dispatches a job", "#0b0f1a", "#00e5ff", "#ff2bd6"):
+        assert needle in html, needle
+    assert "background:white" not in html.lower()
+    assert "background:#ffffff;" not in html.lower()

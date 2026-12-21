@@ -181,3 +181,114 @@ def test_debian_lines_distinguish_node_types_and_label_estimates():
     assert mesh.startswith("Network-only mesh peer")
     assert "not an enrolled worker" in cv.mesh_peer_view(MESH)["ready_label"]
     assert "ready" not in mesh.lower() or "not" in mesh.lower()
+
+
+HEALTH = {
+    "ttl_s": 120,
+    "pin": "dev-phone01",
+    "dispatch": False,
+    "devices": [
+        {
+            "id": "dev-linux01", "name": "pc-01", "state": "paired", "online": True,
+            "health_opt_in": False, "pinned": False, "stale": False, "fresh": False,
+            "sample_age_seconds": None, "summary": None,
+        },
+        {
+            "id": "dev-phone01", "name": "pixel", "state": "paired", "online": True,
+            "health_opt_in": True, "pinned": True, "stale": False, "fresh": True,
+            "sample_age_seconds": 12.0,
+            "summary": {
+                "schema": "victorlinux_fleet_health_v1", "version": 1,
+                "battery_pct": 64, "charging": True, "thermal_status": "warm",
+                "available_memory_bytes": 2 << 30, "models_available": ["victor-local", "tiny"],
+                "queued_work": 0,
+            },
+        },
+    ],
+}
+
+
+def test_health_fields_optional_for_older_clients():
+    view = cv.device_view(ANDROID)
+    assert view["health"]["present"] is False
+    assert view["health"]["battery_pct"] is None
+    dash = cv.build_dashboard({"running": True, "devices": [LINUX, ANDROID]})
+    assert dash["android_devices"][0]["health"]["present"] is False
+
+
+def test_dashboard_merges_health_summary_fields():
+    dash = cv.build_dashboard({"running": True, "devices": [LINUX, ANDROID]}, health=HEALTH)
+    phone = dash["android_devices"][0]["health"]
+    assert phone["present"] is True
+    assert phone["battery_pct"] == 64
+    assert phone["charging"] is True
+    assert phone["thermal_status"] == "warm"
+    assert phone["available_memory_bytes"] == 2 << 30
+    assert phone["models"] == ["victor-local", "tiny"]
+    assert phone["models_count"] == 2
+    assert phone["queued_work"] == 0
+    assert phone["sample_age_seconds"] == 12.0
+    assert phone["stale"] is False
+    assert phone["opted_in"] is True
+    assert phone["pinned"] is True
+    linux = dash["linux_workers"][0]["health"]
+    assert linux["present"] is False
+    line = cv.debian_device_line(dash["android_devices"][0])
+    assert "battery 64%" in line
+    assert "charging" in line
+    assert "thermal warm" in line
+    assert "PINNED" in line
+
+
+def test_stale_and_overheating_health_are_flagged():
+    stale = {
+        "ttl_s": 120, "pin": None, "dispatch": False,
+        "devices": [{
+            "id": "dev-phone01", "name": "pixel", "online": True, "health_opt_in": True,
+            "pinned": False, "stale": True, "fresh": False, "sample_age_seconds": 240,
+            "summary": {"battery_pct": 9, "charging": False, "thermal_status": "overheating",
+                        "available_memory_bytes": 128 << 20, "models_available": [], "queued_work": 3},
+        }],
+    }
+    dash = cv.build_dashboard({"running": True, "devices": [ANDROID]}, health=stale)
+    health = dash["devices"][0]["health"]
+    assert health["stale"] is True and health["expired"] is True
+    assert health["overheating"] is True
+    line = cv.debian_health_line(dash["devices"][0])
+    assert "OVERHEATING" in line
+    assert "STALE" in line
+
+
+def test_placement_helpers_keep_dispatch_false_and_explain_deferral():
+    rec = cv.normalize_recommendation({
+        "workload": "maintenance",
+        "chosen": None,
+        "deferred": True,
+        "explanation": "No suitable phone for maintenance; work is deferred.",
+        "devices": [{"id": "dev-phone01", "name": "pixel", "eligible": False,
+                     "reasons": ["device offline"]}],
+        "dispatch": True,
+    }, workload="maintenance")
+    assert rec["dispatch"] is False
+    assert rec["deferred"] is True
+    assert rec["exclusions"][0]["id"] == "dev-phone01"
+    assert "Standalone PC operation is preserved" in rec["standalone_pc"]
+    text = cv.debian_placement_text(rec)
+    assert "Chosen: none" in text
+    assert "Standalone PC" in text
+    off = cv.build_dashboard({"running": False})
+    assert off["placement"]["dispatch"] is False
+    assert off["placement"]["deferred"] is True
+    assert "standalone" in off["placement"]["standalone_pc"].lower()
+
+
+def test_pin_unpin_cli_helpers_validate_device_ids():
+    assert cv.pin_cli_args("dev-phone01") == ["pin", "dev-phone01"]
+    assert cv.unpin_cli_args() == ["unpin"]
+    assert cv.health_cli_args() == ["health", "--json"]
+    assert cv.recommend_cli_args("rest") == ["recommend", "rest", "--json"]
+    try:
+        cv.pin_cli_args("bad id")
+        raise AssertionError("expected invalid id to fail")
+    except ValueError:
+        pass
