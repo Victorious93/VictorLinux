@@ -9,7 +9,7 @@ from .store import Store, sha256_hex
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
                   "max_artifact_bytes": 256 << 20, "artifact_quota_bytes": 2 << 30, "plan_approval": True,
-                  "share_plan_with_phones": False, "max_devices": 4, "long_poll_max_s": 25}
+                  "share_plan_with_phones": False, "max_devices": 4, "long_poll_max_s": 25, "health_ttl_s": 120}
 # Per-request socket timeout for reading headers and the body (F-15). Long-poll waits are
 # time.sleep loops, not socket reads, so they are not cut short by this value.
 REQUEST_READ_TIMEOUT = 15
@@ -52,7 +52,8 @@ class FleetService:
         self.cfg.update(cfg_override or {})
         self.store = Store(self.dir)
         self.coord = Coordinator(self.store, {"plan_approval": self.cfg["plan_approval"],
-                                           "share_plan_with_phones": self.cfg["share_plan_with_phones"]}, clock=clock)
+                                           "share_plan_with_phones": self.cfg["share_plan_with_phones"],
+                                           "health_ttl_s": int(self.cfg.get("health_ttl_s", 120))}, clock=clock)
         from . import workflows
         workflows.register(self.coord)
         self.clients = ClientAPI(self.store, self.coord)
@@ -491,6 +492,22 @@ class AdminHandler(Base):
         body = json.loads(self._body(4 << 20) or b"{}") if method == "POST" else {}
         k = (method, parts[0] if parts else "")
         if k == ("GET", "status"): return s.status()
+        if k == ("GET", "health") and len(parts) == 1:
+            from .health_placement import inspect_health
+            device = (q.get("device") or [None])[0]
+            return inspect_health(c, device)
+        if k == ("POST", "recommend") and len(parts) == 1:
+            from .health_placement import recommend
+            min_mem = body.get("min_memory_bytes")
+            if min_mem is None and body.get("min_memory_mb") is not None:
+                min_mem = int(body["min_memory_mb"]) * 1024 * 1024
+            return recommend(c, body.get("workload"), body.get("model"), min_mem)
+        if k == ("POST", "pin") and len(parts) == 1:
+            from .health_placement import pin_device
+            return pin_device(c, body["device"])
+        if k == ("POST", "unpin") and len(parts) == 1:
+            from .health_placement import unpin_device
+            return unpin_device(c)
         if k == ("POST", "victorroute") and len(parts) == 1:
             from .victorroute import preview
             return preview(c, body)

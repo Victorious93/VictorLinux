@@ -69,6 +69,9 @@ class Store:
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
         self._add_column("devices", "model_link_json", "TEXT")
+        self._add_column("devices", "health_opt_in", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column("devices", "health_summary_json", "TEXT")
+        self._add_column("devices", "health_cached_ms", "INTEGER")
         os.chmod(self.path, 0o600)
 
     @contextmanager
@@ -160,3 +163,33 @@ class Store:
             (msg_id, sender, int(time.time() * 1000)),
         )
         return cur.rowcount == 1
+
+    # --- optional fleet health cache / owner placement pin ---
+    def cache_device_health(self, device_id, summary, now_ms, opt_in=True):
+        with self.tx() as db:
+            db.execute(
+                "UPDATE devices SET health_opt_in=?, health_summary_json=?, health_cached_ms=? WHERE id=?",
+                (1 if opt_in else 0, json.dumps(summary), int(now_ms), device_id),
+            )
+
+    def set_device_health_opt_in(self, device_id, opt_in):
+        with self.tx() as db:
+            db.execute("UPDATE devices SET health_opt_in=? WHERE id=?", (1 if opt_in else 0, device_id))
+
+    def purge_device_health(self, device_id, opt_in=False):
+        with self.tx() as db:
+            db.execute(
+                "UPDATE devices SET health_opt_in=?, health_summary_json=NULL, health_cached_ms=NULL WHERE id=?",
+                (1 if opt_in else 0, device_id),
+            )
+
+    def placement_pin(self):
+        value = self.meta("placement_pin")
+        return value or None
+
+    def set_placement_pin(self, device_id):
+        if device_id:
+            self.set_meta("placement_pin", device_id)
+        else:
+            with self.tx() as db:
+                db.execute("DELETE FROM meta WHERE k=?", ("placement_pin",))

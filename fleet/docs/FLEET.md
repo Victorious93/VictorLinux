@@ -48,7 +48,10 @@ The doctor requires an online DroidCommand worker and both VictorSuite Terminal 
 
 Everything the Control Center's **Fleet** section (Debian: Tk tab; Arch: web tab) does is one of these commands. The Fleet tab classifies enrolled Linux compute workers, enrolled Android devices, and network-only mesh peers separately. A mesh peer is never shown as a ready worker. Live capabilities, queue slots, reported `vos_resources` AI budget (a hardware estimate, not verified inference capacity), jobs, pending approvals, job cancel, and per-node disable/revoke come from this same coordinator.
 Implemented verbs: `serve start stop status logs [--file] pair devices pause resume enable disable revoke unpair config
-submit plans review approve jobs cancel report workflow batch-hash|apk-test|checksum|handoff|tasker`.
+submit plans review approve jobs cancel report workflow batch-hash|apk-test|checksum|handoff|tasker
+health recommend pin unpin`.
+
+Optional health sharing (`victorlinux_fleet_health_v1`) is off until a paired phone opts in. `victor-fleet health` shows cached sample age and freshness. `victor-fleet recommend` is read-only placement advice and never dispatches a job. Older phones that send no health fields keep working.
 
 * Networking is **local-only until you enable it**. `--enable-network ADDR` binds that one address; `0.0.0.0` needs a
   deliberate `allow_wildcard` in `config.json`. Opening a router port is out of scope and never done.
