@@ -141,8 +141,10 @@ data. Stage 2A checkout preparation is **not** an OS sandbox. Stage 2B jobs
 add allowlists, no-root refusal, resource limits, process-group cleanup,
 output sanitizing, and network isolation when the host probe succeeds.
 They are still not a security boundary against malicious processes running
-as the same user, and they are not wired into the coordinator, Linux
-worker, or any remote client. Git config is not an enforcement mechanism
+as the same user. The Linux worker can offer the same allowlisted profiles
+as opt-in `dev.run` jobs after owner approval; that path is documented in
+[LINUX_WORKER.md](LINUX_WORKER.md) and is not a general remote execution API.
+Git config is not an enforcement mechanism
 for arbitrary code. No signing, push, PR, merge, provider credentials, or
 provider command execution are implemented. Do not expose this runner as a
 general remote execution API.
