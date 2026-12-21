@@ -25,6 +25,8 @@ class InstalledPreviewContract(unittest.TestCase):
         self.assertIn('if [ "$INSTALLER" = live ]; then', source)
         self.assertIn('config/includes.installer/preseed.cfg', source)
         self.assertIn('amd64${SUFFIX}', source)
+        self.assertIn("victor-installed-backup", source)
+        self.assertIn('INSTALLER=none; SUFFIX=""', source)
 
     def test_scripts_parse_and_refuse_direct_disk_writes(self):
         for name in ("victor-install-finalize", "victor-installed-storage"):
