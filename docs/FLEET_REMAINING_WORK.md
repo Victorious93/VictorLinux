@@ -2,6 +2,8 @@
 
 Owner: Victorious. Scope: VictorLinux coordinator, DroidCommand-AI workers, VictorSuite shell broker, and optional RustDeskV/Victorious Mesh transports. This is a handoff backlog, not a claim of release readiness.
 
+**Status refresh:** 2026-12-21 against `main` `73fd95f` (merge of [PR #189](https://github.com/Victorious93/VictorLinux/pull/189)). Merged software below is unit/CI-tested unless a QEMU ISO boot is named. No physical PC, phone, or Raspberry Pi boot is claimed. `v0.1.0` remains an unpublished draft with 0 git tags.
+
 ## Verified baseline
 
 - [x] DroidCommand-AI [#380](https://github.com/Victorious93/droidcommand-AI/pull/380): shell integration merged; Android Checks, CI, Build APK and Emulator Smoke Test passed.
@@ -12,9 +14,9 @@ Owner: Victorious. Scope: VictorLinux coordinator, DroidCommand-AI workers, Vict
 
 ## Model Link (phone uses the PC's models), 2026-12-15
 
-Branch `feat/fleet-model-link`. Reuses the optional OpenAI-compatible gateway and *Pair phone*; no new protocol, no relay. See [model-link.md](model-link.md).
+Merged on `main` as [PR #142](https://github.com/Victorious93/VictorLinux/pull/142) (`462879d`, 2026-12-15). Reuses the optional OpenAI-compatible gateway and *Pair phone*; no new protocol, no relay. See [model-link.md](model-link.md). Simulated-phone tests only; not physically verified.
 
-- [x] Implemented (Arch edition): per-device link policy on gateway keys (model allowlist, scope private or mesh, pause), existing per-key rate limit and revocation, transport rule (pinned HTTPS, Mesh address or loopback; plain LAN HTTP and public addresses refused), inference-only paths, `GET /victor/link`, **Linked devices** Control Center tab, client contract v1.
+- [x] Merged (Arch edition): per-device link policy on gateway keys (model allowlist, scope private or mesh, pause), existing per-key rate limit and revocation, transport rule (pinned HTTPS, Mesh address or loopback; plain LAN HTTP and public addresses refused), inference-only paths, `GET /victor/link`, **Linked devices** Control Center tab, client contract v1.
 - [x] Fixed on the way: an early gateway refusal (401, 403) left the request body unread, so a kept-alive connection parsed it as the next request. Small bodies are now drained before the reply.
 - [x] Fleet `inference.run` policy on `devices.model_link_json`, set by `victor-fleet model-link` and the same Unix admin socket. NULL means the #133 behaviour is unchanged. A corrupt value fails closed. Pause blocks `inference.run` only.
 - [x] Optional `fleet_device` on a gateway key so Fleet **Revoke** / **Unpair** for that one device also deletes that key. The fleet device bearer is not accepted on the gateway.
@@ -22,13 +24,24 @@ Branch `feat/fleet-model-link`. Reuses the optional OpenAI-compatible gateway an
 - [ ] Phone side: implement the contract in DroidCommand-AI, VictorSuite and Victorious Browser (pin `gfp`, `/victor/link`, error codes). Not started; separate repos. Do not patch those repos from VictorLinux.
 - [ ] One allowlist. The gateway lists `.gguf` file names. The fleet policy lists job aliases such as `victor-local`. They are separate stores in this slice.
 - [ ] Attribute a PC-executed `inference.run` to the phone that asked. That needs a requester id on the existing job. Do not add a third protocol, and do not accept the fleet device bearer on the gateway (that credential also authorises shell jobs).
-- [ ] Optional default-deny for fleet `inference.run`. NULL stays permissive so existing workers keep working.
-- [ ] Debian edition: it has no gateway (llama-server serves the API directly), so it has no pairing or gateway Model Link yet. `victor-fleet model-link` still applies where the coordinator is installed. The Pi and Debian Tk apps have no Linked devices tab.
+- [ ] Optional default-deny for fleet `inference.run`. NULL stays permissive so existing workers keep working. Linux worker `--require-inference-approval` ([PR #189](https://github.com/Victorious93/VictorLinux/pull/189)) is a local owner gate on that worker; it is not this fleet-wide default-deny.
+- [ ] Debian edition: pairing and gateway Model Link are still absent. Debian now has a thin inference gateway that serves authenticated `GET /node` (`victorlinux_node_v1`, [PR #185](https://github.com/Victorious93/VictorLinux/pull/185)); that gateway does not implement Pair phone, named keys, or Model Link. `victor-fleet model-link` still applies where the coordinator is installed. The Pi and Debian Tk apps have no Linked devices tab.
 - [ ] Mesh-only bind helper: one button that binds the gateway to the Mesh address (`tailscale ip`) and turns on HTTPS. Today the owner types the address.
 - [ ] Per-device concurrency and token budgets (today only requests per minute).
 - [ ] Owner-approved remote model switching for phones (today phones get `model_not_loaded`).
 - [ ] Browser: `tests/browser_ui.js` opens every tab, including Linked devices, and checks the palette and page errors. It does not click Edit, Pause, or Revoke on that tab.
 - [ ] Real acceptance: a real phone app over a real Headscale/Victorious Mesh to a booted VictorLinux PC with a real llama-server. Nothing was run on hardware.
+
+## Fleet health summaries and workload placement, 2026-12-21
+
+Merged on `main`: coordinator/CLI/tests in [PR #187](https://github.com/Victorious93/VictorLinux/pull/187) (`f6c8a03`); Control Center display and pin controls in [PR #188](https://github.com/Victorious93/VictorLinux/pull/188) (`f71c98b`). Optional `victorlinux_fleet_health_v1` stays off until a paired phone opts in. `victor-fleet recommend` never dispatches. Validate runs `fleet/tests/test_health_placement.py`. Simulated phones and Control Center unit tests only. Not physically verified.
+
+- [x] Merged: opt-in health summaries, freshness/revocation, read-only placement advice, owner pin/unpin, Arch web and Debian Tk Fleet views.
+- [ ] Real phones sending health summaries, and placement advice checked against those phones. Not started on hardware.
+
+## Linux worker inference controls, 2026-12-21
+
+Merged on `main` as [PR #189](https://github.com/Victorious93/VictorLinux/pull/189) (`73fd95f`). `--ai-budget-mb` / `--ai-budget-cap-mib` cap the reported AI budget. `--require-inference-approval` waits for a local owner decision before `inference.run`. Unit tests in `fleet/tests/test_linux_worker.py` and `test_linux_worker_resources.py`. Not run against a physical PC or a real llama-server in this merge.
 
 ## P0 — security and session lifecycle (no physical PC needed)
 
