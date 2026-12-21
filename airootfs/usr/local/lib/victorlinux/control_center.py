@@ -197,6 +197,8 @@ class App:
                     "linux_workers": [], "android_devices": [], "unknown_devices": [], "mesh_peers": [],
                     "jobs_active": [], "jobs_recent": [], "pending_approvals": [], "pending_approval_count": 0,
                     "plans": [], "devices": [],
+                    "health": {"ttl_s": None, "pin": None, "devices": [], "dispatch": False, "fleet_off": True},
+                    "placement": None, "placement_pin": None,
                 },
                 "devices": [], "plans": [], "jobs": [],
             }
@@ -222,7 +224,88 @@ class App:
             jobs = []
         if not isinstance(plans, list):
             plans = []
-        return view.attach_dashboard(st, jobs=jobs, plans=plans, mesh_peers=mesh_peers)
+        health = None
+        try:
+            health = view.fetch_health_snapshot(self.fleet)
+        except (AttributeError, TypeError, ValueError):
+            health = self.fleet(["health", "--json"])
+        if isinstance(health, dict) and health.get("error"):
+            health = None
+        return view.attach_dashboard(st, jobs=jobs, plans=plans, mesh_peers=mesh_peers, health=health)
+
+    def fleet_health(self, device_id=None):
+        """Cached opt-in health from the existing coordinator. Local Control Center only."""
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            return 503, {"error": "fleet coordinator interface unavailable", "devices": [], "dispatch": False, "fleet_off": True}
+        st = self.fleet(["status"])
+        if not isinstance(st, dict) or st.get("error") or not st.get("running"):
+            snap = view.empty_health_snapshot(fleet_off=True)
+            snap["message"] = view.FLEET_OFF_MESSAGE
+            return 200, snap
+        snap = view.fetch_health_snapshot(self.fleet, device_id=device_id)
+        if isinstance(snap, dict) and snap.get("error") and not snap.get("devices"):
+            return 400, snap
+        return 200, snap
+
+    def fleet_recommend(self, body):
+        """Read-only placement advice. Never dispatches a job."""
+        body = body if isinstance(body, dict) else {}
+        workload = body.get("workload") or "local_inference"
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            return 503, {"error": "fleet coordinator interface unavailable", "dispatch": False, "deferred": True}
+        if workload not in view.WORKLOADS:
+            return 400, {"error": "workload must be local_inference, automation, rest or maintenance", "dispatch": False}
+        st = self.fleet(["status"])
+        if not isinstance(st, dict) or st.get("error") or not st.get("running"):
+            rec = view.placement_unavailable(fleet_off=True, unavailable=bool(isinstance(st, dict) and st.get("error")), workload=workload)
+            return 200, rec
+        model = body.get("model")
+        if model is not None and (not isinstance(model, str) or not model or len(model) > 128 or model.startswith("-")):
+            return 400, {"error": "model must be a name of 1..128 chars", "dispatch": False}
+        min_memory_mb = body.get("min_memory_mb")
+        if min_memory_mb is None and body.get("min_memory_bytes") is not None:
+            raw = body.get("min_memory_bytes")
+            if not isinstance(raw, int) or isinstance(raw, bool) or raw < 0:
+                return 400, {"error": "min_memory_bytes must be a non-negative integer", "dispatch": False}
+            min_memory_mb = raw // (1024 * 1024)
+        if min_memory_mb is not None:
+            if not isinstance(min_memory_mb, int) or isinstance(min_memory_mb, bool) or min_memory_mb < 0:
+                return 400, {"error": "min_memory_mb must be a non-negative integer", "dispatch": False}
+        rec = view.fetch_placement_recommendation(self.fleet, workload, model=model, min_memory_mb=min_memory_mb)
+        rec["dispatch"] = False
+        return (400 if rec.get("error") and rec.get("unavailable") else 200), rec
+
+    def fleet_pin(self, body):
+        """Explicit owner pin. Prefers a device for later advice only when it is eligible."""
+        body = body if isinstance(body, dict) else {}
+        dev = body.get("device")
+        if not (isinstance(dev, str) and self.FLEET_ID.match(dev)):
+            return 400, {"error": "a valid device id is required"}
+        try:
+            view = self.fleet_view()
+            result = view.owner_pin(self.fleet, dev)
+        except (ImportError, OSError, AttributeError):
+            result = self.fleet(["pin", dev])
+        if isinstance(result, dict):
+            result = dict(result)
+            result["dispatch"] = False
+        return (400 if isinstance(result, dict) and result.get("error") else 200), result
+
+    def fleet_unpin(self, body=None):
+        """Explicit owner unpin. Does not dispatch work."""
+        try:
+            view = self.fleet_view()
+            result = view.owner_unpin(self.fleet)
+        except (ImportError, OSError, AttributeError):
+            result = self.fleet(["unpin"])
+        if isinstance(result, dict):
+            result = dict(result)
+            result["dispatch"] = False
+        return (400 if isinstance(result, dict) and result.get("error") else 200), result
 
     def pc_node_api(self, action, ip=None):
         """Use the same Mesh peer policy and SSH client as victor-node."""
@@ -1441,6 +1524,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(*APP.pc_node_api("list"))
             if u.path == "/api/fleet":
                 return self._send(200, APP.fleet_dashboard())
+            if u.path == "/api/fleet/health":
+                device = (q.get("device") or [None])[0]
+                return self._send(*APP.fleet_health(device))
+            if u.path == "/api/fleet/recommend":
+                body = {"workload": (q.get("workload") or ["local_inference"])[0]}
+                if q.get("model"):
+                    body["model"] = q.get("model")[0]
+                if q.get("min_memory_mb"):
+                    try:
+                        body["min_memory_mb"] = int(q.get("min_memory_mb")[0])
+                    except (TypeError, ValueError):
+                        return self._send(400, {"error": "min_memory_mb must be a non-negative integer", "dispatch": False})
+                return self._send(*APP.fleet_recommend(body))
             if u.path == "/api/keys":
                 return self._send(200, APP.keys_status())
             if u.path == "/api/input":
@@ -1564,6 +1660,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(*APP.pc_node_api(b.get("action"), b.get("ip")))
             if p == "/api/fleet/action":
                 return self._send(*APP.fleet_action(b))
+            if p == "/api/fleet/recommend":
+                return self._send(*APP.fleet_recommend(b))
+            if p == "/api/fleet/pin":
+                return self._send(*APP.fleet_pin(b))
+            if p == "/api/fleet/unpin":
+                return self._send(*APP.fleet_unpin(b))
             if p == "/api/fleet/terminal":
                 return self._send(*APP.fleet_terminal(b))
             if p == "/api/fleet/draft":

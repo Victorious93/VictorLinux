@@ -224,8 +224,14 @@ footer{color:var(--mut);font-size:11px;text-align:center;padding:14px 24px 28px;
  <div class="card"><h2>Fleet coordinator</h2><p class="mut">Optional coordinator for enrolled Linux compute workers and Android devices (quota shared, default 4). Off until you start it; local-only until fleet networking is enabled (<code>victor-fleet config --enable-network ADDR</code>). Mesh peers are listed separately and are never shown as ready workers. Revoke takes effect immediately and asks for confirmation.</p>
   <div class="row"><button class="b" id="fStart">Start</button><button class="b d" id="fStop">Stop</button><button class="b s" id="fRef">Refresh</button><button class="b" id="fPair">Pair device</button></div>
   <pre id="fOut"></pre></div>
- <div class="card"><h2>Linux compute workers</h2><p class="mut">Enrolled Linux workers only. Advertised operations, model aliases, queue slots and any reported AI budget are live coordinator data. An AI budget is a hardware estimate, not verified inference capacity.</p><div id="fLinux"></div></div>
- <div class="card"><h2>Android devices</h2><p class="mut">Enrolled DroidCommand phones. Terminal, drafts and other phone controls stay on this list.</p><div id="fDevs"></div></div>
+ <div class="card"><h2>Linux compute workers</h2><p class="mut">Enrolled Linux workers only. Advertised operations, model aliases, queue slots and any reported AI budget are live coordinator data. An AI budget is a hardware estimate, not verified inference capacity. Optional health badges appear only when a device opted in.</p><div id="fLinux"></div></div>
+ <div class="card"><h2>Android devices</h2><p class="mut">Enrolled DroidCommand phones. Terminal, drafts and other phone controls stay on this list. Health badges show battery, charging, thermal status, sample age and pin state when a phone shares a health summary.</p><div id="fDevs"></div></div>
+ <div class="card" id="fPlaceCard"><h2>Placement recommendation</h2>
+  <p class="mut">Read-only advice for local inference, automation, rest or maintenance. This never dispatches a job. Pin prefers a device only when it is eligible; an ineligible pin is explained instead of overriding safety.</p>
+  <div class="row"><label>Workload <select id="fWorkload"><option value="local_inference">local_inference</option><option value="automation">automation</option><option value="rest">rest</option><option value="maintenance">maintenance</option></select></label>
+  <button class="b s" id="fRec">Recommend</button><button class="b s" id="fUnpin">Unpin</button></div>
+  <div id="fPlace" class="mut" aria-live="polite">Refresh the fleet to load placement advice.</div>
+  <div id="fPlaceExcl" class="mut"></div></div>
  <div class="card"><h2>Enrolled devices awaiting a capability report</h2><div id="fUnknown"></div></div>
  <div class="card"><h2>Jobs</h2><p class="mut">Active and recent jobs from the same coordinator. Cancel is explicit and only offered for queued or running work.</p><div id="fJobs"></div></div>
  <div class="card"><h2>Pending approvals</h2><p class="mut" id="fApproveCount">No pending approvals.</p><div id="fApprovals"></div></div>
@@ -298,9 +304,36 @@ function capLine(d){const c=d.capabilities||{},vos=d.vos_resources||{};const ops
  const queue=c.max_concurrent==null?"queue unknown":("queue "+(c.active_job_count||0)+"/"+c.max_concurrent+" · free "+(c.queue_slots_free??"?"));
  const budget=vos.present?("AI budget "+bytesLabel(vos.ai_budget_bytes)+" ("+esc(vos.label||"hardware estimate, not verified inference capacity")+")"):"AI budget not reported";
  return `<div class="mut">Operations: ${ops}<br>Models: ${models}<br>${esc(queue)} · ${budget}${vos.present&&vos.inference_ready?"":vos.present?" · inference not ready":""}</div>`}
-function deviceControls(d){return `<button class="b s" data-c="pause" data-a="${esc(d.id)}">Pause</button><button class="b s" data-c="resume" data-a="${esc(d.id)}">Resume</button><button class="b s" data-c="disable" data-a="${esc(d.id)}">Disable</button><button class="b s" data-c="enable" data-a="${esc(d.id)}">Enable</button><button class="b d" data-c="revoke" data-a="${esc(d.id)}">Revoke</button>`}
+function deviceControls(d){return `<button class="b s" data-c="pause" data-a="${esc(d.id)}">Pause</button><button class="b s" data-c="resume" data-a="${esc(d.id)}">Resume</button><button class="b s" data-c="disable" data-a="${esc(d.id)}">Disable</button><button class="b s" data-c="enable" data-a="${esc(d.id)}">Enable</button><button class="b d" data-c="revoke" data-a="${esc(d.id)}">Revoke</button><button class="b s" data-pin="${esc(d.id)}">Pin</button><button class="b s" data-unpin="1">Unpin</button>`}
+function healthBadges(d){const h=d.health||{};
+ if(!h.present&&!h.opted_in&&!h.pinned)return `<div class="row fleet-health"><span class="pill mut">health not reported</span></div>`;
+ const bits=[];
+ if(h.battery_pct!=null)bits.push(`<span class="pill ${h.charging?"ok":"mut"}">battery ${esc(h.battery_pct)}%${h.charging?" charging":""}</span>`);
+ const thermal=h.thermal_status||"";
+ if(h.overheating||thermal==="overheating")bits.push(`<span class="pill bad">OVERHEATING</span>`);
+ else if(thermal)bits.push(`<span class="pill ${thermal==="hot"||thermal==="warm"?"warn":"ok"}">thermal ${esc(thermal)}</span>`);
+ if(h.available_memory_bytes!=null)bits.push(`<span class="pill mut">memory ${bytesLabel(h.available_memory_bytes)}</span>`);
+ if(h.models_count)bits.push(`<span class="pill mut">models ${esc(h.models_count)}${(h.models||[]).length?": "+(h.models||[]).map(esc).join(", "):""}</span>`);
+ if(h.queued_work!=null)bits.push(`<span class="pill mut">queued ${esc(h.queued_work)}</span>`);
+ if(h.sample_age_seconds!=null)bits.push(`<span class="pill ${h.stale||h.expired?"warn":"mut"}">sample ${esc(h.sample_age_seconds)}s</span>`);
+ if(h.stale||h.expired)bits.push(`<span class="pill warn">stale / expired</span>`);
+ if(h.opted_in)bits.push(`<span class="pill mut">opted in</span>`);
+ if(h.pinned)bits.push(`<span class="pill" style="color:var(--mag);border-color:#ff2bd655">pinned</span>`);
+ if(!h.present)bits.push(`<span class="pill mut">health not reported</span>`);
+ return `<div class="row fleet-health">${bits.join("")}</div>`}
 function deviceCard(d,android){const st=d.device_state||{};const extra=android?` · battery ${esc(st.battery_percent??"?")}% · thermal ${esc(st.thermal??"?")} · root ${d.root_granted?"granted":"no"}`:"";
- return `<div class="row"><b>${esc(d.name)}</b> <span class="pill mut">${esc(d.node_label)}</span> <span class="mut">${esc(d.state)}${d.paused?" paused":""}${d.enabled?"":" disabled"} · ${d.connected?"connected":"offline"} · ${esc(d.ready_label)}${extra} · jobs ${(d.active_jobs||[]).length}</span> ${deviceControls(d)}</div>${capLine(d)}${android?featRows(d):""}`}
+ return `<div class="row"><b>${esc(d.name)}</b> <span class="pill mut">${esc(d.node_label)}</span> <span class="mut">${esc(d.state)}${d.paused?" paused":""}${d.enabled?"":" disabled"} · ${d.connected?"connected":"offline"} · ${esc(d.ready_label)}${extra} · jobs ${(d.active_jobs||[]).length}</span> ${deviceControls(d)}</div>${healthBadges(d)}${capLine(d)}${android?featRows(d):""}`}
+function renderPlacement(j){const box=$("fPlace"),ex=$("fPlaceExcl");
+ if(!j||j.error&&!j.explanation){box.textContent=j&&j.error?j.error:"Placement advice is unavailable.";ex.textContent="";return}
+ const chosen=j.chosen?("Chosen: "+j.chosen+(j.chosen_name?" ("+j.chosen_name+")":"")):"Chosen: none (work deferred)";
+ const notice=j.deferred||j.fleet_off?(j.standalone_pc||"Standalone PC operation is preserved. Recommendations are read-only advice; no job was dispatched."):"";
+ box.innerHTML=`<p>${esc(j.explanation||"No recommendation.")}</p><p><b>${esc(chosen)}</b></p>${notice?`<p class="banner info"><span>${esc(notice)}</span></p>`:""}<p class="mut">${esc(j.advice_note||"Recommendations are read-only advice. They never dispatch a job.")}</p>`;
+ const excl=j.exclusions||[];
+ ex.innerHTML=excl.length?("<p>Per-device exclusions</p>"+excl.map(x=>`<div class="row"><b>${esc(x.name||x.id)}</b> <span class="mut">${esc((x.reasons||[]).join("; "))}</span></div>`).join("")):""}
+async function loadPlacement(){const workload=($("fWorkload")&&$("fWorkload").value)||"local_inference";
+ const j=await api("/api/fleet/recommend?workload="+encodeURIComponent(workload));renderPlacement(j)}
+async function pinDevice(id){const j=await api("/api/fleet/pin",{device:id});if(j.error){toast(j.error,"bad");return}toast("Pinned "+id+" for placement advice. No job was dispatched.");loadFleet()}
+async function unpinDevice(){const j=await api("/api/fleet/unpin",{});if(j.error){toast(j.error,"bad");return}toast("Placement pin cleared. No job was dispatched.");loadFleet()}
 function jobRow(j){return `<div class="row"><b>${esc(j.op||j.id)}</b> <span class="mut">${esc(j.state)} · ${esc(j.id)}${j.device_id?" · "+esc(j.device_id):""}${j.note?" · "+esc(j.note):""}</span>${j.cancellable?` <button class="b d" data-job="${esc(j.id)}">Cancel job</button>`:""}</div>`}
 async function openTerm(dev){const j=await api("/api/fleet/terminal",{device:dev});res(j,"Terminal opened. Approve it on the phone.")}
 function showDraft(dev){$("dDev").value=dev;$("dCard").style.display="block";$("dTo").focus()}
@@ -316,9 +349,11 @@ async function loadFleet(keep){const s=await api("/api/fleet");const d=s.dashboa
  $("fJobs").innerHTML=off?"<p class=mut>Fleet off. No jobs are shown.</p>":(((d.jobs_active||[]).map(jobRow).join("")+(d.jobs_recent||[]).map(jobRow).join(""))||"<p class=mut>No active or recent jobs.</p>");
  const pending=d.pending_approvals||[];$("fApproveCount").textContent=off?"Fleet off. Pending approvals are not available.":(pending.length?pending.length+" pending approval(s).":"No pending approvals.");
  $("fApprovals").innerHTML=off?"":(pending.map(a=>`<div class="row"><b>${esc(a.title||a.id)}</b> <span class="mut">${esc(a.kind)} · ${esc(a.state)} · ${esc(a.id)}</span>${a.kind==="plan"?` <button class="b" data-c="approve" data-a="${esc(a.id)}">Approve plan</button>`:""}</div>`).join("")||"<p class=mut>None.</p>");
- $("fPlans").innerHTML=off?"<p class=mut>Fleet off. No plans are shown.</p>":((s.plans||d.plans||[]).map(p=>`<div class="row"><b>${esc(p.title)}</b> <span class="mut">${esc(p.state)} · ${esc(p.id)}</span> <button class="b s" data-c="review" data-a="${esc(p.id)}">Review</button><button class="b" data-c="approve" data-a="${esc(p.id)}">Approve</button><button class="b s" data-c="report" data-a="${esc(p.id)}">Report</button><button class="b d" data-c="cancel" data-a="${esc(p.id)}">Cancel</button></div>`).join("")||"<p class=mut>No plans.</p>")}
-document.addEventListener("click",e=>{const t=e.target.closest("button[data-term]");if(t){openTerm(t.dataset.term);return}const dr=e.target.closest("button[data-draft]");if(dr){showDraft(dr.dataset.draft);return}const jb=e.target.closest("button[data-job]");if(jb){if(!confirm("Cancel this job? Queued work stops; running work is asked to stop."))return;fleetAct("cancel",jb.dataset.job);return}const b=e.target.closest("button[data-c]");if(b){if(b.dataset.c==="revoke"){if(!confirm("Revoke this device? Its credential stops working immediately."))return;fleetAct("revoke",b.dataset.a,{confirm:true});return}if(b.dataset.c==="cancel"&&!confirm("Cancel this plan?"))return;fleetAct(b.dataset.c,b.dataset.a)}});
-document.addEventListener("DOMContentLoaded",()=>{for(const [id,c] of [["fStart","start"],["fStop","stop"],["fPair","pair"]])$(id).onclick=()=>fleetAct(c);$("fRef").onclick=()=>loadFleet();$("dSend").onclick=sendDraft;$("dClose").onclick=()=>{$("dCard").style.display="none"}});
+ $("fPlans").innerHTML=off?"<p class=mut>Fleet off. No plans are shown.</p>":((s.plans||d.plans||[]).map(p=>`<div class="row"><b>${esc(p.title)}</b> <span class="mut">${esc(p.state)} · ${esc(p.id)}</span> <button class="b s" data-c="review" data-a="${esc(p.id)}">Review</button><button class="b" data-c="approve" data-a="${esc(p.id)}">Approve</button><button class="b s" data-c="report" data-a="${esc(p.id)}">Report</button><button class="b d" data-c="cancel" data-a="${esc(p.id)}">Cancel</button></div>`).join("")||"<p class=mut>No plans.</p>");
+ if(off){$("fPlace").textContent=(d.message||"Fleet off. Coordinator is stopped. This PC is a standalone workstation.")+" Recommendations are read-only advice; no job was dispatched.";$("fPlaceExcl").textContent=""}
+ else await loadPlacement()}
+document.addEventListener("click",e=>{const t=e.target.closest("button[data-term]");if(t){openTerm(t.dataset.term);return}const dr=e.target.closest("button[data-draft]");if(dr){showDraft(dr.dataset.draft);return}const pn=e.target.closest("button[data-pin]");if(pn){pinDevice(pn.dataset.pin);return}const up=e.target.closest("button[data-unpin]");if(up){unpinDevice();return}const jb=e.target.closest("button[data-job]");if(jb){if(!confirm("Cancel this job? Queued work stops; running work is asked to stop."))return;fleetAct("cancel",jb.dataset.job);return}const b=e.target.closest("button[data-c]");if(b){if(b.dataset.c==="revoke"){if(!confirm("Revoke this device? Its credential stops working immediately."))return;fleetAct("revoke",b.dataset.a,{confirm:true});return}if(b.dataset.c==="cancel"&&!confirm("Cancel this plan?"))return;fleetAct(b.dataset.c,b.dataset.a)}});
+document.addEventListener("DOMContentLoaded",()=>{for(const [id,c] of [["fStart","start"],["fStop","stop"],["fPair","pair"]])$(id).onclick=()=>fleetAct(c);$("fRef").onclick=()=>loadFleet();$("dSend").onclick=sendDraft;$("dClose").onclick=()=>{$("dCard").style.display="none"};if($("fRec"))$("fRec").onclick=()=>loadPlacement();if($("fUnpin"))$("fUnpin").onclick=()=>unpinDevice();if($("fWorkload"))$("fWorkload").onchange=()=>loadPlacement()});
 $("nav").onclick=e=>{const b=e.target.closest("button");if(b)show(b.dataset.t)};
 // Keyboard: arrows / Home / End move between tabs (WAI-ARIA tabs pattern).
 $("nav").addEventListener("keydown",e=>{const bs=[...document.querySelectorAll("#nav button")],i=bs.indexOf(document.activeElement);if(i<0)return;

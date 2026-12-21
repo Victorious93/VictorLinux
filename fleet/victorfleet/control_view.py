@@ -47,6 +47,17 @@ MESH_NOTE = (
     "until it enrolls with the coordinator."
 )
 BUDGET_ESTIMATE_LABEL = "hardware estimate, not verified inference capacity"
+WORKLOADS = ("local_inference", "automation", "rest", "maintenance")
+HEALTH_ABSENT_LABEL = "Health not reported (older client or sharing not opted in)"
+STANDALONE_PLACEMENT_NOTICE = (
+    "Standalone PC operation is preserved. Recommendations are read-only advice; "
+    "no job was dispatched and the PC workstation continues to run locally."
+)
+PLACEMENT_ADVICE_NOTE = (
+    "Recommendations are read-only advice. They never dispatch a job; "
+    "assignment stays with the coordinator and owner job approvals."
+)
+DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,96}$")
 
 
 def redact_secrets(value):
@@ -211,6 +222,7 @@ def device_view(device):
         "phone_controls": node_type == NODE_ANDROID,
         "device_state": device.get("device_state") if isinstance(device.get("device_state"), dict) else {},
         "root_granted": bool(((device.get("capabilities") or {}).get("root") or {}).get("granted")),
+        "health": summarize_health(device),
     }
 
 
@@ -311,10 +323,13 @@ def fleet_off_dashboard(status=None, unavailable=False, mesh_peers=None):
         "bind": None,
         "fingerprint_sha256": None,
         "durability_warning": None,
+        "health": empty_health_snapshot(fleet_off=True),
+        "placement": placement_unavailable(fleet_off=True, unavailable=unavailable),
+        "placement_pin": None,
     })
 
 
-def build_dashboard(status, jobs=None, plans=None, mesh_peers=None):
+def build_dashboard(status, jobs=None, plans=None, mesh_peers=None, health=None):
     """Build the Control Center view from existing coordinator CLI payloads."""
     status = status if isinstance(status, dict) else {}
     if status.get("error") and not status.get("running"):
@@ -322,6 +337,8 @@ def build_dashboard(status, jobs=None, plans=None, mesh_peers=None):
     if not status.get("running"):
         return fleet_off_dashboard(status, unavailable=False, mesh_peers=mesh_peers)
 
+    if health is not None:
+        status = merge_health_snapshot(status, health)
     devices = [d for d in (status.get("devices") or []) if isinstance(d, dict)]
     views = [device_view(d) for d in devices]
     linux = [v for v in views if v["node_type"] == NODE_LINUX]
@@ -358,8 +375,432 @@ def build_dashboard(status, jobs=None, plans=None, mesh_peers=None):
         "pending_approval_count": len(approvals),
         "plans": plan_rows,
         "devices": views,
+        "health": normalize_health_snapshot(health if health is not None else status.get("health")),
+        "placement_pin": status.get("placement_pin"),
+        "placement": None,
     }
     return redact_secrets(dashboard)
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    return None
+
+
+def _nonneg_int(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _health_summary_from(container):
+    if not isinstance(container, dict):
+        return None
+    for key in ("summary", "health_summary"):
+        item = container.get(key)
+        if isinstance(item, dict):
+            return item
+    nested = container.get("health")
+    if isinstance(nested, dict):
+        return _health_summary_from(nested)
+    return None
+
+
+def summarize_health(device, health_row=None):
+    """Optional per-device health fields. Safe when older clients send nothing."""
+    device = device if isinstance(device, dict) else {}
+    row = health_row if isinstance(health_row, dict) else {}
+    nested = device.get("health") if isinstance(device.get("health"), dict) else {}
+    summary = _health_summary_from(row) or _health_summary_from(device) or _health_summary_from(nested)
+    opted_in = False
+    pinned = False
+    stale = False
+    age = None
+    for src in (row, device, nested):
+        if not isinstance(src, dict):
+            continue
+        if src.get("health_opt_in") is True or src.get("opted_in") is True:
+            opted_in = True
+        if src.get("pinned") is True:
+            pinned = True
+        if src.get("stale") is True or src.get("expired") is True:
+            stale = True
+        if age is None:
+            age = _finite_number(src.get("sample_age_seconds"))
+    present = isinstance(summary, dict)
+    models = []
+    if present:
+        for name in summary.get("models_available") or summary.get("models") or []:
+            if isinstance(name, str) and name and name not in models:
+                models.append(name)
+        if summary.get("schema") or summary.get("battery_pct") is not None:
+            opted_in = True if not any(
+                isinstance(src, dict) and src.get("health_opt_in") is False for src in (row, device, nested)
+            ) else opted_in
+    thermal = summary.get("thermal_status") if present and isinstance(summary.get("thermal_status"), str) else None
+    battery = _finite_number(summary.get("battery_pct")) if present else None
+    charging = summary.get("charging") if present and isinstance(summary.get("charging"), bool) else None
+    memory = _nonneg_int(summary.get("available_memory_bytes")) if present else None
+    queued = _nonneg_int(summary.get("queued_work")) if present else None
+    overheating = thermal == "overheating"
+    if not present and not opted_in and not pinned and age is None and not stale:
+        return {
+            "present": False,
+            "opted_in": False,
+            "pinned": False,
+            "stale": False,
+            "expired": False,
+            "battery_pct": None,
+            "charging": None,
+            "thermal_status": None,
+            "available_memory_bytes": None,
+            "models": [],
+            "models_count": 0,
+            "queued_work": None,
+            "sample_age_seconds": None,
+            "overheating": False,
+            "label": HEALTH_ABSENT_LABEL,
+        }
+    label_bits = []
+    if battery is not None:
+        label_bits.append("battery %s%%%s" % (battery, " charging" if charging else ""))
+    if thermal:
+        label_bits.append("OVERHEATING" if overheating else "thermal " + thermal)
+    if age is not None:
+        label_bits.append("sample age %ss" % age)
+    if stale:
+        label_bits.append("stale/expired")
+    if pinned:
+        label_bits.append("pinned")
+    if opted_in and not present:
+        label_bits.append("opted in, no cached summary")
+    if not label_bits:
+        label_bits.append(HEALTH_ABSENT_LABEL if not present else "health summary present")
+    return {
+        "present": present,
+        "opted_in": bool(opted_in),
+        "pinned": bool(pinned),
+        "stale": bool(stale),
+        "expired": bool(stale),
+        "battery_pct": battery,
+        "charging": charging,
+        "thermal_status": thermal,
+        "available_memory_bytes": memory,
+        "models": models,
+        "models_count": len(models),
+        "queued_work": queued,
+        "sample_age_seconds": age,
+        "overheating": overheating,
+        "label": "; ".join(label_bits),
+    }
+
+
+def empty_health_snapshot(fleet_off=False):
+    return {
+        "ttl_s": None,
+        "pin": None,
+        "devices": [],
+        "dispatch": False,
+        "fleet_off": bool(fleet_off),
+    }
+
+
+def normalize_health_snapshot(payload):
+    """Normalize a `victor-fleet health --json` payload. Errors become an empty snapshot."""
+    if not isinstance(payload, dict) or payload.get("error") or payload.get("message") and "devices" not in payload:
+        snap = empty_health_snapshot()
+        if isinstance(payload, dict) and payload.get("error"):
+            snap["error"] = str(payload["error"])
+        return snap
+    devices = []
+    pin_id = payload.get("pin")
+    for row in payload.get("devices") or []:
+        if not isinstance(row, dict):
+            continue
+        health = summarize_health(row, health_row=row)
+        devices.append({
+            "id": row.get("id"),
+            "name": row.get("name") or row.get("id"),
+            "state": row.get("state"),
+            "online": row.get("online") is True,
+            "health_opt_in": health["opted_in"],
+            "pinned": health["pinned"] or (pin_id is not None and row.get("id") == pin_id),
+            "summary": row.get("summary") if isinstance(row.get("summary"), dict) else None,
+            "sample_age_seconds": health["sample_age_seconds"],
+            "stale": health["stale"],
+            "fresh": row.get("fresh") is True and not health["stale"],
+            "health": health,
+        })
+    return redact_secrets({
+        "ttl_s": payload.get("ttl_s"),
+        "pin": pin_id,
+        "devices": devices,
+        "dispatch": False,
+        "fleet_off": False,
+    })
+
+
+def merge_health_snapshot(status, health):
+    """Attach optional health rows onto status devices. Missing health leaves devices unchanged."""
+    status = copy.deepcopy(status) if isinstance(status, dict) else {}
+    snap = normalize_health_snapshot(health) if isinstance(health, dict) else empty_health_snapshot()
+    by_id = {row.get("id"): row for row in snap.get("devices") or [] if row.get("id")}
+    devices = []
+    for device in status.get("devices") or []:
+        if not isinstance(device, dict):
+            continue
+        item = dict(device)
+        row = by_id.get(item.get("id"))
+        if row:
+            item["health_opt_in"] = row.get("health_opt_in")
+            item["health_summary"] = row.get("summary")
+            item["sample_age_seconds"] = row.get("sample_age_seconds")
+            item["stale"] = row.get("stale")
+            item["fresh"] = row.get("fresh")
+            item["pinned"] = row.get("pinned")
+            item["health"] = row
+        devices.append(item)
+    status["devices"] = devices
+    status["placement_pin"] = snap.get("pin")
+    status["health"] = snap
+    return status
+
+
+def placement_unavailable(fleet_off=True, unavailable=False, workload=None):
+    message = FLEET_UNAVAILABLE_MESSAGE if unavailable else FLEET_OFF_MESSAGE
+    explanation = message + " " + STANDALONE_PLACEMENT_NOTICE
+    return {
+        "workload": workload if workload in WORKLOADS else None,
+        "model": None,
+        "min_memory_bytes": None,
+        "chosen": None,
+        "chosen_name": None,
+        "explanation": explanation,
+        "ranked": [],
+        "devices": [],
+        "exclusions": [],
+        "pin": {"device_id": None, "satisfied": False, "reason": None},
+        "deferred": True,
+        "standalone_pc": STANDALONE_PLACEMENT_NOTICE,
+        "dispatch": False,
+        "fleet_off": bool(fleet_off),
+        "unavailable": bool(unavailable),
+        "advice_note": PLACEMENT_ADVICE_NOTE,
+    }
+
+
+def normalize_recommendation(payload, workload=None):
+    """Normalize a `victor-fleet recommend --json` payload. Always forces dispatch false."""
+    if not isinstance(payload, dict) or payload.get("error"):
+        out = placement_unavailable(fleet_off=True, unavailable=True, workload=workload)
+        if isinstance(payload, dict) and payload.get("error"):
+            out["error"] = str(payload["error"])
+            out["explanation"] = str(payload["error"]) + " " + STANDALONE_PLACEMENT_NOTICE
+        return out
+    if payload.get("fleet_off") or payload.get("deferred") and payload.get("chosen") is None and not payload.get("devices") and payload.get("standalone_pc"):
+        if payload.get("fleet_off"):
+            return placement_unavailable(
+                fleet_off=True,
+                unavailable=bool(payload.get("unavailable")),
+                workload=payload.get("workload") or workload,
+            )
+    devices = []
+    exclusions = []
+    for entry in payload.get("devices") or []:
+        if not isinstance(entry, dict):
+            continue
+        reasons = [str(r) for r in (entry.get("reasons") or []) if r]
+        row = {
+            "id": entry.get("id"),
+            "name": entry.get("name") or entry.get("id"),
+            "eligible": entry.get("eligible") is True and not reasons,
+            "reasons": reasons,
+            "pinned": entry.get("pinned") is True,
+            "online": entry.get("online") is True,
+            "health_opt_in": entry.get("health_opt_in") is True,
+            "stale": entry.get("stale") is True,
+            "sample_age_seconds": _finite_number(entry.get("sample_age_seconds")),
+            "thermal_status": entry.get("thermal_status") if isinstance(entry.get("thermal_status"), str) else None,
+            "queued_work": _nonneg_int(entry.get("queued_work")),
+            "battery_pct": _finite_number(entry.get("battery_pct")),
+            "charging": entry.get("charging") if isinstance(entry.get("charging"), bool) else None,
+            "available_memory_bytes": _nonneg_int(entry.get("available_memory_bytes")),
+            "models_available": [m for m in (entry.get("models_available") or []) if isinstance(m, str)],
+        }
+        devices.append(row)
+        if reasons:
+            exclusions.append({"id": row["id"], "name": row["name"], "reasons": reasons})
+    deferred = payload.get("deferred") is True or not payload.get("chosen")
+    standalone = payload.get("standalone_pc") if isinstance(payload.get("standalone_pc"), str) else None
+    if deferred and not standalone:
+        standalone = STANDALONE_PLACEMENT_NOTICE
+    pin = payload.get("pin") if isinstance(payload.get("pin"), dict) else {}
+    explanation = payload.get("explanation") if isinstance(payload.get("explanation"), str) else ""
+    if deferred and STANDALONE_PLACEMENT_NOTICE not in explanation:
+        explanation = (explanation + " " + STANDALONE_PLACEMENT_NOTICE).strip()
+    chosen_workload = payload.get("workload") if payload.get("workload") in WORKLOADS else workload
+    return redact_secrets({
+        "workload": chosen_workload,
+        "model": payload.get("model") if isinstance(payload.get("model"), str) else None,
+        "min_memory_bytes": _nonneg_int(payload.get("min_memory_bytes")),
+        "chosen": payload.get("chosen"),
+        "chosen_name": payload.get("chosen_name"),
+        "explanation": explanation,
+        "ranked": [x for x in (payload.get("ranked") or []) if isinstance(x, str)],
+        "devices": devices,
+        "exclusions": exclusions,
+        "pin": {
+            "device_id": pin.get("device_id"),
+            "satisfied": pin.get("satisfied") is True,
+            "reason": pin.get("reason") if isinstance(pin.get("reason"), str) else None,
+        },
+        "deferred": deferred,
+        "standalone_pc": standalone if deferred else (standalone or STANDALONE_PLACEMENT_NOTICE),
+        "dispatch": False,
+        "ttl_s": payload.get("ttl_s"),
+        "fleet_off": False,
+        "unavailable": False,
+        "advice_note": PLACEMENT_ADVICE_NOTE,
+    })
+
+
+def health_cli_args(device_id=None):
+    args = ["health", "--json"]
+    if device_id:
+        args.extend(["--device", device_id])
+    return args
+
+
+def recommend_cli_args(workload, model=None, min_memory_mb=None):
+    if workload not in WORKLOADS:
+        raise ValueError("workload must be local_inference, automation, rest or maintenance")
+    args = ["recommend", workload, "--json"]
+    if model:
+        args.extend(["--model", model])
+    if min_memory_mb is not None:
+        args.extend(["--min-memory-mb", str(int(min_memory_mb))])
+    return args
+
+
+def pin_cli_args(device_id):
+    if not (isinstance(device_id, str) and DEVICE_ID_RE.match(device_id)):
+        raise ValueError("a valid device id is required")
+    return ["pin", device_id]
+
+
+def unpin_cli_args():
+    return ["unpin"]
+
+
+def fetch_health_snapshot(fleet_call, device_id=None):
+    """Read cached health through the existing coordinator CLI. Never starts a second coordinator."""
+    if device_id is not None and not (isinstance(device_id, str) and DEVICE_ID_RE.match(device_id)):
+        return {"error": "a valid device id is required", "dispatch": False, "devices": []}
+    payload = fleet_call(health_cli_args(device_id))
+    if isinstance(payload, dict) and payload.get("error"):
+        snap = empty_health_snapshot()
+        snap["error"] = str(payload["error"])
+        return snap
+    return normalize_health_snapshot(payload)
+
+
+def fetch_placement_recommendation(fleet_call, workload, model=None, min_memory_mb=None):
+    """Read-only placement advice. Never dispatches a job."""
+    try:
+        args = recommend_cli_args(workload, model=model, min_memory_mb=min_memory_mb)
+    except (TypeError, ValueError) as exc:
+        out = placement_unavailable(fleet_off=False, workload=None)
+        out["error"] = str(exc)
+        out["explanation"] = str(exc)
+        out["deferred"] = True
+        return out
+    payload = fleet_call(args)
+    rec = normalize_recommendation(payload, workload=workload)
+    rec["dispatch"] = False
+    return rec
+
+
+def owner_pin(fleet_call, device_id):
+    """Explicit owner pin via the existing coordinator admin route. Does not dispatch work."""
+    try:
+        args = pin_cli_args(device_id)
+    except ValueError as exc:
+        return {"error": str(exc), "ok": False}
+    payload = fleet_call(args)
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        payload.setdefault("dispatch", False)
+        return redact_secrets(payload)
+    return {"error": "pin failed", "ok": False, "dispatch": False}
+
+
+def owner_unpin(fleet_call):
+    """Explicit owner unpin via the existing coordinator admin route. Does not dispatch work."""
+    payload = fleet_call(unpin_cli_args())
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        payload.setdefault("dispatch", False)
+        return redact_secrets(payload)
+    return {"error": "unpin failed", "ok": False, "dispatch": False}
+
+
+def debian_health_line(view):
+    view = view if isinstance(view, dict) else {}
+    health = view.get("health") if isinstance(view.get("health"), dict) else summarize_health(view)
+    if not health.get("present") and not health.get("opted_in") and not health.get("pinned"):
+        return "health not reported"
+    bits = []
+    if health.get("battery_pct") is not None:
+        bits.append("battery %s%%%s" % (health["battery_pct"], " charging" if health.get("charging") else ""))
+    thermal = health.get("thermal_status")
+    if thermal:
+        bits.append("OVERHEATING" if health.get("overheating") or thermal == "overheating" else "thermal " + thermal)
+    if health.get("available_memory_bytes") is not None:
+        bits.append("mem " + _bytes_label(health.get("available_memory_bytes")))
+    if health.get("models_count"):
+        bits.append("models %d" % health["models_count"])
+    if health.get("queued_work") is not None:
+        bits.append("queued %s" % health["queued_work"])
+    if health.get("sample_age_seconds") is not None:
+        bits.append("age %ss" % health["sample_age_seconds"])
+    if health.get("stale") or health.get("expired"):
+        bits.append("STALE")
+    if health.get("opted_in"):
+        bits.append("opted-in")
+    if health.get("pinned"):
+        bits.append("PINNED")
+    if not health.get("present"):
+        bits.append("health not reported")
+    return "  ".join(str(x) for x in bits) if bits else "health not reported"
+
+
+def debian_placement_text(recommendation):
+    rec = recommendation if isinstance(recommendation, dict) else placement_unavailable()
+    lines = [
+        "Placement recommendation (%s)" % (rec.get("workload") or "none"),
+        rec.get("explanation") or "No recommendation.",
+        PLACEMENT_ADVICE_NOTE,
+    ]
+    if rec.get("chosen"):
+        lines.append("Chosen: %s (%s)" % (rec.get("chosen"), rec.get("chosen_name") or rec.get("chosen")))
+    else:
+        lines.append("Chosen: none (work deferred)")
+    if rec.get("deferred") or rec.get("standalone_pc"):
+        lines.append(rec.get("standalone_pc") or STANDALONE_PLACEMENT_NOTICE)
+    pin = rec.get("pin") if isinstance(rec.get("pin"), dict) else {}
+    if pin.get("device_id"):
+        lines.append("Pin: %s  satisfied=%s%s" % (
+            pin.get("device_id"),
+            pin.get("satisfied"),
+            ("  " + pin["reason"]) if pin.get("reason") else "",
+        ))
+    for item in rec.get("exclusions") or []:
+        lines.append("Excluded %s: %s" % (item.get("id") or "?", "; ".join(item.get("reasons") or [])))
+    lines.append("dispatch: false")
+    return "\n".join(lines)
 
 
 def debian_device_line(view):
@@ -390,6 +831,9 @@ def debian_device_line(view):
     if caps.get("max_concurrent") is not None:
         bits.append("queue %s/%s" % (caps.get("active_job_count") or 0, caps["max_concurrent"]))
     bits.append("jobs %d" % len(view.get("active_jobs") or []))
+    health_bits = debian_health_line(view)
+    if health_bits:
+        bits.append(health_bits)
     return "  ".join(str(x) for x in bits)
 
 
@@ -446,10 +890,10 @@ def debian_status_text(dashboard):
     return "\n".join(lines)
 
 
-def attach_dashboard(status, jobs=None, plans=None, mesh_peers=None):
+def attach_dashboard(status, jobs=None, plans=None, mesh_peers=None, health=None):
     """Keep legacy status fields and add the classified dashboard."""
     payload = copy.deepcopy(status) if isinstance(status, dict) else {}
-    payload["dashboard"] = build_dashboard(payload, jobs=jobs, plans=plans, mesh_peers=mesh_peers)
+    payload["dashboard"] = build_dashboard(payload, jobs=jobs, plans=plans, mesh_peers=mesh_peers, health=health)
     if payload["dashboard"].get("fleet_off"):
         payload["running"] = False
         payload.setdefault("devices", [])
