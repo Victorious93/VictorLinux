@@ -180,6 +180,8 @@ The document today has no `schema` or version field. [Certain] Current keys are:
 
 ## 7. Optional fleet health and workload placement (planned)
 
+**Status:** implemented on branch `feat/fleet-health-placement` (coordinator, store, CLI, tests). Simulated-phone tests only; not booted on real hardware and not physically verified.
+
 Extend paired-device capabilities with an opt-in, versioned health summary. Show sample age, battery and charging state, thermal status, available memory, model availability and queued work. Keep raw logs and app histories on the phone. Allow revocation and expire cached summaries.
 
 Start with recommendations for local inference, automation, rest or maintenance. Filter by permission, model fit and freshness before ranking eligible phones by load and power. Explain the choice and let the owner pin a device. Leave dispatch to the existing controller and job approvals.
