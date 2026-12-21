@@ -224,6 +224,10 @@ footer{color:var(--mut);font-size:11px;text-align:center;padding:14px 24px 28px;
  <div class="card"><h2>Fleet coordinator</h2><p class="mut">Optional coordinator for enrolled Linux compute workers and Android devices (quota shared, default 4). Off until you start it; local-only until fleet networking is enabled (<code>victor-fleet config --enable-network ADDR</code>). Mesh peers are listed separately and are never shown as ready workers. Revoke takes effect immediately and asks for confirmation.</p>
   <div class="row"><button class="b" id="fStart">Start</button><button class="b d" id="fStop">Stop</button><button class="b s" id="fRef">Refresh</button><button class="b" id="fPair">Pair device</button></div>
   <pre id="fOut"></pre></div>
+ <div class="card" id="fLocalWorkerCard"><h2>Local Linux worker</h2>
+  <p class="mut">Read-only status for this PC's optional Linux worker. Host approval is bound to this machine. Approve, revoke and stop need confirmation. Nothing is approved or started automatically.</p>
+  <div id="fLocalWorker" class="mut" aria-live="polite">Refresh the fleet to load local worker status.</div>
+  <div class="row"><button class="b" id="fHostApprove">Approve this host</button><button class="b d" id="fHostRevoke">Revoke this host</button><button class="b d" id="fWorkerStop">Stop local worker service</button></div></div>
  <div class="card"><h2>Linux compute workers</h2><p class="mut">Enrolled Linux workers only. Advertised operations, model aliases, queue slots and any reported AI budget are live coordinator data. An AI budget is a hardware estimate, not verified inference capacity. Optional health badges appear only when a device opted in.</p><div id="fLinux"></div></div>
  <div class="card"><h2>Android devices</h2><p class="mut">Enrolled DroidCommand phones. Terminal, drafts and other phone controls stay on this list. Health badges show battery, charging, thermal status, sample age and pin state when a phone shares a health summary.</p><div id="fDevs"></div></div>
  <div class="card" id="fPlaceCard"><h2>Placement recommendation</h2>
@@ -338,7 +342,21 @@ function jobRow(j){return `<div class="row"><b>${esc(j.op||j.id)}</b> <span clas
 async function openTerm(dev){const j=await api("/api/fleet/terminal",{device:dev});res(j,"Terminal opened. Approve it on the phone.")}
 function showDraft(dev){$("dDev").value=dev;$("dCard").style.display="block";$("dTo").focus()}
 async function sendDraft(){const ch=$("dCh").value,split=v=>v.split(/[;,\s]+/).filter(Boolean);const j=await api("/api/fleet/draft",{device:$("dDev").value,channel:ch,to:split($("dTo").value),cc:ch==="email"?split($("dCc").value):[],bcc:ch==="email"?split($("dBcc").value):[],subject:$("dSub").value,body:$("dBody").value});if(res(j,"Draft handed to the phone. Nothing is sent until its owner taps Send there."))$("fOut").textContent=JSON.stringify(j,null,2)}
+function renderLocalWorker(st){const box=$("fLocalWorker");if(!box)return;
+ if(!st){box.textContent="Local Linux worker status is unavailable. This PC can stay a standalone workstation.";return}
+ const bits=["<p>"+esc(st.message||"Local Linux worker status.")+"</p>",
+  "<p class=mut>enrolled: "+(st.enrolled?"yes":"no")+" · host approval: "+esc(st.host_approval||"missing")+" · host-approval.json: "+esc(st.host_approval_file||"missing")+" · user service: "+esc(st.service||"unavailable")+"</p>"];
+ if(st.policy_digest)bits.push("<p class=mut>policy digest: "+esc(st.policy_digest)+"</p>");
+ const p=st.policy_summary||st.policy;
+ if(p){const extra=[];if(p.workspace)extra.push("workspace "+p.workspace);if(p.model)extra.push("model "+p.model);if(p.accept_inputs)extra.push("accept-inputs");if(p.accept_outputs)extra.push("accept-outputs");
+  bits.push("<p class=mut>policy: "+esc(extra.join(", ")||"default read-only")+"</p>")}
+ if(st.service_message)bits.push("<p class=mut>"+esc(st.service_message)+"</p>");
+ bits.push("<p class=mut>Approve this host, revoke this host, and stop the local worker service need explicit confirmation. The Control Center never starts the worker.</p>");
+ box.innerHTML=bits.join("")}
+async function loadLocalWorker(){const st=await api("/api/fleet/local-worker");renderLocalWorker(st&&!st.error?st:(st||{}))}
+async function localWorkerAct(path,question){if(!confirm(question))return;const j=await api(path,{confirm:true});if(j.error){toast(j.error,"bad");}else{toast(j.message||"Done")}await loadLocalWorker()}
 async function loadFleet(keep){const s=await api("/api/fleet");const d=s.dashboard||s;
+ renderLocalWorker(s.local_worker||d.local_worker);
  if(s.error&&!d.fleet_off){$("fOut").textContent=s.error;return}
  if(!keep){if(d.fleet_off||!s.running)$("fOut").textContent=(d.message||s.message||"Fleet off. Coordinator is stopped. This PC is a standalone workstation.");
   else $("fOut").textContent="running on "+s.bind+(s.network_enabled?"":" (local-only)")+"\nfingerprint sha256:"+(s.fingerprint_sha256||"")+"\nLinux workers: "+((d.linux_workers||[]).length)+" · Android devices: "+((d.android_devices||[]).length)+" · pending approvals: "+(d.pending_approval_count||0)+"\njobs: "+JSON.stringify(s.job_counts||{})+(s.durability_warning?"\nWARNING: "+s.durability_warning:"")}
@@ -353,7 +371,7 @@ async function loadFleet(keep){const s=await api("/api/fleet");const d=s.dashboa
  if(off){$("fPlace").textContent=(d.message||"Fleet off. Coordinator is stopped. This PC is a standalone workstation.")+" Recommendations are read-only advice; no job was dispatched.";$("fPlaceExcl").textContent=""}
  else await loadPlacement()}
 document.addEventListener("click",e=>{const t=e.target.closest("button[data-term]");if(t){openTerm(t.dataset.term);return}const dr=e.target.closest("button[data-draft]");if(dr){showDraft(dr.dataset.draft);return}const pn=e.target.closest("button[data-pin]");if(pn){pinDevice(pn.dataset.pin);return}const up=e.target.closest("button[data-unpin]");if(up){unpinDevice();return}const jb=e.target.closest("button[data-job]");if(jb){if(!confirm("Cancel this job? Queued work stops; running work is asked to stop."))return;fleetAct("cancel",jb.dataset.job);return}const b=e.target.closest("button[data-c]");if(b){if(b.dataset.c==="revoke"){if(!confirm("Revoke this device? Its credential stops working immediately."))return;fleetAct("revoke",b.dataset.a,{confirm:true});return}if(b.dataset.c==="cancel"&&!confirm("Cancel this plan?"))return;fleetAct(b.dataset.c,b.dataset.a)}});
-document.addEventListener("DOMContentLoaded",()=>{for(const [id,c] of [["fStart","start"],["fStop","stop"],["fPair","pair"]])$(id).onclick=()=>fleetAct(c);$("fRef").onclick=()=>loadFleet();$("dSend").onclick=sendDraft;$("dClose").onclick=()=>{$("dCard").style.display="none"};if($("fRec"))$("fRec").onclick=()=>loadPlacement();if($("fUnpin"))$("fUnpin").onclick=()=>unpinDevice();if($("fWorkload"))$("fWorkload").onchange=()=>loadPlacement()});
+document.addEventListener("DOMContentLoaded",()=>{for(const [id,c] of [["fStart","start"],["fStop","stop"],["fPair","pair"]])$(id).onclick=()=>fleetAct(c);$("fRef").onclick=()=>loadFleet();$("dSend").onclick=sendDraft;$("dClose").onclick=()=>{$("dCard").style.display="none"};if($("fRec"))$("fRec").onclick=()=>loadPlacement();if($("fUnpin"))$("fUnpin").onclick=()=>unpinDevice();if($("fWorkload"))$("fWorkload").onchange=()=>loadPlacement();if($("fHostApprove"))$("fHostApprove").onclick=()=>localWorkerAct("/api/fleet/local-worker/approve","Approve this host for the local Linux worker? This records owner approval for this machine. It does not start or enable the worker service.");if($("fHostRevoke"))$("fHostRevoke").onclick=()=>localWorkerAct("/api/fleet/local-worker/revoke","Revoke this host's Linux worker approval? The opt-in user service will refuse to start until this machine is approved again. This does not start the worker.");if($("fWorkerStop"))$("fWorkerStop").onclick=()=>localWorkerAct("/api/fleet/local-worker/stop","Stop the local victor-linux-worker user service? This does not enable or start the worker.")});
 $("nav").onclick=e=>{const b=e.target.closest("button");if(b)show(b.dataset.t)};
 // Keyboard: arrows / Home / End move between tabs (WAI-ARIA tabs pattern).
 $("nav").addEventListener("keydown",e=>{const bs=[...document.querySelectorAll("#nav button")],i=bs.indexOf(document.activeElement);if(i<0)return;

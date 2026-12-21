@@ -188,7 +188,7 @@ class App:
         try:
             view = self.fleet_view()
         except (ImportError, OSError, AttributeError):
-            return {
+            return self._attach_local_worker({
                 "running": False, "fleet_off": True, "standalone": True, "unavailable": True,
                 "message": "Fleet off. Coordinator is stopped. The fleet coordinator interface is unavailable on this session. Local AI and files still work without it.",
                 "dashboard": {
@@ -201,7 +201,7 @@ class App:
                     "placement": None, "placement_pin": None,
                 },
                 "devices": [], "plans": [], "jobs": [],
-            }
+            })
         mesh_peers = []
         try:
             code, mesh = self.pc_node_api("list")
@@ -211,9 +211,9 @@ class App:
             mesh_peers = []
         st = self.fleet(["status"])
         if not isinstance(st, dict):
-            return view.attach_dashboard({"running": False, "error": "invalid fleet status"}, mesh_peers=mesh_peers)
+            return self._attach_local_worker(view.attach_dashboard({"running": False, "error": "invalid fleet status"}, mesh_peers=mesh_peers))
         if st.get("error") or not st.get("running"):
-            return view.attach_dashboard(st, mesh_peers=mesh_peers)
+            return self._attach_local_worker(view.attach_dashboard(st, mesh_peers=mesh_peers))
         jobs = self.fleet(["jobs"])
         plans = self.fleet(["plans"])
         if isinstance(jobs, dict) and jobs.get("error"):
@@ -231,7 +231,143 @@ class App:
             health = self.fleet(["health", "--json"])
         if isinstance(health, dict) and health.get("error"):
             health = None
-        return view.attach_dashboard(st, jobs=jobs, plans=plans, mesh_peers=mesh_peers, health=health)
+        return self._attach_local_worker(view.attach_dashboard(st, jobs=jobs, plans=plans, mesh_peers=mesh_peers, health=health))
+
+    def _attach_local_worker(self, payload):
+        payload = payload if isinstance(payload, dict) else {}
+        local = self.local_worker_status()
+        payload["local_worker"] = local
+        if isinstance(payload.get("dashboard"), dict):
+            payload["dashboard"]["local_worker"] = local
+        return payload
+
+    def linux_worker(self, args, timeout=30):
+        """Thin wrapper over victor-linux-worker. No shell; never logs secrets or machine-id."""
+        env = dict(os.environ, PYTHONPATH=os.environ.get("VICTOR_FLEET_LIB", "/usr/local/lib/victorfleet"))
+        cmd = None
+        explicit = os.environ.get("VICTOR_LINUX_WORKER_BIN")
+        if explicit and os.path.isfile(explicit) and os.access(explicit, os.X_OK):
+            cmd = [explicit, *args]
+        elif os.path.isfile("/usr/local/bin/victor-linux-worker") and os.access("/usr/local/bin/victor-linux-worker", os.X_OK):
+            cmd = ["/usr/local/bin/victor-linux-worker", *args]
+        else:
+            lib = None
+            for candidate in self._fleet_lib_paths():
+                if candidate and os.path.isdir(os.path.join(candidate, "victorfleet")):
+                    lib = candidate
+                    break
+            if lib:
+                env["PYTHONPATH"] = lib
+                cmd = [sys.executable, "-m", "victorfleet.linux_worker", *args]
+            else:
+                return {"error": "victor-linux-worker is not installed", "missing": True}
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        except FileNotFoundError:
+            return {"error": "victor-linux-worker is not installed", "missing": True}
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"error": f"linux worker CLI unavailable: {e}"}
+        stdout, stderr = (r.stdout or "").strip(), (r.stderr or "").strip()
+        if r.returncode != 0:
+            err = stderr or stdout or f"exit {r.returncode}"
+            try:
+                err = self.fleet_view().sanitize_local_worker_text(err)
+            except (ImportError, OSError, AttributeError):
+                pass
+            missing = "not installed" in err.lower() or r.returncode == 127
+            return {"error": err, "missing": missing}
+        if not stdout:
+            return {"message": "ok"}
+        try:
+            return json.loads(stdout)
+        except ValueError:
+            return {"message": stdout}
+
+    def systemctl_user(self, args, timeout=15):
+        """Run `systemctl --user ...`. Never enables or starts a unit."""
+        verb = next((item for item in (args or []) if item and not str(item).startswith("-")), None)
+        if verb in (None, "enable", "start", "restart"):
+            return 2, "", "refusing to enable or start the local worker service"
+        binary = shutil.which("systemctl") or "/usr/bin/systemctl"
+        try:
+            r = subprocess.run([binary, *args], capture_output=True, text=True, timeout=timeout)
+        except FileNotFoundError:
+            return 127, "", "Failed to connect to bus: systemctl is unavailable"
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return 1, "", str(e)
+        return r.returncode, r.stdout or "", r.stderr or ""
+
+    def local_worker_service_state(self):
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            code, out, err = self.systemctl_user(["--user", "is-active", "victor-linux-worker.service"])
+            text = (out + "\n" + err).lower()
+            if "failed to connect to bus" in text or "no medium found" in text or code not in (0, 3, 4):
+                return "unavailable"
+            return "active" if (out or "").strip() == "active" else "inactive"
+        code, out, err = self.systemctl_user(["--user", "is-active", view.LOCAL_WORKER_SERVICE])
+        return view.classify_user_service(code, out, err)
+
+    def local_worker_status(self):
+        """Read-only local worker health. Never auto-approves or auto-starts."""
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            return {
+                "standalone": True, "installed": False, "enrolled": False,
+                "host_approval": "missing", "service": "unavailable",
+                "message": "Local Linux worker is not installed. This PC is a standalone workstation.",
+                "auto_start": False, "auto_approve": False,
+            }
+        return view.fetch_local_worker_status(self.linux_worker, self.local_worker_service_state)
+
+    def local_worker_approve(self, body):
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            return 503, {"error": "fleet helper unavailable", "ok": False}
+        result = view.owner_approve_host(self.linux_worker, body)
+        if result.get("ok"):
+            result["status"] = self.local_worker_status()
+            return 200, result
+        code = 400 if "confirmation" in str(result.get("error") or "") else 400
+        return code, result
+
+    def local_worker_revoke(self, body):
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            return 503, {"error": "fleet helper unavailable", "ok": False}
+        result = view.owner_revoke_host(self.linux_worker, body)
+        if result.get("ok"):
+            result["status"] = self.local_worker_status()
+            return 200, result
+        return 400, result
+
+    def local_worker_stop(self, body):
+        try:
+            view = self.fleet_view()
+        except (ImportError, OSError, AttributeError):
+            return 503, {"error": "fleet helper unavailable", "ok": False}
+
+        def stop_call():
+            code, out, err = self.systemctl_user(["--user", "stop", view.LOCAL_WORKER_SERVICE])
+            state = view.classify_user_service(code, out, err)
+            text = ((out or "") + "\n" + (err or "")).strip()
+            if state == "unavailable" or any(m in text.lower() for m in view.SYSTEMD_ABSENT_MARKERS):
+                return {"error": view.LOCAL_WORKER_SYSTEMD_UNAVAILABLE, "service": "unavailable", "unavailable": True}
+            if code != 0:
+                return {"error": view.sanitize_local_worker_text(text) or "could not stop the local worker service",
+                        "service": self.local_worker_service_state()}
+            return {"ok": True, "service": "inactive",
+                    "message": "Local Linux worker service stopped. It was not enabled or started."}
+
+        result = view.owner_stop_local_worker(stop_call, body)
+        if result.get("ok"):
+            result["status"] = self.local_worker_status()
+            return 200, result
+        return 400, result
 
     def fleet_health(self, device_id=None):
         """Cached opt-in health from the existing coordinator. Local Control Center only."""
@@ -1524,6 +1660,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(*APP.pc_node_api("list"))
             if u.path == "/api/fleet":
                 return self._send(200, APP.fleet_dashboard())
+            if u.path == "/api/fleet/local-worker":
+                return self._send(200, APP.local_worker_status())
             if u.path == "/api/fleet/health":
                 device = (q.get("device") or [None])[0]
                 return self._send(*APP.fleet_health(device))
@@ -1666,6 +1804,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(*APP.fleet_pin(b))
             if p == "/api/fleet/unpin":
                 return self._send(*APP.fleet_unpin(b))
+            if p == "/api/fleet/local-worker/approve":
+                return self._send(*APP.local_worker_approve(b))
+            if p == "/api/fleet/local-worker/revoke":
+                return self._send(*APP.local_worker_revoke(b))
+            if p == "/api/fleet/local-worker/stop":
+                return self._send(*APP.local_worker_stop(b))
             if p == "/api/fleet/terminal":
                 return self._send(*APP.fleet_terminal(b))
             if p == "/api/fleet/draft":

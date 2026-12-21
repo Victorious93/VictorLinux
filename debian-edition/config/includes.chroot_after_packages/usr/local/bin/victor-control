@@ -29,6 +29,59 @@ def ctl(*args, timeout=600, stdin=None):
         return p.stdout.strip()
 
 
+def linux_worker(*args, timeout=30):
+    """Call victor-linux-worker with no shell. Never logs secrets or machine-id."""
+    env = dict(os.environ, PYTHONPATH=os.environ.get("VICTOR_FLEET_LIB", "/usr/local/lib/victorfleet"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo_fleet = os.path.abspath(os.path.join(here, "..", "..", "..", "..", "..", "..", "fleet"))
+    cmd = None
+    explicit = os.environ.get("VICTOR_LINUX_WORKER_BIN")
+    if explicit and os.path.isfile(explicit) and os.access(explicit, os.X_OK):
+        cmd = [explicit, *args]
+    elif os.path.isfile("/usr/local/bin/victor-linux-worker") and os.access("/usr/local/bin/victor-linux-worker", os.X_OK):
+        cmd = ["/usr/local/bin/victor-linux-worker", *args]
+    else:
+        lib = None
+        for candidate in (os.environ.get("VICTOR_FLEET_LIB", ""), "/usr/local/lib/victorfleet", repo_fleet):
+            if candidate and os.path.isdir(os.path.join(candidate, "victorfleet")):
+                lib = candidate
+                break
+        if lib:
+            env["PYTHONPATH"] = lib
+            cmd = [sys.executable, "-m", "victorfleet.linux_worker", *args]
+        else:
+            return {"error": "victor-linux-worker is not installed", "missing": True}
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    except FileNotFoundError:
+        return {"error": "victor-linux-worker is not installed", "missing": True}
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"error": "linux worker CLI unavailable: %s" % e}
+    stdout, stderr = (p.stdout or "").strip(), (p.stderr or "").strip()
+    if p.returncode != 0:
+        return {"error": stderr or stdout or ("exit %s" % p.returncode), "missing": p.returncode == 127}
+    if not stdout:
+        return {"message": "ok"}
+    try:
+        return json.loads(stdout)
+    except ValueError:
+        return {"message": stdout}
+
+
+def systemctl_user(*args, timeout=15):
+    """Run systemctl --user. Never enables or starts a unit."""
+    verb = next((item for item in args if item and not str(item).startswith("-")), None)
+    if verb in (None, "enable", "start", "restart"):
+        return 2, "", "refusing to enable or start the local worker service"
+    try:
+        p = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return 127, "", "Failed to connect to bus: systemctl is unavailable"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+    return p.returncode, p.stdout or "", p.stderr or ""
+
+
 # VictorLinux brand palette (same as the Arch web Control Center): background #0B0F1A,
 # primary accent cyan #00E5FF, secondary accent magenta #FF2BD6. Always dark; every pair meets WCAG AA.
 PALETTES = {
@@ -647,6 +700,15 @@ class App(tk.Tk):
                                   text="Refresh the fleet to load placement advice. Standalone PC operation is preserved."); self.fl_place.pack(anchor="w")
         b3 = ttk.Frame(f); b3.pack(fill="x", pady=4)
         ttk.Button(b3, text="Cancel selected job", command=self.fleet_cancel_job).pack(side="left", padx=2)
+        local = ttk.Frame(f); local.pack(fill="x", pady=4)
+        ttk.Label(local, text="Local Linux worker (this PC only; never starts automatically)").pack(anchor="w")
+        lrow = ttk.Frame(local); lrow.pack(fill="x", pady=2)
+        ttk.Button(lrow, text="Approve this host", command=self.fleet_approve_host).pack(side="left", padx=2)
+        ttk.Button(lrow, text="Revoke this host", command=self.fleet_revoke_host).pack(side="left", padx=2)
+        ttk.Button(lrow, text="Stop local worker service", command=self.fleet_stop_local_worker).pack(side="left", padx=2)
+        self.fl_local = ttk.Label(local, wraplength=840, justify="left",
+                                  text="Refresh the fleet to load local worker status. This PC can stay a standalone workstation.")
+        self.fl_local.pack(anchor="w")
         self.fl_jobs = tk.Listbox(f, height=4, exportselection=False); self.fl_jobs.pack(fill="x", pady=2); self._themed.append(self.fl_jobs)
         self.fl_approve = ttk.Label(f, wraplength=840, justify="left", text="Pending approvals: none."); self.fl_approve.pack(anchor="w")
         b2 = ttk.Frame(f); b2.pack(fill="x", pady=4)
@@ -726,13 +788,18 @@ class App(tk.Tk):
                 return {"fleet_off": True, "running": False, "standalone": True, "unavailable": True,
                         "message": "Fleet off. Coordinator is stopped. The fleet coordinator interface is unavailable on this session. Local AI and files still work without it.",
                         "linux_workers": [], "android_devices": [], "mesh_peers": [], "jobs_active": [],
-                        "pending_approvals": [], "pending_approval_count": 0, "plans": [], "devices": []}
+                        "pending_approvals": [], "pending_approval_count": 0, "plans": [], "devices": [],
+                        "local_worker": self._local_worker_status()}
             try:
                 st = ctl("fleet", "status")
             except Exception:
-                return view.fleet_off_dashboard(unavailable=True)
+                dash = view.fleet_off_dashboard(unavailable=True)
+                dash["local_worker"] = self._local_worker_status()
+                return dash
             if not isinstance(st, dict) or not st.get("running"):
-                return view.build_dashboard(st if isinstance(st, dict) else {"running": False})
+                dash = view.build_dashboard(st if isinstance(st, dict) else {"running": False})
+                dash["local_worker"] = self._local_worker_status()
+                return dash
             try:
                 jobs = ctl("fleet", "jobs")
             except Exception:
@@ -758,9 +825,11 @@ class App(tk.Tk):
                 dash["placement"] = view.normalize_recommendation(rec, workload=workload)
             except Exception:
                 dash["placement"] = view.placement_unavailable(fleet_off=False, unavailable=True, workload=workload)
+            dash["local_worker"] = self._local_worker_status()
             return dash
         def done(dash):
             self.fl_devs.delete(0, "end"); self._fl_dev_ids = []; self._fl_features = {}; self._fl_views = {}
+            self.fleet_show_local_worker(dash.get("local_worker") if isinstance(dash, dict) else None)
             if dash.get("fleet_off") or not dash.get("running"):
                 self.fl_jobs.delete(0, "end"); self._fl_job_ids = []; self._fl_job_cancel = []
                 self.fl_plans.delete(0, "end"); self._fl_plan_ids = []
@@ -821,6 +890,85 @@ class App(tk.Tk):
         else:
             lines.append("Phone terminal and drafts apply only to enrolled Android devices.")
         self.fl_feat.config(text="\n".join(lines))
+
+    def _local_worker_status(self):
+        try:
+            view = self._fleet_view()
+        except Exception:
+            return {"standalone": True, "installed": False, "enrolled": False, "host_approval": "missing",
+                    "service": "unavailable",
+                    "message": "Local Linux worker is not installed. This PC is a standalone workstation."}
+
+        def service_query():
+            code, out, err = systemctl_user("--user", "is-active", view.LOCAL_WORKER_SERVICE)
+            return view.classify_user_service(code, out, err)
+
+        return view.fetch_local_worker_status(lambda args: linux_worker(*args), service_query)
+
+    def fleet_show_local_worker(self, status=None):
+        try:
+            view = self._fleet_view()
+            text = view.debian_local_worker_text(status if isinstance(status, dict) else self._local_worker_status())
+        except Exception:
+            text = "Local Linux worker is not installed. This PC is a standalone workstation."
+        if getattr(self, "fl_local", None) is not None:
+            self.fl_local.config(text=text)
+
+    def fleet_approve_host(self):
+        try:
+            view = self._fleet_view()
+            prompt = view.APPROVE_HOST_CONFIRM
+        except Exception:
+            prompt = "Approve this host for the local Linux worker? This does not start the worker service."
+        if not messagebox.askyesno("Approve this host", prompt):
+            return
+        def run():
+            return self._fleet_view().owner_approve_host(lambda args: linux_worker(*args), {"confirm": True})
+        def done(r):
+            self.out(self.fl_out, r.get("message") or r.get("error") or json.dumps(r, indent=2))
+            self.fleet_refresh()
+        self.bg(run, done)
+
+    def fleet_revoke_host(self):
+        try:
+            view = self._fleet_view()
+            prompt = view.REVOKE_HOST_CONFIRM
+        except Exception:
+            prompt = "Revoke this host's Linux worker approval? This does not start the worker."
+        if not messagebox.askyesno("Revoke this host", prompt):
+            return
+        def run():
+            return self._fleet_view().owner_revoke_host(lambda args: linux_worker(*args), {"confirm": True})
+        def done(r):
+            self.out(self.fl_out, r.get("message") or r.get("error") or json.dumps(r, indent=2))
+            self.fleet_refresh()
+        self.bg(run, done)
+
+    def fleet_stop_local_worker(self):
+        try:
+            view = self._fleet_view()
+            prompt = view.STOP_WORKER_CONFIRM
+        except Exception:
+            prompt = "Stop the local victor-linux-worker user service? This does not enable or start the worker."
+        if not messagebox.askyesno("Stop local worker service", prompt):
+            return
+        def run():
+            helper = self._fleet_view()
+            def stop_call():
+                code, out, err = systemctl_user("--user", "stop", helper.LOCAL_WORKER_SERVICE)
+                state = helper.classify_user_service(code, out, err)
+                text = ((out or "") + "\n" + (err or "")).strip()
+                if state == "unavailable" or any(m in text.lower() for m in helper.SYSTEMD_ABSENT_MARKERS):
+                    return {"error": helper.LOCAL_WORKER_SYSTEMD_UNAVAILABLE, "service": "unavailable", "unavailable": True}
+                if code != 0:
+                    return {"error": helper.sanitize_local_worker_text(text) or "could not stop the local worker service"}
+                return {"ok": True, "service": "inactive",
+                        "message": "Local Linux worker service stopped. It was not enabled or started."}
+            return helper.owner_stop_local_worker(stop_call, {"confirm": True})
+        def done(r):
+            self.out(self.fl_out, r.get("message") or r.get("error") or json.dumps(r, indent=2))
+            self.fleet_refresh()
+        self.bg(run, done)
 
     def fleet_pin(self):
         d = self._fl_sel(self.fl_devs, self._fl_dev_ids)
