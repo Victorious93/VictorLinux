@@ -31,7 +31,9 @@ INFERENCE_OP = "inference.run"
 MAX_INFERENCE_PROMPT = 8192     # characters
 MAX_INFERENCE_RESULT = 2000     # characters
 INFERENCE_SECONDS = 120
+INFERENCE_APPROVAL_SECONDS = 120  # owner must decide a gated inference.run within this window
 MODEL_RECHECK_SECONDS = 60  # how often an idle worker asks its model server again whether the model is loaded
+INFERENCE_APPROVAL_DIR = "inference-approvals"
 # Opt-in: hashes the one input artifact the assignment names, then deletes the downloaded copy.
 INPUT_OP = "linux.hash_input"
 # Opt-in: downloads the one input artifact and uploads the same bytes back as this attempt's output named "copy".
@@ -251,6 +253,80 @@ class Journal:
         self.db.execute("INSERT INTO outgoing VALUES(?,?)", (m["msg_id"], json.dumps(m)))
         return m
 
+def inference_approval_reason(args):
+    """Coordinator-visible summary. Names the model and sizes; never includes the prompt text."""
+    args = args if isinstance(args, dict) else {}
+    model_id = args.get("model_id") if isinstance(args.get("model_id"), str) else ""
+    prompt = args.get("prompt") if isinstance(args.get("prompt"), str) else ""
+    max_tokens = args.get("max_tokens", 256)
+    if type(max_tokens) is not int:
+        max_tokens = 256
+    reason = "inference.run model=%s prompt_chars=%d max_tokens=%d" % (model_id[:80], len(prompt), max_tokens)
+    return reason[:256]
+
+
+def inference_decision_path(state_dir, job, n):
+    if not isinstance(job, str) or not ID_RE.fullmatch(job) or type(n) is not int or not 1 <= n <= 5:
+        raise WorkerError("Invalid attempt identifier")
+    return Path(state_dir) / INFERENCE_APPROVAL_DIR / ("%s.%d" % (job, n))
+
+
+def _private_decision_dir(state_dir):
+    path = Path(state_dir) / INFERENCE_APPROVAL_DIR
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise WorkerError("Inference approval directory must be private, owned and not a symlink")
+    return path
+
+
+def write_inference_decision(state_dir, job, n, decision):
+    if decision not in ("approved", "denied"):
+        raise WorkerError("Inference decision must be approved or denied")
+    _private_decision_dir(state_dir)
+    path = inference_decision_path(state_dir, job, n)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError:
+        raise WorkerError("Could not record the inference approval decision") from None
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, (decision + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return path
+
+
+def read_inference_decision(state_dir, job, n):
+    path = inference_decision_path(state_dir, job, n)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise WorkerError("Inference approval decision is unreadable") from None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or info.st_nlink != 1):
+        raise WorkerError("Unsafe inference approval decision file")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise WorkerError("Inference approval decision is unreadable") from None
+    try:
+        raw = os.read(fd, 32)
+    finally:
+        os.close(fd)
+    try:
+        text = raw.decode("ascii").strip()
+    except UnicodeError:
+        raise WorkerError("Invalid inference approval decision") from None
+    if text not in ("approved", "denied"):
+        raise WorkerError("Invalid inference approval decision")
+    return text
+
+
 def resources_block(inference_ready, cap_bytes=None):
     """vos_resources v1 for this worker, or None if /proc/meminfo cannot be read.
 
@@ -389,10 +465,21 @@ def enroll(j, url, pin, name, secret):
     return p["device_id"]
 
 class Worker:
-    def __init__(self, j, transport, device, workspace=None, model=None, inputs=False, outputs=False, ai_cap_bytes=None):
+    def __init__(self, j, transport, device, workspace=None, model=None, inputs=False, outputs=False, ai_cap_bytes=None,
+                 ai_budget_mb=None, require_inference_approval=False, inference_approver=None):
+        if ai_budget_mb is not None:
+            try:
+                ai_cap_bytes = linux_resources.owner_cap_bytes(ai_budget_mb)
+            except linux_resources.ResourceError as e:
+                raise WorkerError("--ai-budget-mb must be a positive integer") from e
         self.ai_cap_bytes = ai_cap_bytes
+        self.ai_budget_mb = ai_budget_mb
         self.j, self.transport, self.device, self.workspace = j, transport, device, workspace
         self.model, self.inputs, self.outputs = model, inputs, outputs
+        self.require_inference_approval = bool(require_inference_approval)
+        self.inference_approver = inference_approver
+        self._approval_asked = set()
+        self._approval_deadlines = {}
         self.revoked = False
         self.started = False
         self.inference_ready = False
@@ -549,6 +636,66 @@ class Worker:
             raise out["error"]
         return out["result"]
 
+    def decide_inference(self, job, n, approved):
+        """Record a local owner decision for a gated inference.run attempt."""
+        write_inference_decision(self.j.path, job, n, "approved" if approved else "denied")
+
+    def _inference_decision(self, job, n, summary):
+        if self.inference_approver is not None:
+            decision = self.inference_approver(job, n, summary)
+            if decision in (None, "approved", "denied"):
+                return decision
+            raise WorkerError("Invalid inference approval decision")
+        return read_inference_decision(self.j.path, job, n)
+
+    def poll_inference_approval(self, p, job, n):
+        """Ask the owner before calling the local model. One poll per cycle so heartbeats continue.
+
+        Returns True when the owner approved, False when the attempt is no longer ready (cancel),
+        and None while the decision is still outstanding. Denial, timeout, revoke and an unreadable
+        decision fail closed without calling the model.
+        """
+        if self.revoked or self.j.identity().get("revoked"):
+            raise WorkerError("Device was revoked")
+        row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+        if not row or row["status"] != "ready":
+            return False
+        summary = {"job_id": job, "attempt": n, "reason": inference_approval_reason(p.get("args"))}
+        key = (job, n)
+        if key not in self._approval_asked:
+            deadline = time.time() + INFERENCE_APPROVAL_SECONDS
+            if p.get("deadline_ms") is not None:
+                deadline = min(deadline, p["deadline_ms"] / 1000.0)
+            if type(p.get("lease_expires_ms")) is int:
+                deadline = min(deadline, p["lease_expires_ms"] / 1000.0)
+            with self.j.db:
+                self.j.queue(self.device, "approval_needed", summary)
+            self._approval_asked.add(key)
+            self._approval_deadlines[key] = deadline
+            try:
+                self.exchange()
+            except ConnectionLost:
+                pass
+            except WorkerError as e:
+                raise Fatal(e) from None
+            row = self.j.db.execute("SELECT status FROM attempts WHERE job=? AND n=?", (job, n)).fetchone()
+            if not row or row["status"] != "ready":
+                return False
+        try:
+            decision = self._inference_decision(job, n, summary)
+        except WorkerError:
+            raise Refused("permission_denied", "Inference approval could not be verified") from None
+        if decision == "approved":
+            with self.j.db:
+                self.j.queue(self.device, "progress",
+                             {"job_id": job, "attempt": n, "note": "owner approved inference.run"})
+            return True
+        if decision == "denied":
+            raise Refused("permission_denied", "Owner denied inference.run")
+        if time.time() >= self._approval_deadlines.get(key, 0):
+            raise Refused("permission_denied", "Inference approval timed out")
+        return None
+
     @staticmethod
     def _one_input(p):
         refs = p.get("inputs")
@@ -631,6 +778,10 @@ class Worker:
                         or p.get("fence") != row["n"]):
                     raise WorkerError("Attempt lease, deadline or fence invalid")
                 if p.get("op") == INFERENCE_OP and self.model is not None:
+                    if self.require_inference_approval:
+                        gate = self.poll_inference_approval(p, row["job"], row["n"])
+                        if gate is not True:
+                            return
                     result["result"] = self.infer(p, row["job"], row["n"])
                 elif p.get("op") == INPUT_OP and self.inputs:
                     result["result"] = self.hash_input(p)
@@ -671,6 +822,10 @@ def _add_policy_arguments(parser):
                         help="offer linux.copy_input, which downloads one job input and uploads it back as that job's result file")
     parser.add_argument("--ai-budget-cap-mib", type=int,
                         help="owner ceiling on the AI memory budget reported to the coordinator (default: free RAM minus headroom only)")
+    parser.add_argument("--ai-budget-mb", type=int,
+                        help="owner AI memory cap in MiB; reported budget is min(cap, MemAvailable minus 1 GiB headroom)")
+    parser.add_argument("--require-inference-approval", action="store_true",
+                        help="ask the owner before each inference.run job; deny, cancel, revoke or timeout skips the local model")
 
 
 def _normalize_cli(argv):
@@ -682,11 +837,27 @@ def _normalize_cli(argv):
     return args
 
 
-def _owner_policy(a):
-    cap = None
-    if a.ai_budget_cap_mib is not None:
+def _validate_owner_caps(a):
+    if getattr(a, "ai_budget_mb", None) is not None and getattr(a, "ai_budget_cap_mib", None) is not None:
+        raise WorkerError("Use only one of --ai-budget-mb or --ai-budget-cap-mib")
+    if getattr(a, "ai_budget_mb", None) is not None and a.ai_budget_mb <= 0:
+        raise WorkerError("--ai-budget-mb must be a positive integer")
+    if getattr(a, "ai_budget_cap_mib", None) is not None:
         if a.model_port is None or not 0 <= a.ai_budget_cap_mib <= 1 << 24:
             raise WorkerError("--ai-budget-cap-mib needs local inference and a value from 0 to 16777216")
+    if getattr(a, "require_inference_approval", False) and (a.model_port is None or not a.model):
+        raise WorkerError("--require-inference-approval needs local inference")
+
+
+def _owner_policy(a):
+    _validate_owner_caps(a)
+    cap = None
+    if a.ai_budget_mb is not None:
+        try:
+            cap = linux_resources.owner_cap_bytes(a.ai_budget_mb)
+        except linux_resources.ResourceError as e:
+            raise WorkerError("--ai-budget-mb must be a positive integer") from e
+    elif a.ai_budget_cap_mib is not None:
         cap = a.ai_budget_cap_mib << 20
     workspace = None
     if a.workspace:
@@ -699,6 +870,11 @@ def _owner_policy(a):
     policy = linux_host.policy_from_values(
         workspace=workspace, model_port=a.model_port, model=a.model, model_key_file=a.model_key_file,
         accept_inputs=a.accept_inputs, accept_outputs=a.accept_outputs, ai_budget_cap_mib=a.ai_budget_cap_mib)
+    # linux_host.policy_digest hashes this dict; extra keys bind host approval to the new owner flags.
+    if a.ai_budget_mb is not None:
+        policy["ai_budget_mb"] = a.ai_budget_mb
+    if a.require_inference_approval:
+        policy["require_inference_approval"] = True
     return workspace, cap, policy
 
 
@@ -714,6 +890,10 @@ def main(argv=None):
     approve = sub.add_parser("approve-host", help="record owner approval for this machine and the enrolled worker state")
     _add_policy_arguments(approve)
     sub.add_parser("revoke-host", help="remove this machine's host approval without re-enabling the worker")
+    inf_ok = sub.add_parser("approve-inference", help="approve one waiting inference.run attempt on this worker")
+    inf_ok.add_argument("--job", required=True); inf_ok.add_argument("--attempt", type=int, default=1)
+    inf_no = sub.add_parser("deny-inference", help="deny one waiting inference.run attempt on this worker")
+    inf_no.add_argument("--job", required=True); inf_no.add_argument("--attempt", type=int, default=1)
     h = sub.add_parser("health", help="report enrollment, host approval and policy without secrets")
     _add_policy_arguments(h)
     h.add_argument("--json", action="store_true", help="print health as JSON")
@@ -721,16 +901,24 @@ def main(argv=None):
     a = ap.parse_args(_normalize_cli(argv))
     j = None
     try:
-        if getattr(a, "ai_budget_cap_mib", None) is not None:
-            if a.model_port is None or not 0 <= a.ai_budget_cap_mib <= 1 << 24:
-                raise WorkerError("--ai-budget-cap-mib needs local inference and a value from 0 to 16777216")
+        if a.action in ("run", "approve-host", "health"):
+            _validate_owner_caps(a)
         if os.geteuid() == 0:
             raise WorkerError("Run as the normal VictorLinux owner, never root")
         os.umask(0o077)
         info = persistence.resolve()
         if not info["durable"]:
             raise WorkerError("Persistent writable VictorLinux storage required: " + info["reason"])
-        j = Journal(Path(info["path"]) / "linux-worker")
+        state = Path(info["path"]) / "linux-worker"
+        if a.action in ("approve-inference", "deny-inference"):
+            # The running worker holds worker.lock; the owner records a decision beside the journal.
+            private_directory(state)
+            write_inference_decision(state, a.job, a.attempt,
+                                     "approved" if a.action == "approve-inference" else "denied")
+            print("Inference %s for %s attempt %d." % (
+                "approved" if a.action == "approve-inference" else "denied", a.job, a.attempt))
+            return 0
+        j = Journal(state)
         if a.action == "enroll":
             print("Compare the coordinator certificate fingerprint with the primary PC before proceeding.")
             print("Enrolled device: " + enroll(j, a.url, a.fingerprint, a.name, getpass.getpass("Pairing secret: ")))
@@ -752,7 +940,7 @@ def main(argv=None):
             ident = j.identity()
             policy = None
             if any((a.workspace, a.model_port, a.model, a.model_key_file, a.accept_inputs, a.accept_outputs,
-                    a.ai_budget_cap_mib is not None)):
+                    a.ai_budget_cap_mib is not None, a.ai_budget_mb is not None, a.require_inference_approval)):
                 _, _, policy = _owner_policy(a)
             report = linux_host.health_report(j.path, ident, policy=policy)
             if a.json:
@@ -779,7 +967,9 @@ def main(argv=None):
                     model = local_inference.LocalModel(a.model_port, a.model, key)
                 except local_inference.InferenceError as e:
                     raise WorkerError(str(e)) from None
-            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"], workspace, model, a.accept_inputs, a.accept_outputs, cap)
+            w = Worker(j, Transport(ident["url"], ident["fingerprint"], ident["credential"]), ident["device_id"],
+                       workspace, model, a.accept_inputs, a.accept_outputs, cap,
+                       require_inference_approval=a.require_inference_approval)
             if model is not None:
                 print("Local inference offered with model %s (availability re-checked every %d seconds while idle)."
                       % (model.model, MODEL_RECHECK_SECONDS))
