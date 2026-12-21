@@ -8,6 +8,7 @@ import json, sqlite3, threading, time
 from .model_link import allow as model_link_allow
 from .vos_resources import inference_eligible, is_inference_op, placement_key
 from .workflows import TASKER_OP, check_tasker_args
+from .health import apply_health_report
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
                        validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS)
 
@@ -25,6 +26,7 @@ DEFAULTS = {
                                       # a reviewed batch once. Phones still decide on their own; see docs/FLEET.md "Plan manifest".
     "default_concurrency": 1,
     "max_concurrency": 4,
+    "health_ttl_s": 120,           # cached optional health summaries expire after this many seconds
 }
 JOB_KEYS = {"key", "op", "args", "deps", "priority", "deadline_s", "device", "requires_root", "ui_exclusive",
             "idempotent", "max_attempts", "inputs", "min_battery", "min_free_bytes"}
@@ -637,6 +639,7 @@ class Coordinator:
             db.execute("UPDATE devices SET caps_json=?, caps_ms=?, device_state_json=?, last_seen_ms=? WHERE id=?",
                        (json.dumps(caps), self.now(), json.dumps(caps.get("device_state", {})), self.now(), dev["id"]))
             self.s.event("hello", device_id=dev["id"], detail=p.get("app_version"), db=db)
+        apply_health_report(self.s, dev["id"], p["capabilities"], self.now())
         # reconnect reconciliation
         claimed = {(r["job_id"], r["attempt"]) for r in p.get("running", [])}
         stale = []
@@ -671,6 +674,7 @@ class Coordinator:
                        (self.now(), json.dumps(p["device_state"]), json.dumps(caps), dev["id"]))
             for a in self._active_attempts(dev["id"]):    # a live worker keeps its own leases alive
                 db.execute("UPDATE attempts SET lease_expires_ms=? WHERE job_id=? AND n=?", (self.now() + self.cfg["lease_s"] * 1000, a["job_id"], a["n"]))
+        apply_health_report(self.s, dev["id"], p, self.now())
 
     def _on_ack(self, dev, env, p):
         j, a = self._attempt_for(dev, p)
@@ -791,6 +795,7 @@ class Coordinator:
         with self.s.tx() as db:
             db.execute("UPDATE devices SET state='revoked', enabled=0 WHERE id=?", (device_id,))
             self.s.event("device_revoked", "warn", device_id=device_id, detail=reason, db=db)
+        self.s.purge_device_health(device_id, opt_in=False)
         for a in self._active_attempts(device_id):
             self._lose_attempt(a, "device revoked", device_revoked=True)
         self.drafts.discard_for_device(device_id)

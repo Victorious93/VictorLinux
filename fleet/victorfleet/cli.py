@@ -346,6 +346,18 @@ def main(argv=None):
         _p.add_argument("device")
     dr = sp.add_parser("doctor", help="read-only VictorSuite terminal/one-shot readiness check for paired phones")
     dr.add_argument("--device", help="check one paired phone ID; defaults to every paired phone")
+    hl = sp.add_parser("health", help="inspect cached opt-in device health, sample age, freshness and pin state")
+    hl.add_argument("--device", help="inspect one paired phone ID; defaults to every enrolled device")
+    hl.add_argument("--json", action="store_true", help="print the raw health snapshot")
+    rc = sp.add_parser("recommend", help="read-only placement advice for local_inference, automation, rest or maintenance")
+    rc.add_argument("workload", choices=("local_inference", "automation", "rest", "maintenance"))
+    rc.add_argument("--model", help="require this model name for local_inference")
+    rc.add_argument("--min-memory-mb", type=int, help="require at least this many MiB of available memory")
+    rc.add_argument("--json", action="store_true", help="print the raw recommendation")
+    pn = sp.add_parser("pin", help="prefer this paired device for placement recommendations when it is eligible")
+    pn.add_argument("device")
+    up = sp.add_parser("unpin", help="clear the owner placement pin")
+    up.add_argument("--clear", action="store_true", help="clear the pin (same as unpin with no extra flags)")
     for n in ("pause", "resume", "enable", "disable", "revoke", "unpair"):
         x = sp.add_parser(n); x.add_argument("device")
     cf = sp.add_parser("config", help="show or change coordinator settings (restart to apply)")
@@ -445,6 +457,57 @@ def main(argv=None):
             show(call("POST", "/devices/%s/model-link" % a.device, {"clear": True}))
     elif a.cmd == "doctor":
         return terminal_doctor(call("GET", "/status")["devices"], a.device)
+    elif a.cmd == "health":
+        path = "/health" + (f"?device={a.device}" if a.device else "")
+        data = call("GET", path)
+        if a.json:
+            show(data); return
+        print(f"ttl_s={data['ttl_s']}  pin={data['pin'] or '-'}")
+        if not data["devices"]:
+            print("No enrolled devices.")
+            return
+        for d in data["devices"]:
+            summary = d.get("summary") or {}
+            freshness = "fresh" if d.get("fresh") else ("stale" if d.get("stale") else "none")
+            print(f"{d['id']}  {d['name']}  state={d['state']}  online={d['online']}  opt_in={d['health_opt_in']}  "
+                  f"pinned={d['pinned']}  freshness={freshness}  sample_age_seconds={d.get('sample_age_seconds')}")
+            if summary:
+                print(f"    battery_pct={summary.get('battery_pct')}  charging={summary.get('charging')}  "
+                      f"thermal_status={summary.get('thermal_status')}  available_memory_bytes={summary.get('available_memory_bytes')}  "
+                      f"queued_work={summary.get('queued_work')}  models_available={summary.get('models_available')}")
+            elif d.get("health_opt_in"):
+                print("    opted in, no cached health summary")
+            else:
+                print("    no health summary (older client or not opted in)")
+    elif a.cmd == "recommend":
+        body = {"workload": a.workload}
+        if a.model:
+            body["model"] = a.model
+        if a.min_memory_mb is not None:
+            if a.min_memory_mb < 0:
+                print("ERROR: --min-memory-mb must be >= 0", file=sys.stderr); sys.exit(2)
+            body["min_memory_mb"] = a.min_memory_mb
+        data = call("POST", "/recommend", body)
+        if a.json:
+            show(data); return
+        print(data["explanation"])
+        if data.get("chosen"):
+            print(f"chosen: {data['chosen']} ({data.get('chosen_name')})")
+            print("ranked: " + (", ".join(data.get("ranked") or []) or "-"))
+        else:
+            print("chosen: none (work deferred)")
+            print(data.get("standalone_pc") or "")
+        if data.get("pin", {}).get("device_id"):
+            pin = data["pin"]
+            print(f"pin: {pin['device_id']}  satisfied={pin['satisfied']}" + (f"  {pin['reason']}" if pin.get("reason") else ""))
+        for entry in data.get("devices") or []:
+            if entry.get("reasons"):
+                print(f"  {entry['id']}: excluded ({'; '.join(entry['reasons'])})")
+        print("Recommendations are read-only advice; dispatch stays with the coordinator and job approvals.")
+    elif a.cmd == "pin":
+        show(call("POST", "/pin", {"device": a.device}))
+    elif a.cmd == "unpin":
+        show(call("POST", "/unpin", {}))
     elif a.cmd == "terminals": show(call("GET", "/terminal"))
     elif a.cmd == "terminal-close": show(call("POST", f"/terminal/{a.session}/close"))
     elif a.cmd == "terminal": sys.exit(cmd_terminal(a))

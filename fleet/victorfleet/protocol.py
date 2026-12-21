@@ -8,6 +8,7 @@ protocol major are rejected with a structured error. Minor bumps only add option
 """
 import json, re, time, uuid
 from .vos_resources import ProtocolError as VosResourcesError, validate_vos_resources
+from .health import ProtocolError as HealthError, validate_health_fields
 
 PROTOCOL_MAJOR = 1
 PROTOCOL_MINOR = 2                      # 1.1 adds terminal_*, draft_* and capability `status`; 1.2 adds mic_offer/mic_status. Older peers stay valid
@@ -126,6 +127,10 @@ def validate_worker_payload(t, p):
                 validate_vos_resources(p["vos_resources"])
             except VosResourcesError as e:
                 raise ProtocolError(e.code, e.message)
+        try:
+            validate_health_fields(p)
+        except HealthError as e:
+            raise ProtocolError(e.code, e.message)
     elif t == "ack":
         _id(p, "job_id"); _need(p, "attempt", int)
     elif t == "progress":
@@ -233,6 +238,10 @@ def validate_capabilities(c):
             validate_vos_resources(c["vos_resources"])
         except VosResourcesError as e:
             raise ProtocolError(e.code, e.message)
+    try:
+        validate_health_fields(c)
+    except HealthError as e:
+        raise ProtocolError(e.code, e.message)
 
 
 def validate_device_state(d):
