@@ -19,11 +19,11 @@ def test_default_is_off():
 def test_pair_uri_v1_encodings_and_no_token():
     sec = {}
     tok, exp = vi.start_pairing(sec, now=1000)
-    uri = vi.pair_uri(vi.profile_id(sec), "Don's PC+1", "wss://192.168.1.42:8473", "ab" * 32, tok, exp)
+    uri = vi.pair_uri(vi.profile_id(sec), "Victorious's PC+1", "wss://192.168.1.42:8473", "ab" * 32, tok, exp)
     assert uri.startswith("victorpc://pair?v=1&id=") and "%2B" in uri and "+" not in uri
     f = vi.parse_uri(uri)
     assert f["v"] == "1" and f["iw"] == "wss://192.168.1.42:8473" and f["ifp"].startswith("SHA256:")
-    assert f["t"] == tok and f["x"] == "1600" and f["n"] == "Don's PC+1"
+    assert f["t"] == tok and f["x"] == "1600" and f["n"] == "Victorious's PC+1"
     assert tok not in json.dumps(sec)          # only the hash of t is stored
     # Single-use pairing token t is in the QR (same as the gateway flow). The long-lived Bearer token is not.
     assert "victor-input-" not in uri

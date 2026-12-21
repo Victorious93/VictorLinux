@@ -1,6 +1,6 @@
 # Real-hardware boot checklist
 
-A walk-through for Don when a VictorLinux image is first started on real hardware. Follow it step by step, write the result in the [table at the end](#results-table), and keep the diagnostics it asks you to save.
+A walk-through for Victorious when a VictorLinux image is first started on real hardware. Follow it step by step, write the result in the [table at the end](#results-table), and keep the diagnostics it asks you to save.
 
 This checklist covers the Arch and Debian live images and the Raspberry Pi desktop and headless images.
 
@@ -20,7 +20,7 @@ The Arch and Debian QEMU reports are available with the corresponding image buil
 3. **Back up anything already on the stick or SD card.** Preparing boot media **erases the whole target**. Using a drive later, from inside VictorLinux, must not.
 4. Have at least one GGUF model on a USB or internal drive if you want to test inference (nothing is bundled or downloaded).
 5. For mesh: your Headscale URL and a short-lived pre-auth key. For voice, image generation or Coral: the programs and models are not in the image; you bring them (see those sections). For Coral: a USB Accelerator or M.2 module, plus the runtime you install yourself.
-6. Don's PC (Radeon RX 6800 XT) is the AMD Vulkan target. Use an **Arch `amd` or Debian default** image for that machine, not a CUDA-only expectation.
+6. Victorious's PC (Radeon RX 6800 XT) is the AMD Vulkan target. Use an **Arch `amd` or Debian default** image for that machine, not a CUDA-only expectation.
 
 ## Preparing boot media
 
@@ -126,7 +126,7 @@ victor-ctl hw recommend
 Success:
 
 - RAM total looks like the machine you booted (not a tiny VM figure, unless you did boot a VM).
-- The GPU is listed. On Don's RX 6800 XT, sysfs should show vendor `0x1002`, device `0x73bf`. The code names that PCI id `Radeon RX 6800 / 6800 XT / 6900 XT (Navi 21)` **[Certain]**. Driver should be `amdgpu`, not `radeon`, `vfio-pci` or nothing.
+- The GPU is listed. On Victorious's RX 6800 XT, sysfs should show vendor `0x1002`, device `0x73bf`. The code names that PCI id `Radeon RX 6800 / 6800 XT / 6900 XT (Navi 21)` **[Certain]**. Driver should be `amdgpu`, not `radeon`, `vfio-pci` or nothing.
 - `/dev/dri/card*` and `renderD*` are readable and writable by `victor` (`render`/`video` groups). `victor-diag` says `read/write=yes`.
 - `vulkaninfo` lists a hardware device whose name is the AMD card, driver RADV / `amdgpu`. A device named llvmpipe, lavapipe or similar is **not** acceleration and must be treated as a CPU fallback.
 - Chosen backend on that PC, auto mode, Arch `amd` or Debian default image: **`vulkan`**, reason along the lines of "Hardware Vulkan device detected: …". CPU is a fail on this machine unless you are deliberately testing the fallback.

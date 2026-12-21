@@ -1,6 +1,6 @@
 # Victorious Mesh on VictorLinux
 
-Victorious Mesh is Don's tailscale-android fork ([Victorious93/victorious-mesh](https://github.com/Victorious93/victorious-mesh))
+Victorious Mesh is Victorious's tailscale-android fork ([Victorious93/victorious-mesh](https://github.com/Victorious93/victorious-mesh))
 that talks to **your own Headscale** server. VictorLinux joins the same mesh with the **standard `tailscale`/`tailscaled`**,
 so the app sees the PC (or Pi) as a normal peer. It works on the Arch GUI and headless builds, the Debian edition and the
 Raspberry Pi edition.
@@ -72,7 +72,7 @@ Same contract as the app's *Mesh file share* (`MeshShareModels.kt`) [Certain]:
 
 ## Proposed Headscale ACL
 
-Don's phones may reach VictorLinux machines on SSH (22), the inference gateway (8080) and the file share (8090). The
+Victorious's phones may reach VictorLinux machines on SSH (22), the inference gateway (8080) and the file share (8090). The
 machines themselves can't reach the phones unless you add that. Replace `don@` with your Headscale user.
 
 ```json

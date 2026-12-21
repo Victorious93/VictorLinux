@@ -1,6 +1,6 @@
 # Fleet real-hardware acceptance script
 
-A step-by-step script for Don to run on his own PC and phones. CI and simulation cannot close this list. Tick each row in the [PASS / FAIL / BLOCKED matrix](#pass-fail-blocked-matrix), then file the results as a GitHub issue using the [template](#github-issue-template) at the end.
+A step-by-step script for Victorious to run on his own PC and phones. CI and simulation cannot close this list. Tick each row in the [PASS / FAIL / BLOCKED matrix](#pass-fail-blocked-matrix), then file the results as a GitHub issue using the [template](#github-issue-template) at the end.
 
 This is a hardware acceptance script, not a claim that any of it has already passed on real hardware.
 
@@ -39,7 +39,7 @@ Fill this in before you pair anything. Use the image you actually boot, not a la
 
 ### Hardware and apps
 
-3. Record the PC: make, model or board, CPU, GPU (Don's Radeon RX 6800 XT is the AMD Vulkan target), RAM, firmware (UEFI or BIOS), and whether Secure Boot is off (this ISO does not support Secure Boot).
+3. Record the PC: make, model or board, CPU, GPU (Victorious's Radeon RX 6800 XT is the AMD Vulkan target), RAM, firmware (UEFI or BIOS), and whether Secure Boot is off (this ISO does not support Secure Boot).
 4. For each phone: model, Android version, and API level. API level is in Settings → About phone (or Developer options). If you already use `adb` from a second computer, `adb shell getprop ro.build.version.sdk` and `ro.build.version.release` print the same facts. **[Likely]**
 5. Record the **installed, signed** DroidCommand-AI and VictorSuite versions from each phone's App info screen (version name and version code). Do not invent package names here; copy what the phone shows.
 6. After pairing (section 2), add the coordinator fingerprints and each phone's key fingerprint from the commands below. Do not paste pairing secrets or device credentials.

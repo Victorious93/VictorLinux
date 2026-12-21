@@ -19,13 +19,13 @@ Existing code already follows this for remote access and the fleet coordinator: 
 
 - **planned** — documented here; not in the tree on `main`
 - **merged on `main`** — present at `73fd95f`; unit/CI evidence is named separately from QEMU VM boot and from physical hardware
-- **needs Don's approval** — must not ship, publish, or land a public release until Don says yes
+- **needs Victorious's approval** — must not ship, publish, or land a public release until Victorious says yes
 
 Evidence boundary used in this file:
 
 - **Merged + unit/CI-tested:** code and tests are on `main`; Validate (and, when the workflow ran, ISO/image jobs) passed for the named merge.
 - **QEMU VM-tested:** a CI `boot-test` job booted an ISO in QEMU. That is not a physical PC, phone-hosted ISO, or Raspberry Pi boot.
-- **Physical hardware:** still pending. No physical PC, phone-hosted ISO, or Raspberry Pi boot of this product has been recorded. `v0.1.0` remains an unpublished draft release with 0 git tags until Don approves.
+- **Physical hardware:** still pending. No physical PC, phone-hosted ISO, or Raspberry Pi boot of this product has been recorded. `v0.1.0` remains an unpublished draft release with 0 git tags until Victorious approves.
 
 ---
 
@@ -33,11 +33,11 @@ Evidence boundary used in this file:
 
 **Priority / size:** High / L
 
-**Status:** CI artifacts exist; **publishing needs Don's approval**. No GitHub release is published. `v0.1.0` is a draft with 0 git tags. [Certain]
+**Status:** CI artifacts exist; **publishing needs Victorious's approval**. No GitHub release is published. `v0.1.0` is a draft with 0 git tags. [Certain]
 
 **Goal:** Build a VictorLinux release ISO from current `main` (or a release tag), boot-test it, and only then publish it with SHA-256 sums so [Victorious Flash](https://github.com/Victorious93/victorious-flash)'s catalog and the fleet manifest can point at a real artifact.
 
-**Default state:** No release is published today. [Certain] The README still says there is no ISO to download from GitHub Releases. CI has built Arch, Debian, and Pi images and QEMU-booted Arch and Debian ISOs on later `main` (for example Arch Build ISO [run 50717634186](https://github.com/Victorious93/VictorLinux/actions/runs/50717634186) on `f6c8a03`, Debian ISO [run 50717636528](https://github.com/Victorious93/VictorLinux/actions/runs/50717636528) on the same commit). Those are CI artifacts, not a published product image. Earlier ISO evidence in [docs/test-report.md](test-report.md) is historical. Physical USB, phone-gadget, and Raspberry Pi boots remain unverified. Publishing remains off until Don explicitly says yes.
+**Default state:** No release is published today. [Certain] The README still says there is no ISO to download from GitHub Releases. CI has built Arch, Debian, and Pi images and QEMU-booted Arch and Debian ISOs on later `main` (for example Arch Build ISO [run 50717634186](https://github.com/Victorious93/VictorLinux/actions/runs/50717634186) on `f6c8a03`, Debian ISO [run 50717636528](https://github.com/Victorious93/VictorLinux/actions/runs/50717636528) on the same commit). Those are CI artifacts, not a published product image. Earlier ISO evidence in [docs/test-report.md](test-report.md) is historical. Physical USB, phone-gadget, and Raspberry Pi boots remain unverified. Publishing remains off until Victorious explicitly says yes.
 
 **Design:**
 
@@ -45,9 +45,9 @@ Evidence boundary used in this file:
 2. Compute SHA-256 of the ISO and publish the sum next to the file (a `SHA256SUMS` file, or the same hash in release notes and the Flash catalog). Do not invent a new Flash schema field; [docs/fleet-integration.md](fleet-integration.md) already describes the existing `kind: linux-iso` / `image_format: iso` contract.
 3. Boot-test in this order: QEMU UEFI, then QEMU legacy BIOS, then real hardware (AMD/Intel/NVIDIA as available). A CI artifact or a rendered profile is not a boot test. A QEMU boot-test is not a physical-hardware boot.
 4. After a successful boot, record identity, boot path, free memory, and that inference still stays on the PC. Exercise a physical-drive flash and, when a phone is available, a phone-gadget boot of the *same* ISO hash.
-5. Only after Don approves publishing: attach the ISO and checksums to a GitHub release, then add a Flash catalog entry and any fleet manifest pointer that uses those real HTTPS URLs. Until then, Flash keeps using its local image picker plus a manually supplied SHA-256. Do not add a placeholder download URL.
+5. Only after Victorious approves publishing: attach the ISO and checksums to a GitHub release, then add a Flash catalog entry and any fleet manifest pointer that uses those real HTTPS URLs. Until then, Flash keeps using its local image picker plus a manually supplied SHA-256. Do not add a placeholder download URL.
 
-**Threat note:** A published ISO or checksum that does not match the bits people flash would silently distribute the wrong image. A catalog entry added before the file exists would make Flash less reliable. Mitigation: checksum the built file, never a placeholder; do not publish or catalog until Don says yes; Flash and fleet consumers must fail closed on a missing or mismatched hash.
+**Threat note:** A published ISO or checksum that does not match the bits people flash would silently distribute the wrong image. A catalog entry added before the file exists would make Flash less reliable. Mitigation: checksum the built file, never a placeholder; do not publish or catalog until Victorious says yes; Flash and fleet consumers must fail closed on a missing or mismatched hash.
 
 **Tests to add:** Reproducible checksum of a built ISO (or a fixture-sized stand-in in CI if the full image is too large for every run); QEMU UEFI and BIOS boot of that image; a documented real-hardware checklist (not automated here) covering boot, persistence, and that a wrong checksum is refused by Flash's existing verify path. Do not treat a skipped QEMU test as a pass. Do not treat a QEMU pass as physical acceptance.
 
