@@ -45,8 +45,8 @@ class WorkerResourcesTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def sent(self, model, cap=None):
-        w = lw.Worker(self.j, Dropped(), "dev1", model=model, ai_cap_bytes=cap)
+    def sent(self, model, cap=None, ai_budget_mb=None):
+        w = lw.Worker(self.j, Dropped(), "dev1", model=model, ai_cap_bytes=cap, ai_budget_mb=ai_budget_mb)
         with self.assertRaises(lw.ConnectionLost):
             w.exchange()
         return [json.loads(r["body"]) for r in self.j.db.execute("SELECT body FROM outgoing ORDER BY rowid")]
@@ -83,6 +83,27 @@ class WorkerResourcesTests(unittest.TestCase):
             with patch("sys.stderr", new_callable=io.StringIO) as err:
                 self.assertEqual(lw.main(argv), 2)
             self.assertIn("--ai-budget-cap-mib needs", err.getvalue())
+
+    def test_ai_budget_mb_caps_reported_budget_below_available_minus_headroom(self):
+        hello, beat = self.sent(Model(), ai_budget_mb=2048)
+        headroom_budget = MEMINFO["MemAvailable"] - (1 << 30)
+        for block in (hello["payload"]["capabilities"]["vos_resources"], beat["payload"]["vos_resources"]):
+            validate_vos_resources(block)
+            self.assertEqual(block["ai_budget_bytes"], 2048 << 20)
+            self.assertLess(block["ai_budget_bytes"], headroom_budget)
+        self.j.db.execute("DELETE FROM outgoing")
+        hello, _ = self.sent(Model(), ai_budget_mb=64 * 1024)  # above free RAM minus headroom: no effect
+        self.assertEqual(hello["payload"]["capabilities"]["vos_resources"]["ai_budget_bytes"], headroom_budget)
+
+    def test_ai_budget_mb_rejects_non_positive_values_before_coordinator_contact(self):
+        for argv in (["run", "--ai-budget-mb", "0"],
+                     ["run", "--ai-budget-mb", "-1"],
+                     ["run", "--model-port", "1", "--model", "m", "--ai-budget-mb", "0"]):
+            with patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(lw.main(argv), 2)
+            self.assertIn("--ai-budget-mb must be a positive integer", err.getvalue())
+        with self.assertRaises(lw.WorkerError):
+            lw.Worker(self.j, Dropped(), "dev1", model=Model(), ai_budget_mb=0)
 
     def test_unreadable_meminfo_sends_no_block_so_the_budget_is_not_trusted(self):
         with patch.object(lr, "read_meminfo", side_effect=lr.ResourceError("x")):
