@@ -5,7 +5,7 @@
 **Verified main:** `73fd95f468964f20e2fa5cfedf754b66178b586d`.  
 **Scope:** VictorLinux portable and permanent OS, remote PC control, Linux compute workers, distributed AI, release and hardware acceptance. This is a prioritized backlog, not a production-readiness claim.
 
-Evidence boundary: **merged on `main` + unit/CI-tested** is recorded separately from **QEMU VM boot** and from **physical hardware**. No physical PC, phone-hosted ISO, or Raspberry Pi boot of this product has been recorded. `v0.1.0` remains an unpublished draft release with 0 git tags until Don approves. A fixture or live-boot CI job never closes a physical-hardware gate.
+Evidence boundary: **merged on `main` + unit/CI-tested** is recorded separately from **QEMU VM boot** and from **physical hardware**. No physical PC, phone-hosted ISO, or Raspberry Pi boot of this product has been recorded. `v0.1.0` remains an unpublished draft release with 0 git tags until Victorious approves. A fixture or live-boot CI job never closes a physical-hardware gate.
 
 Vision chat (local mmproj, Arch web attach/paste, Debian Tk file attach, authenticated `image_url` data URLs) is merged as [PR #141](https://github.com/Victorious93/VictorLinux/pull/141) (`68f482c`) and covered by `tests/test_vision.py`. Later Arch and Debian ISO workflows have QEMU-booted images that contain this code. It is not physically verified with a real multimodal GGUF. It is not the Linux worker `inference.run` item.
 

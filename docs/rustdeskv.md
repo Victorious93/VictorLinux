@@ -1,6 +1,6 @@
 # RustDeskV built into VictorLinux
 
-RustDeskV ([Victorious93/rustdeskV](https://github.com/Victorious93/rustdeskV), Don's RustDesk fork) is preinstalled in
+RustDeskV ([Victorious93/rustdeskV](https://github.com/Victorious93/rustdeskV), Victorious's RustDesk fork) is preinstalled in
 the Arch **headless** and **gui** images and in the Debian edition (which is GUI-only today). It is an included but
 removable package: the image builds with or without it, and nothing else in VictorLinux depends on it.
 

@@ -243,7 +243,7 @@ Some build metadata still names the former repository URL; this repository is [V
 
 ## Victorious fleet
 
-VictorLinux is part of the [Victorious Framework](https://victorious-framework.pages.dev), a family of Android and PC tools by Don Victor. **It works standalone; fleet integrations are optional.** Related: [droidcommand-AI](https://github.com/Victorious93/droidcommand-AI), [victorious-flash](https://github.com/Victorious93/victorious-flash), [VictorSuite](https://github.com/Victorious93/VictorSuite), [Victorious-Keyboard](https://github.com/Victorious93/Victorious-Keyboard). The roster is in [victorious-fleet](https://github.com/Victorious93/victorious-fleet) and live status is in [fleet-manifest](https://github.com/Victorious93/fleet-manifest).
+VictorLinux is part of the [Victorious Framework](https://victorious-framework.pages.dev), a family of Android and PC tools by Victorious. **It works standalone; fleet integrations are optional.** Related: [droidcommand-AI](https://github.com/Victorious93/droidcommand-AI), [victorious-flash](https://github.com/Victorious93/victorious-flash), [VictorSuite](https://github.com/Victorious93/VictorSuite), [Victorious-Keyboard](https://github.com/Victorious93/Victorious-Keyboard). The roster is in [victorious-fleet](https://github.com/Victorious93/victorious-fleet) and live status is in [fleet-manifest](https://github.com/Victorious93/fleet-manifest).
 
 ## Contributing
 

@@ -51,12 +51,12 @@ def test_pair_uri_format_and_no_key():
     key, _ = apikeys.create(sec, "Main")
     tok, exp = apikeys.start_pairing(sec, now=1000)
     assert len(tok) == 22 and len(base64.urlsafe_b64decode(tok + "==")) == 16 and exp == 1600
-    uri = apikeys.pair_uri(apikeys.profile_id(sec), "Don's PC+1", "https://192.168.1.42:8443", "ab" * 32, tok, exp)
+    uri = apikeys.pair_uri(apikeys.profile_id(sec), "Victorious's PC+1", "https://192.168.1.42:8443", "ab" * 32, tok, exp)
     assert uri.startswith("victorpc://pair?v=1&id=") and "%2B" in uri and "+" not in uri
     f = apikeys.parse_uri(uri)
     assert set(f) == {"v", "id", "n", "gw", "gfp", "t", "x"}
     assert f["gw"] == "https://192.168.1.42:8443" and f["gfp"].startswith("SHA256:") and f["t"] == tok and f["x"] == "1600"
-    assert f["n"] == "Don's PC+1" and len(f["id"]) == 12
+    assert f["n"] == "Victorious's PC+1" and len(f["id"]) == 12
     for secret in [key, key[7:]] + sec["api_keys"]:
         assert secret not in uri                                                     # no long-lived key, not even its hash
     assert "victor-" not in uri
