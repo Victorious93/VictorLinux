@@ -128,8 +128,41 @@ def dash_app(monkeypatch, tmp_path):
         return {"error": "unexpected " + args[0]}
 
     a.calls = []
+    a.worker_calls = []
+    a.systemctl_calls = []
     a.state = state
+    a.worker_health = {
+        "enrolled": True, "device_id": "device-local-1", "revoked": False,
+        "coordinator_pin_present": True, "host_approval": "unapproved", "policy": None,
+        "credential": "must-not-leak-worker", "token": "worker-token",
+    }
+
+    def linux_worker(args, timeout=30):
+        a.worker_calls.append(list(args))
+        if args[:2] == ["health", "--json"]:
+            return dict(a.worker_health)
+        if args == ["approve-host"]:
+            a.worker_health = dict(a.worker_health, host_approval="approved", policy={
+                "workspace": None, "model_port": None, "model": None, "model_key_file": None,
+                "accept_inputs": False, "accept_outputs": False, "ai_budget_cap_mib": None,
+            })
+            return {"message": "Host approved for this machine and the enrolled worker state."}
+        if args == ["revoke-host"]:
+            a.worker_health = dict(a.worker_health, host_approval="unapproved", policy=None)
+            return {"message": "Host approval revoked."}
+        return {"error": "unexpected worker " + " ".join(args)}
+
+    def systemctl_user(args, timeout=15):
+        a.systemctl_calls.append(list(args))
+        if args[:2] == ["--user", "is-active"]:
+            return 1, "", "Failed to connect to bus: No medium found"
+        if args[:2] == ["--user", "stop"]:
+            return 1, "", "Failed to connect to bus: No medium found"
+        return 2, "", "refusing to enable or start the local worker service"
+
     monkeypatch.setattr(a, "fleet", fleet)
+    monkeypatch.setattr(a, "linux_worker", linux_worker)
+    monkeypatch.setattr(a, "systemctl_user", systemctl_user)
     monkeypatch.setattr(a, "pc_node_api", lambda action, ip=None: (200, {"connected": True, "nodes": [
         {"name": "mesh-only", "os": "linux", "online": True, "ips": ["100.64.0.9"], "target": "100.64.0.9"}]}))
     return a
@@ -249,3 +282,93 @@ def test_arch_web_ui_shows_health_placement_and_pin_controls():
         assert needle in html, needle
     assert "background:white" not in html.lower()
     assert "background:#ffffff;" not in html.lower()
+
+
+def test_arch_local_worker_status_unapproved_and_systemd_absent(dash_app):
+    payload = dash_app.fleet_dashboard()
+    local = payload["local_worker"]
+    assert local["enrolled"] is True
+    assert local["host_approval"] == "unapproved"
+    assert local["host_approval_file"] == "missing"
+    assert local["service"] == "unavailable"
+    assert local["auto_start"] is False
+    assert local["auto_approve"] is False
+    blob = json.dumps(payload)
+    assert "must-not-leak-worker" not in blob
+    assert "worker-token" not in blob
+    assert ["health", "--json"] in dash_app.worker_calls
+    code_status = dash_app.local_worker_status()
+    assert code_status["service"] == "unavailable"
+    assert "systemd user manager is unavailable" in (code_status.get("service_message") or "")
+
+
+def test_arch_local_worker_mismatch_and_approved_policy_digest(dash_app):
+    dash_app.worker_health["host_approval"] = "mismatch"
+    dash_app.worker_health["policy"] = {
+        "workspace": None, "model_port": None, "model": None, "model_key_file": None,
+        "accept_inputs": False, "accept_outputs": False, "ai_budget_cap_mib": None,
+    }
+    mismatched = dash_app.local_worker_status()
+    assert mismatched["host_approval"] == "mismatch"
+    assert mismatched["host_approval_file"] == "present"
+    assert mismatched["policy_digest"]
+    dash_app.worker_health["host_approval"] = "approved"
+    approved = dash_app.local_worker_status()
+    assert approved["host_approval"] == "approved"
+    assert approved["policy_digest"] == mismatched["policy_digest"]
+    assert approved["standalone"] is False
+
+
+def test_arch_local_worker_not_enrolled_is_standalone(dash_app):
+    dash_app.worker_health = {
+        "enrolled": False, "device_id": None, "revoked": False,
+        "coordinator_pin_present": False, "host_approval": "unenrolled", "policy": None,
+    }
+    local = dash_app.local_worker_status()
+    assert local["standalone"] is True
+    assert local["enrolled"] is False
+    assert "standalone" in local["message"].lower()
+    assert "error dump" not in local["message"].lower()
+
+
+def test_arch_approve_revoke_stop_require_confirmation(dash_app):
+    code, body = dash_app.local_worker_approve({})
+    assert code == 400 and "confirmation" in body["error"]
+    code, body = dash_app.local_worker_revoke({"confirm": False})
+    assert code == 400 and "confirmation" in body["error"]
+    code, body = dash_app.local_worker_stop({})
+    assert code == 400 and "confirmation" in body["error"]
+    assert dash_app.worker_calls == []
+    assert dash_app.systemctl_calls == []
+
+
+def test_arch_approve_and_revoke_are_explicit_and_never_start(dash_app):
+    code, approved = dash_app.local_worker_approve({"confirm": True})
+    assert code == 200 and approved["ok"] is True
+    assert approved["auto_start"] is False
+    assert ["approve-host"] in dash_app.worker_calls
+    assert approved["status"]["host_approval"] == "approved"
+    code, revoked = dash_app.local_worker_revoke({"confirm": True})
+    assert code == 200 and revoked["ok"] is True
+    assert ["revoke-host"] in dash_app.worker_calls
+    assert ["start"] not in [c[1] if len(c) > 1 else c[0] for c in dash_app.systemctl_calls]
+    assert not any("enable" in c or "start" in c for c in dash_app.systemctl_calls)
+
+
+def test_arch_stop_reports_systemd_unavailable_without_starting(dash_app):
+    code, body = dash_app.local_worker_stop({"confirm": True})
+    assert code == 400
+    assert "systemd user manager is unavailable" in body["error"]
+    assert ["--user", "stop", "victor-linux-worker.service"] in dash_app.systemctl_calls
+    assert not any(item in ("enable", "start", "restart") for call in dash_app.systemctl_calls for item in call)
+
+
+def test_arch_web_ui_has_local_worker_host_controls():
+    html = (__import__("pathlib").Path(__file__).resolve().parents[1]
+            / "airootfs/usr/local/lib/victorlinux/web/index.html").read_text()
+    for needle in ("Local Linux worker", "Approve this host", "Revoke this host",
+                   "Stop local worker service", "/api/fleet/local-worker",
+                   "does not start or enable the worker service", "confirm(",
+                   "#0b0f1a", "#00e5ff", "#ff2bd6"):
+        assert needle in html, needle
+    assert "background:white" not in html.lower()

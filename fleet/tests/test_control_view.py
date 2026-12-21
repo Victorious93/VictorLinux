@@ -144,6 +144,32 @@ class ControlViewTests(unittest.TestCase):
         bad = cv.owner_pin(fleet, "../etc/passwd")
         self.assertIn("error", bad)
 
+    def test_local_worker_status_redacts_secrets_and_classifies_approval(self):
+        view = cv.normalize_local_worker_health({
+            "enrolled": True, "device_id": "device-local-1", "revoked": False,
+            "coordinator_pin_present": True, "host_approval": "approved",
+            "policy": {"workspace": None, "model_port": None, "model": None, "model_key_file": None,
+                       "accept_inputs": False, "accept_outputs": False, "ai_budget_cap_mib": None},
+            "credential": "must-not-leak", "token": "nope",
+        }, service="inactive")
+        self.assertEqual(view["host_approval"], "approved")
+        self.assertTrue(view["policy_digest"])
+        blob = str(view)
+        self.assertNotIn("must-not-leak", blob)
+        self.assertNotIn("nope", blob)
+        self.assertFalse(view["auto_start"])
+
+    def test_local_worker_confirm_and_systemd_absent(self):
+        self.assertEqual(cv.classify_user_service(1, "", "Failed to connect to bus: No medium found"), "unavailable")
+        refused = cv.owner_revoke_host(lambda args: {"message": "revoked"}, {})
+        self.assertIn("confirmation", refused["error"])
+        missing = cv.fetch_local_worker_status(
+            lambda args: {"error": "victor-linux-worker is not installed", "missing": True},
+            lambda: "unavailable",
+        )
+        self.assertTrue(missing["standalone"])
+        self.assertIn("not installed", missing["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
