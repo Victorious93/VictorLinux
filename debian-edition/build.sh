@@ -83,6 +83,11 @@ install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/luksunlock.py" \
 # victorlinux_node_v1 GET /node report builder, shared with the Arch edition
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/nodestatus.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/nodestatus.py
+# owner-local small-LLM LoRA/QLoRA pipeline, shared with the Arch edition
+for f in finetune_dataset.py finetune_presets.py finetune_job.py finetune_export.py finetune_cli.py training_receipt.py; do
+  install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/$f" \
+    "config/includes.chroot_after_packages/usr/local/lib/victorlinux/$f"
+done
 if [ "$PROFILE" = nvidia ]; then
   cp config/package-lists/90-nvidia.list.chroot.nvidia config/package-lists/90-nvidia.list.chroot
 fi
