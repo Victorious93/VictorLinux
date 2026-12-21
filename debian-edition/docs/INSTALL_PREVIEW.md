@@ -50,6 +50,29 @@ For UEFI repeat with a **new** directory, adding `--firmware uefi --uefi-code /p
 
 The host tests exercise launcher safety and arguments without actually starting QEMU. The installed verifier checks policy files and runtime states, not actual login screen behavior, encryption, rollback, GPU or hardware. An interactive test must still be performed and recorded; a successful live ISO CI build is not proof of a successful permanent install.
 
+## Backup, Restore, and Rollback (Preview)
+
+This section documents **preview tooling only**. `victor-installed-backup` is unit-tested on the host. It has **not** been physically verified on a real installed PC, and it is **not** a signed VictorLinux OS rollback, update, or disaster-recovery system. Keep a separate copy of anything you cannot lose. The default portable Debian image does not ship this helper.
+
+On an installer-preview image the tool is installed at `/usr/local/lib/victorlinux/victor-installed-backup`. From a source checkout you can run `debian-edition/installer-preview/victor-installed-backup` the same way. Point `--source-root` at the installed filesystem root (or a copied tree with the same layout) and `--dest` at an **empty** directory you chose. The command refuses a non-empty destination and never formats disks.
+
+```sh
+/usr/local/lib/victorlinux/victor-installed-backup backup \
+  --source-root / --dest /path/to/empty-backup-dir --json
+/usr/local/lib/victorlinux/victor-installed-backup verify \
+  --backup /path/to/empty-backup-dir --json
+/usr/local/lib/victorlinux/victor-installed-backup restore \
+  --backup /path/to/empty-backup-dir --target-root /path/to/restore-root --dry-run --json
+```
+
+`backup` copies installed settings (`/etc/victorlinux`, `/home/victor/.config/victorlinux`), project/workspace files (`/home/victor/projects`), and the installed data root (`/var/lib/victorlinux/installed-data`). Model **manifests and configs** are included by default; full model weights are copied only with `--include-models`. `--dry-run` reports the plan and writes nothing.
+
+By default the backup **does not export secrets or credentials**, including `*.key`, `*.pem`, `host-approval.json`, `/home/victor/.ssh/`, names starting with `tokens` or `credentials`, and files under a `secrets/` directory. The versioned `manifest.json` (`schema: victorlinux_installed_backup_v1`) records excluded counts and categories so those files are not silently omitted. Treat the backup as private user data anyway; it still contains settings and project files.
+
+`verify` checks the manifest schema, every listed file's size and SHA-256, `SHA256SUMS`, and rejects symlinks plus unexpected extra or missing files. `restore` runs that verification first and refuses a tampered or incomplete backup. Restore writes into `--target-root` only; it will not overwrite existing files unless you pass `--force`. `--dry-run` shows writes and overwrites without changing the target. Symlinks and `..` path traversal are rejected in backup and restore paths.
+
+A successful unit test or a verified backup directory is not proof of a bootable rollback after a failed upgrade. Installed-preview recovery still needs the interactive VM gates below, and physical restore remains unverified.
+
 ## Acceptance gates (not yet verified)
 1. In a QEMU VM with an empty disposable qcow2 disk, boot the candidate, confirm the live option remains available and no disk is written simply by booting. Boot the graphical installer and confirm the account name is victor; verify the partition choice is interactive.
 2. Install to the blank virtual disk, inspect installer logs including successful late setup, then remove the ISO and reboot from the virtual disk. Repeat in UEFI and BIOS; verify bootloader and owner login require the chosen password, not live autologin. Confirm sudo is password-gated and no remote service has started.
