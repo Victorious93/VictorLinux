@@ -11,6 +11,10 @@ MAX_TRIES=${MAX_TRIES:-3}
 
 pacman -S --noconfirm --needed archiso python python-jinja git jq >/dev/null
 
+# Capture git identity before configure.py and fleet/install.sh write into the
+# working tree. `git status` after those writes is dirty even on a clean CI checkout.
+git_state_json=$(python3 "$root/scripts/git_build_state.py")
+
 # clean rendered files from any earlier run, then render for this profile
 python3 .ci/configure.py "$@" | tee /tmp/configure.out
 profile=$(sed -n 's/^PROFILE //p' /tmp/configure.out)
@@ -18,7 +22,7 @@ profile=$(sed -n 's/^PROFILE //p' /tmp/configure.out)
 [ -f airootfs/root/sources/llama.cpp.rev ] || { echo "run scripts/prepare-sources.sh first" >&2; exit 1; }
 if grep -q 'type=empty' <<<"$profile"; then rm -rf airootfs/root/sources; fi
 
-# fleet coordinator: shared implementation (fleet/), installed into the profile tree (git-ignored there)
+# fleet coordinator: shared implementation (fleet/), copied into the profile tree for the image
 fleet/install.sh airootfs
 
 # optional, OFF by default: build-only compiler cache (VICTOR_SCCACHE=1). Staged into the git-ignored profile tree; the squashfs excludes it.
@@ -52,9 +56,10 @@ iso=$(ls -t "$OUTDIR"/*.iso | head -n1)
 # --- manifest ---------------------------------------------------------------------------
 install_dir=$(sed -n 's/^install_dir="\(.*\)"/\1/p' profiledef.sh)
 xorriso -osirrox on -indev "$iso" -extract "/$install_dir/pkglist.x86_64.txt" "$OUTDIR/packages-$stamp.txt" >/dev/null 2>&1 || true
-python3 - "$iso" "$profile" "$stamp" "$OUTDIR" <<'PY'
+python3 - "$iso" "$profile" "$stamp" "$OUTDIR" "$git_state_json" <<'PY'
 import configparser, hashlib, json, os, subprocess, sys
-iso, profile, stamp, out = sys.argv[1:5]
+iso, profile, stamp, out, git_state_json = sys.argv[1:6]
+git_state = json.loads(git_state_json)
 def sh(*a):
     try: return subprocess.run(a, capture_output=True, text=True).stdout.strip()
     except OSError: return None
@@ -71,7 +76,7 @@ rev = open("airootfs/root/sources/llama.cpp.rev").read().strip() if os.path.exis
 m = {
   "built_utc": stamp, "profile": profile, "iso": os.path.basename(iso), "iso_bytes": os.path.getsize(iso),
   "iso_sha256": hashlib.sha256(open(iso, "rb").read()).hexdigest() if os.path.getsize(iso) < (4 << 30) else sh("sha256sum", iso).split()[0],
-  "git": {"commit": sh("git", "rev-parse", "HEAD"), "dirty": bool(sh("git", "status", "--porcelain")), "branch": sh("git", "rev-parse", "--abbrev-ref", "HEAD")},
+  "git": {"commit": git_state.get("commit"), "dirty": bool(git_state.get("dirty")), "branch": git_state.get("branch")},
   "pins": {s: dict(c.items(s)) for s in ("revisions", "build")},
   "llama_cpp_commit": rev,
   "nvidia_pstated_sha256": open("airootfs/root/sources/nvidia-pstated.sha256").read().strip() if os.path.exists("airootfs/root/sources/nvidia-pstated.sha256") else None,
