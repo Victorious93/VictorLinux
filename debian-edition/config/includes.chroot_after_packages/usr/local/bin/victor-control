@@ -624,13 +624,27 @@ class App(tk.Tk):
         for t, fn in (("Refresh", self.fleet_refresh), ("Start", lambda: self.fleet_do("start")), ("Stop", lambda: self.fleet_do("stop")),
                       ("Pair device...", self.fleet_pair), ("Pause", lambda: self.fleet_dev("pause")), ("Resume", lambda: self.fleet_dev("resume")),
                       ("Disable", lambda: self.fleet_dev("disable")), ("Enable", lambda: self.fleet_dev("enable")), ("Revoke", self.fleet_revoke),
-                      ("Terminal...", self.fleet_terminal), ("Draft message...", self.fleet_draft)):
+                      ("Terminal...", self.fleet_terminal), ("Draft message...", self.fleet_draft),
+                      ("Pin", self.fleet_pin), ("Unpin", self.fleet_unpin)):
             ttk.Button(b, text=t, command=fn).pack(side="left", padx=2)
         self.fl_devs = tk.Listbox(f, height=6, exportselection=False); self.fl_devs.pack(fill="x", pady=2); self._themed.append(self.fl_devs)
-        self.fl_feat = ttk.Label(f, wraplength=840, justify="left", text="Select an enrolled device to see type, capabilities, AI budget and phone features."); self.fl_feat.pack(anchor="w")
+        self.fl_feat = ttk.Label(f, wraplength=840, justify="left", text="Select an enrolled device to see type, capabilities, AI budget, health and phone features."); self.fl_feat.pack(anchor="w")
         self.fl_devs.bind("<<ListboxSelect>>", lambda e: self.fleet_show_features())
         self._fl_features = {}
         self._fl_views = {}
+        place = ttk.Frame(f); place.pack(fill="x", pady=4)
+        ttk.Label(place, text="Placement recommendation (read-only advice; never dispatches a job)").pack(anchor="w")
+        prow = ttk.Frame(place); prow.pack(fill="x", pady=2)
+        ttk.Label(prow, text="Workload").pack(side="left")
+        self.fl_workload = tk.StringVar(value="local_inference")
+        self.fl_workload_box = ttk.Combobox(prow, textvariable=self.fl_workload, values=["local_inference", "automation", "rest", "maintenance"],
+                                            state="readonly", width=18)
+        self.fl_workload_box.pack(side="left", padx=4); self._themed.append(self.fl_workload_box)
+        ttk.Button(prow, text="Recommend", command=self.fleet_recommend).pack(side="left", padx=2)
+        ttk.Button(prow, text="Pin selected", command=self.fleet_pin).pack(side="left", padx=2)
+        ttk.Button(prow, text="Unpin", command=self.fleet_unpin).pack(side="left", padx=2)
+        self.fl_place = ttk.Label(place, wraplength=840, justify="left",
+                                  text="Refresh the fleet to load placement advice. Standalone PC operation is preserved."); self.fl_place.pack(anchor="w")
         b3 = ttk.Frame(f); b3.pack(fill="x", pady=4)
         ttk.Button(b3, text="Cancel selected job", command=self.fleet_cancel_job).pack(side="left", padx=2)
         self.fl_jobs = tk.Listbox(f, height=4, exportselection=False); self.fl_jobs.pack(fill="x", pady=2); self._themed.append(self.fl_jobs)
@@ -704,6 +718,7 @@ class App(tk.Tk):
         self.bg(lambda: self._pc_nodes(action, ip), lambda r: self.out(self.pc_nodes_out, json.dumps(r, indent=2)))
 
     def fleet_refresh(self):
+        workload = self.fl_workload.get() if getattr(self, "fl_workload", None) else "local_inference"
         def get():
             try:
                 view = self._fleet_view()
@@ -730,7 +745,20 @@ class App(tk.Tk):
                 jobs = []
             if not isinstance(plans, list):
                 plans = []
-            return view.build_dashboard(st, jobs=jobs, plans=plans)
+            health = None
+            try:
+                health = ctl("fleet", "health", "--json")
+            except Exception:
+                health = None
+            if isinstance(health, dict) and health.get("error"):
+                health = None
+            dash = view.build_dashboard(st, jobs=jobs, plans=plans, health=health)
+            try:
+                rec = ctl("fleet", "recommend", workload, "--json")
+                dash["placement"] = view.normalize_recommendation(rec, workload=workload)
+            except Exception:
+                dash["placement"] = view.placement_unavailable(fleet_off=False, unavailable=True, workload=workload)
+            return dash
         def done(dash):
             self.fl_devs.delete(0, "end"); self._fl_dev_ids = []; self._fl_features = {}; self._fl_views = {}
             if dash.get("fleet_off") or not dash.get("running"):
@@ -738,6 +766,7 @@ class App(tk.Tk):
                 self.fl_plans.delete(0, "end"); self._fl_plan_ids = []
                 self.fl_approve.config(text="Pending approvals: Fleet off.")
                 self.fl_feat.config(text="Fleet off. This PC is a standalone workstation.")
+                self.fl_place.config(text="Fleet off. This PC is a standalone workstation. Recommendations are read-only advice; no job was dispatched.")
                 try:
                     text = self._fleet_view().debian_status_text(dash)
                 except Exception:
@@ -760,6 +789,8 @@ class App(tk.Tk):
             for p_ in dash.get("plans") or []:
                 self.fl_plans.insert("end", f"{p_['id']}  {p_['state']}  {p_['title']}"); self._fl_plan_ids.append(p_["id"])
             self.out(self.fl_out, view.debian_status_text(dash))
+            rec = dash.get("placement") or view.placement_unavailable(fleet_off=False, workload=self.fl_workload.get())
+            self.fl_place.config(text=view.debian_placement_text(rec))
         self.bg(get, done)
 
     FLEET_FEATURES = (("terminal", "Terminal"), ("shell_oneshot", "One-shot command"), ("messaging_sms", "SMS drafts"), ("messaging_email", "Email drafts"))
@@ -778,12 +809,39 @@ class App(tk.Tk):
             return
         dev_id = self._fl_dev_ids[i[0]]
         view = self._fl_views.get(dev_id) or {}
-        lines = [view.get("node_label") or "Enrolled device", self._fleet_view().debian_device_line(view)]
+        helper = self._fleet_view()
+        lines = [view.get("node_label") or "Enrolled device", helper.debian_device_line(view), helper.debian_health_line(view)]
+        health = view.get("health") or {}
+        if health.get("overheating"):
+            lines.append("WARNING: thermal status overheating. Compute placement will exclude this device.")
+        if health.get("stale") or health.get("expired"):
+            lines.append("Health sample is stale or expired and is not treated as fresh.")
         if view.get("phone_controls"):
             lines.append(self.fleet_feature_text(dev_id))
         else:
             lines.append("Phone terminal and drafts apply only to enrolled Android devices.")
         self.fl_feat.config(text="\n".join(lines))
+
+    def fleet_pin(self):
+        d = self._fl_sel(self.fl_devs, self._fl_dev_ids)
+        if d:
+            self.bg(lambda: ctl("fleet", "pin", d), lambda r: (self.out(self.fl_out, "Pinned %s for placement advice. No job was dispatched." % d), self.fleet_refresh()))
+
+    def fleet_unpin(self):
+        self.bg(lambda: ctl("fleet", "unpin"), lambda r: (self.out(self.fl_out, "Placement pin cleared. No job was dispatched."), self.fleet_refresh()))
+
+    def fleet_recommend(self):
+        workload = self.fl_workload.get() if getattr(self, "fl_workload", None) else "local_inference"
+        def done(r):
+            try:
+                view = self._fleet_view()
+                rec = view.normalize_recommendation(r if isinstance(r, dict) else {"error": str(r)}, workload=workload)
+                text = view.debian_placement_text(rec)
+            except Exception:
+                text = r if isinstance(r, str) else json.dumps(r, indent=2)
+            self.fl_place.config(text=text)
+            self.out(self.fl_out, text)
+        self.bg(lambda: ctl("fleet", "recommend", workload, "--json"), done)
 
     def fleet_terminal(self):
         d = self._fl_sel(self.fl_devs, self._fl_dev_ids)
