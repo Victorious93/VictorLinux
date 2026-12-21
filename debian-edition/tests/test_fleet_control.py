@@ -167,6 +167,70 @@ class DebianFleetControlTests(unittest.TestCase):
         self.assertFalse(cleared["dispatch"])
         self.assertEqual(calls, [["pin", "dev-phone01"], ["unpin"]])
 
+    def test_debian_source_has_local_worker_host_controls(self):
+        text = CONTROL.read_text()
+        for needle in ("Approve this host", "Revoke this host", "Stop local worker service",
+                       "fleet_approve_host", "fleet_revoke_host", "fleet_stop_local_worker",
+                       "askyesno(\"Approve this host\"", "askyesno(\"Revoke this host\"",
+                       "askyesno(\"Stop local worker service\"", "victor-linux-worker",
+                       "health", "--json", "never starts automatically"):
+            self.assertIn(needle, text, needle)
+        self.assertNotIn("systemctl --user enable", text)
+        self.assertNotIn("systemctl --user start", text)
+        palette = load_control().PALETTES["dark"]
+        self.assertEqual(palette["bg"], "#0b0f1a")
+        self.assertEqual(palette["accent"], "#00e5ff")
+        self.assertEqual(palette["accent2"], "#ff2bd6")
+
+    def test_debian_local_worker_rendering_states(self):
+        unapproved = cv.normalize_local_worker_health({
+            "enrolled": True, "device_id": "device-local-1", "revoked": False,
+            "coordinator_pin_present": True, "host_approval": "unapproved", "policy": None,
+        }, service="inactive")
+        text = cv.debian_local_worker_text(unapproved)
+        self.assertIn("host approval: unapproved", text)
+        self.assertIn("host-approval.json: missing", text)
+        self.assertIn("user service: inactive", text)
+        mismatch = cv.debian_local_worker_text(cv.normalize_local_worker_health({
+            "enrolled": True, "device_id": "device-local-1", "host_approval": "mismatch",
+            "policy": {"workspace": None, "model_port": None, "model": None, "model_key_file": None,
+                       "accept_inputs": False, "accept_outputs": False, "ai_budget_cap_mib": None},
+        }, service="unavailable"))
+        self.assertIn("host approval: mismatch", mismatch)
+        self.assertIn("policy digest:", mismatch)
+        standalone = cv.debian_local_worker_text(cv.local_worker_standalone(installed=False))
+        self.assertIn("not installed", standalone)
+        self.assertIn("standalone workstation", standalone)
+
+    def test_debian_local_worker_actions_need_confirmation(self):
+        calls = []
+
+        def worker(args):
+            calls.append(list(args))
+            return {"message": "Host approved for this machine and the enrolled worker state."}
+
+        refused = cv.owner_approve_host(worker, {"confirm": False})
+        self.assertIn("confirmation", refused["error"])
+        self.assertEqual(calls, [])
+        approved = cv.owner_approve_host(worker, {"confirm": True})
+        self.assertTrue(approved["ok"])
+        self.assertFalse(approved["auto_start"])
+        self.assertEqual(calls, [["approve-host"]])
+        stop = cv.owner_stop_local_worker(
+            lambda: {"unavailable": True, "error": "Failed to connect to bus: No medium found"},
+            {"confirm": True},
+        )
+        self.assertFalse(stop["ok"])
+        self.assertIn("systemd user manager is unavailable", stop["error"])
+
+    def test_debian_helpers_do_not_enable_or_start_service(self):
+        mod = load_control()
+        code, _out, err = mod.systemctl_user("--user", "start", "victor-linux-worker.service")
+        self.assertEqual(code, 2)
+        self.assertIn("refusing to enable or start", err)
+        code, _out, err = mod.systemctl_user("--user", "enable", "victor-linux-worker.service")
+        self.assertEqual(code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
