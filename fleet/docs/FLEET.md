@@ -23,7 +23,7 @@ See [CLIENT_API.md](CLIENT_API.md) for the separate owner-issued client credenti
 
 ## Linux PC worker
 
-The [Linux worker](LINUX_WORKER.md) joins the existing coordinator through the same protocol, with opt-in read-only operations, persistent attempt tracking and pinned TLS. The existing device quota includes both Linux and Android workers. Distributed AI inference and build execution are not yet supported by this worker.
+The [Linux worker](LINUX_WORKER.md) joins the existing coordinator through the same protocol, with opt-in read-only operations, persistent attempt tracking and pinned TLS. The existing device quota includes both Linux and Android workers. Local `inference.run` is opt-in. Allowlisted `dev.run` jobs stay off until the owner starts the worker with `--allow-dev-jobs` and `--dev-workspace`, and each job still needs a local owner decision. There is no arbitrary remote shell.
 
 ## Run it
 
