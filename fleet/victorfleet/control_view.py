@@ -4,11 +4,16 @@ This module does not start a coordinator, open a listener, or talk to the networ
 Callers pass the existing `victor-fleet status/jobs/plans` payloads (and optional
 Mesh discovery rows). Hardware estimates are labelled as estimates, never as
 verified inference capacity.
+
+Local Linux worker host-approval helpers never auto-approve or auto-start a
+worker. Callers supply the `victor-linux-worker` and `systemctl --user` results.
 """
 from __future__ import annotations
 
 import copy
 import re
+
+from . import linux_host
 
 NODE_LINUX = "linux_worker"
 NODE_ANDROID = "android_device"
@@ -904,3 +909,338 @@ def attach_dashboard(status, jobs=None, plans=None, mesh_peers=None, health=None
         payload["plans"] = list(plans or [])
         payload["jobs"] = list(jobs or [])
     return redact_secrets(payload)
+
+
+LOCAL_WORKER_SERVICE = "victor-linux-worker.service"
+HOST_APPROVAL_STATES = ("approved", "unapproved", "mismatch", "unenrolled", "missing")
+SERVICE_STATES = ("active", "inactive", "unavailable")
+MACHINE_ID_RE = re.compile(r"\b[0-9a-f]{32}\b", re.I)
+SYSTEMD_ABSENT_MARKERS = (
+    "failed to connect to bus",
+    "no medium found",
+    "system has not been booted with systemd",
+    "failed to get d-bus connection",
+    "dbus_session_bus_address",
+    "xdg_runtime_dir",
+)
+LOCAL_WORKER_NOT_INSTALLED = (
+    "Local Linux worker is not installed. This PC is a standalone workstation."
+)
+LOCAL_WORKER_NOT_ENROLLED = (
+    "Local Linux worker is installed but not enrolled. This PC can stay a standalone workstation."
+)
+LOCAL_WORKER_NO_STORAGE = (
+    "Local Linux worker needs persistent writable storage. This session can stay a standalone workstation."
+)
+LOCAL_WORKER_SYSTEMD_UNAVAILABLE = (
+    "The systemd user manager is unavailable on this session. "
+    "The local worker service cannot be queried or stopped here."
+)
+APPROVE_HOST_CONFIRM = (
+    "Approve this host for the local Linux worker? This records owner approval for this machine. "
+    "It does not start or enable the worker service."
+)
+REVOKE_HOST_CONFIRM = (
+    "Revoke this host's Linux worker approval? The opt-in user service will refuse to start "
+    "until this machine is approved again. This does not start the worker."
+)
+STOP_WORKER_CONFIRM = (
+    "Stop the local victor-linux-worker user service? This does not enable or start the worker."
+)
+
+
+def sanitize_local_worker_text(text):
+    """Drop secret-like values and raw machine-id strings from owner-facing text."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = MACHINE_ID_RE.sub("[redacted]", text)
+    cleaned = re.sub(
+        r"(?i)(pairing[_-]?secret|credential|token|password|private[_-]?key)\s*[:=]\s*\S+",
+        r"\1=[redacted]",
+        cleaned,
+    )
+    return cleaned.strip()
+
+
+def policy_digest_for(policy):
+    if not isinstance(policy, dict):
+        return None
+    try:
+        return linux_host.policy_digest(policy)
+    except (TypeError, ValueError):
+        return None
+
+
+def policy_summary(policy):
+    """Owner-facing policy summary. Paths only; never key-file contents."""
+    if not isinstance(policy, dict):
+        return None
+    summary = {
+        "workspace": policy.get("workspace"),
+        "model_port": policy.get("model_port"),
+        "model": policy.get("model"),
+        "model_key_file": policy.get("model_key_file"),
+        "accept_inputs": bool(policy.get("accept_inputs")),
+        "accept_outputs": bool(policy.get("accept_outputs")),
+        "ai_budget_cap_mib": policy.get("ai_budget_cap_mib"),
+    }
+    if policy.get("ai_budget_mb") is not None:
+        summary["ai_budget_mb"] = policy.get("ai_budget_mb")
+    if policy.get("require_inference_approval"):
+        summary["require_inference_approval"] = True
+    if policy.get("allow_dev_jobs"):
+        summary["allow_dev_jobs"] = True
+        summary["dev_workspace"] = policy.get("dev_workspace")
+        summary["allow_unsandboxed_local"] = bool(policy.get("allow_unsandboxed_local"))
+    return redact_secrets(summary)
+
+
+def classify_user_service(returncode, stdout="", stderr=""):
+    """Map `systemctl --user is-active` to active, inactive, or unavailable."""
+    text = ("%s\n%s" % (stdout or "", stderr or "")).strip().lower()
+    if any(marker in text for marker in SYSTEMD_ABSENT_MARKERS):
+        return "unavailable"
+    state = (stdout or "").strip().lower()
+    if state == "active":
+        return "active"
+    if state in ("inactive", "failed", "activating", "deactivating", "reloading", "unknown"):
+        return "inactive"
+    if returncode in (0, 3, 4):
+        return "inactive"
+    return "unavailable"
+
+
+def local_worker_standalone(*, installed=False, enrolled=False, reason=None, service="unavailable"):
+    message = reason or (LOCAL_WORKER_NOT_INSTALLED if not installed else LOCAL_WORKER_NOT_ENROLLED)
+    service = service if service in SERVICE_STATES else "unavailable"
+    return redact_secrets({
+        "standalone": True,
+        "installed": bool(installed),
+        "enrolled": bool(enrolled),
+        "revoked": False,
+        "host_approval": "unenrolled" if installed else "missing",
+        "host_approval_file": "missing",
+        "service": service,
+        "service_unit": LOCAL_WORKER_SERVICE,
+        "policy": None,
+        "policy_digest": None,
+        "policy_summary": None,
+        "coordinator_pin_present": False,
+        "device_id": None,
+        "message": message,
+        "can_approve": False,
+        "can_revoke": False,
+        "can_stop": service == "active",
+        "auto_start": False,
+        "auto_approve": False,
+    })
+
+
+def normalize_local_worker_health(health, service="unavailable", installed=True):
+    """Build the Control Center local-worker view from `health --json` plus service state."""
+    service = service if service in SERVICE_STATES else "unavailable"
+    if not installed:
+        return local_worker_standalone(installed=False, service=service)
+    if not isinstance(health, dict) or health.get("error"):
+        err = sanitize_local_worker_text(str((health or {}).get("error") or "health unavailable"))
+        lowered = err.lower()
+        if "not installed" in lowered or "no such file" in lowered or "unavailable" in lowered:
+            return local_worker_standalone(installed=False, service=service, reason=LOCAL_WORKER_NOT_INSTALLED)
+        if "persistent" in lowered or "storage" in lowered:
+            return local_worker_standalone(installed=True, service=service, reason=LOCAL_WORKER_NO_STORAGE)
+        return local_worker_standalone(installed=True, service=service, reason=err or LOCAL_WORKER_NOT_ENROLLED)
+    enrolled = health.get("enrolled") is True
+    revoked = health.get("revoked") is True
+    approval = health.get("host_approval") if health.get("host_approval") in HOST_APPROVAL_STATES else (
+        "unenrolled" if not enrolled else "unapproved"
+    )
+    if approval == "unapproved":
+        file_state = "missing"
+    elif approval in ("approved", "mismatch"):
+        file_state = "present"
+    else:
+        file_state = "missing"
+    policy = health.get("policy") if isinstance(health.get("policy"), dict) else None
+    digest = policy_digest_for(policy)
+    standalone = (not enrolled) or revoked
+    if standalone:
+        message = LOCAL_WORKER_NOT_ENROLLED if not revoked else (
+            "Local Linux worker enrollment is revoked. This PC can stay a standalone workstation."
+        )
+    elif approval == "approved":
+        message = "Local Linux worker is enrolled and this machine is approved."
+    elif approval == "mismatch":
+        message = "Host approval does not match this machine or the owner-approved policy."
+    elif approval == "unapproved":
+        message = "Local Linux worker is enrolled. Host approval is missing for this machine."
+    else:
+        message = LOCAL_WORKER_NOT_ENROLLED
+    view = {
+        "standalone": standalone,
+        "installed": True,
+        "enrolled": enrolled,
+        "revoked": revoked,
+        "host_approval": approval,
+        "host_approval_file": file_state,
+        "service": service,
+        "service_unit": LOCAL_WORKER_SERVICE,
+        "policy": policy_summary(policy),
+        "policy_digest": digest,
+        "policy_summary": policy_summary(policy),
+        "coordinator_pin_present": health.get("coordinator_pin_present") is True,
+        "device_id": health.get("device_id") if enrolled else None,
+        "message": message,
+        "can_approve": enrolled and not revoked,
+        "can_revoke": bool(installed),
+        "can_stop": service == "active",
+        "auto_start": False,
+        "auto_approve": False,
+    }
+    if service == "unavailable":
+        view["service_message"] = LOCAL_WORKER_SYSTEMD_UNAVAILABLE
+    return redact_secrets(view)
+
+
+def fetch_local_worker_status(worker_call, service_query):
+    """Read local worker health and user-service state. Never starts or approves."""
+    service = "unavailable"
+    try:
+        service = service_query()
+    except Exception:
+        service = "unavailable"
+    if service not in SERVICE_STATES:
+        service = "unavailable"
+    try:
+        health = worker_call(["health", "--json"])
+    except FileNotFoundError:
+        return local_worker_standalone(installed=False, service=service)
+    except Exception as exc:
+        return local_worker_standalone(
+            installed=True, service=service,
+            reason=sanitize_local_worker_text(str(exc)) or LOCAL_WORKER_NOT_ENROLLED,
+        )
+    if isinstance(health, dict) and health.get("missing"):
+        return local_worker_standalone(installed=False, service=service)
+    return normalize_local_worker_health(health, service=service, installed=True)
+
+
+def require_owner_confirm(body, action):
+    body = body if isinstance(body, dict) else {}
+    if body.get("confirm") is True:
+        return None
+    return {"error": "%s requires explicit confirmation" % action, "ok": False, "auto_start": False}
+
+
+def owner_approve_host(worker_call, body=None):
+    """Record host approval only after explicit owner confirmation. Never starts the worker."""
+    refused = require_owner_confirm(body, "approve-host")
+    if refused:
+        return refused
+    try:
+        result = worker_call(["approve-host"])
+    except FileNotFoundError:
+        return {"error": LOCAL_WORKER_NOT_INSTALLED, "ok": False, "standalone": True, "auto_start": False}
+    except Exception as exc:
+        return {"error": sanitize_local_worker_text(str(exc)) or "approve-host failed", "ok": False, "auto_start": False}
+    if isinstance(result, dict) and result.get("error"):
+        out = dict(result)
+        out["error"] = sanitize_local_worker_text(str(out["error"]))
+        out["ok"] = False
+        out["auto_start"] = False
+        return redact_secrets(out)
+    message = "Host approved for this machine. The worker service was not started."
+    if isinstance(result, dict) and result.get("message"):
+        message = sanitize_local_worker_text(str(result["message"])) or message
+    elif isinstance(result, str) and result.strip():
+        message = sanitize_local_worker_text(result)
+    return {"ok": True, "message": message, "auto_start": False, "auto_approve": False}
+
+
+def owner_revoke_host(worker_call, body=None):
+    """Remove host approval only after explicit owner confirmation. Never starts the worker."""
+    refused = require_owner_confirm(body, "revoke-host")
+    if refused:
+        return refused
+    try:
+        result = worker_call(["revoke-host"])
+    except FileNotFoundError:
+        return {"error": LOCAL_WORKER_NOT_INSTALLED, "ok": False, "standalone": True, "auto_start": False}
+    except Exception as exc:
+        return {"error": sanitize_local_worker_text(str(exc)) or "revoke-host failed", "ok": False, "auto_start": False}
+    if isinstance(result, dict) and result.get("error"):
+        out = dict(result)
+        out["error"] = sanitize_local_worker_text(str(out["error"]))
+        out["ok"] = False
+        out["auto_start"] = False
+        return redact_secrets(out)
+    message = "Host approval revoked. The worker service was not started."
+    if isinstance(result, dict) and result.get("message"):
+        message = sanitize_local_worker_text(str(result["message"])) or message
+    elif isinstance(result, str) and result.strip():
+        message = sanitize_local_worker_text(result)
+    return {"ok": True, "message": message, "auto_start": False}
+
+
+def owner_stop_local_worker(stop_call, body=None):
+    """Stop the opt-in user service after confirmation. Never enables or starts it."""
+    refused = require_owner_confirm(body, "stop")
+    if refused:
+        return refused
+    try:
+        result = stop_call()
+    except Exception as exc:
+        text = sanitize_local_worker_text(str(exc))
+        if any(marker in text.lower() for marker in SYSTEMD_ABSENT_MARKERS):
+            return {"error": LOCAL_WORKER_SYSTEMD_UNAVAILABLE, "ok": False, "service": "unavailable", "auto_start": False}
+        return {"error": text or LOCAL_WORKER_SYSTEMD_UNAVAILABLE, "ok": False, "auto_start": False}
+    if isinstance(result, dict):
+        if result.get("service") == "unavailable" or result.get("unavailable"):
+            return {
+                "error": LOCAL_WORKER_SYSTEMD_UNAVAILABLE, "ok": False,
+                "service": "unavailable", "auto_start": False,
+            }
+        if result.get("error"):
+            err = sanitize_local_worker_text(str(result["error"]))
+            if any(marker in err.lower() for marker in SYSTEMD_ABSENT_MARKERS):
+                err = LOCAL_WORKER_SYSTEMD_UNAVAILABLE
+            return {"error": err, "ok": False, "service": result.get("service") or "unavailable", "auto_start": False}
+        return {
+            "ok": True,
+            "message": result.get("message") or "Local Linux worker service stopped. It was not enabled or started.",
+            "service": result.get("service") or "inactive",
+            "auto_start": False,
+        }
+    return {"ok": True, "message": "Local Linux worker service stopped. It was not enabled or started.",
+            "service": "inactive", "auto_start": False}
+
+
+def debian_local_worker_text(status):
+    status = status if isinstance(status, dict) else local_worker_standalone()
+    lines = [
+        "Local Linux worker",
+        status.get("message") or LOCAL_WORKER_NOT_INSTALLED,
+        "enrolled: %s" % ("yes" if status.get("enrolled") else "no"),
+        "host approval: %s" % (status.get("host_approval") or "missing"),
+        "host-approval.json: %s" % (status.get("host_approval_file") or "missing"),
+        "user service: %s" % (status.get("service") or "unavailable"),
+    ]
+    if status.get("policy_digest"):
+        lines.append("policy digest: %s" % status["policy_digest"])
+    summary = status.get("policy_summary") or status.get("policy")
+    if isinstance(summary, dict):
+        bits = []
+        if summary.get("workspace"):
+            bits.append("workspace " + str(summary["workspace"]))
+        if summary.get("model"):
+            bits.append("model " + str(summary["model"]))
+        if summary.get("accept_inputs"):
+            bits.append("accept-inputs")
+        if summary.get("accept_outputs"):
+            bits.append("accept-outputs")
+        lines.append("policy: " + (", ".join(bits) if bits else "default read-only"))
+    elif status.get("enrolled"):
+        lines.append("policy: none recorded")
+    if status.get("service_message"):
+        lines.append(status["service_message"])
+    lines.append("Approve, revoke and stop need explicit owner confirmation. Nothing starts automatically.")
+    return "\n".join(lines)

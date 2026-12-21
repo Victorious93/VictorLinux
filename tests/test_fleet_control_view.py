@@ -292,3 +292,73 @@ def test_pin_unpin_cli_helpers_validate_device_ids():
         raise AssertionError("expected invalid id to fail")
     except ValueError:
         pass
+
+
+POLICY = {
+    "workspace": None, "model_port": None, "model": None, "model_key_file": None,
+    "accept_inputs": False, "accept_outputs": False, "ai_budget_cap_mib": None,
+}
+
+
+def test_local_worker_health_states_and_secret_redaction():
+    unapproved = cv.normalize_local_worker_health({
+        "enrolled": True, "device_id": "device-local-1", "revoked": False,
+        "coordinator_pin_present": True, "host_approval": "unapproved", "policy": None,
+        "credential": "nope", "token": "zzz",
+    }, service="inactive")
+    assert unapproved["host_approval"] == "unapproved"
+    assert unapproved["host_approval_file"] == "missing"
+    assert unapproved["service"] == "inactive"
+    blob = json.dumps(unapproved)
+    assert "nope" not in blob and "zzz" not in blob
+    mismatch = cv.normalize_local_worker_health({
+        "enrolled": True, "device_id": "device-local-1", "revoked": False,
+        "coordinator_pin_present": True, "host_approval": "mismatch", "policy": POLICY,
+    }, service="active")
+    assert mismatch["host_approval"] == "mismatch"
+    assert mismatch["policy_digest"]
+    missing = cv.normalize_local_worker_health({
+        "enrolled": False, "revoked": False, "host_approval": "unenrolled",
+    }, service="unavailable")
+    assert missing["standalone"] is True
+    assert "standalone" in missing["message"].lower()
+    absent = cv.normalize_local_worker_health({"error": "victor-linux-worker is not installed", "missing": True})
+    assert absent["installed"] is False
+    assert "not installed" in absent["message"]
+
+
+def test_systemd_absent_is_unavailable_not_an_error_dump():
+    assert cv.classify_user_service(1, "", "Failed to connect to bus: No medium found") == "unavailable"
+    assert cv.classify_user_service(3, "inactive\n", "") == "inactive"
+    assert cv.classify_user_service(0, "active\n", "") == "active"
+
+
+def test_local_worker_actions_require_confirmation_and_never_autostart():
+    calls = []
+
+    def worker(args):
+        calls.append(list(args))
+        return {"message": "ok"}
+
+    refused = cv.owner_approve_host(worker, {})
+    assert "confirmation" in refused["error"]
+    assert calls == []
+    approved = cv.owner_approve_host(worker, {"confirm": True})
+    assert approved["ok"] is True and approved["auto_start"] is False
+    revoked = cv.owner_revoke_host(worker, {"confirm": True})
+    assert revoked["ok"] is True
+    stop_refused = cv.owner_stop_local_worker(lambda: {"ok": True}, {})
+    assert "confirmation" in stop_refused["error"]
+    stopped = cv.owner_stop_local_worker(
+        lambda: {"error": "Failed to connect to bus: No medium found", "unavailable": True},
+        {"confirm": True},
+    )
+    assert stopped["ok"] is False
+    assert "systemd user manager is unavailable" in stopped["error"]
+    assert calls == [["approve-host"], ["revoke-host"]]
+
+
+def test_machine_id_is_redacted_from_local_worker_text():
+    text = cv.sanitize_local_worker_text("machine aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa token=secret-value")
+    assert "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" not in text
+    assert "secret-value" not in text
