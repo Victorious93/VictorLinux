@@ -218,7 +218,11 @@ class Journal:
                                    "AND status IN ('done','abandoned','cancelled')").fetchall()
             old = []
             for r in rows:
-                lease = json.loads(r["assignment"]).get("lease_expires_ms")
+                try:
+                    lease = json.loads(r["assignment"]).get("lease_expires_ms")
+                except (ValueError, AttributeError):
+                    # A damaged row is kept for the owner to inspect; it must not stop the worker starting.
+                    continue
                 if type(lease) is int and lease < now_ms - RETAIN_MS:
                     old.append((r["job"], r["n"]))
             self.db.executemany("DELETE FROM attempts WHERE job=? AND n=?", old)
