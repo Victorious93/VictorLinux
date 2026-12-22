@@ -14,6 +14,8 @@ victor-linux-worker health
 victor-linux-worker run
 ```
 
+If the coordinator already has its maximum number of paired devices (4 by default), enrollment stops with "The fleet is full" and stores nothing. The pairing secret is not used up: revoke a device you no longer use with `victor-fleet revoke`, then run the same `enroll` command again. Other refusals name the protocol error code, for example `HTTP 413 (too_large)`.
+
 Replace the example IP, port and fingerprint with the primary PC's actual values. Paste the short-lived pairing secret at the hidden prompt. Only explicit private IP addresses are accepted. The worker uses a new EC key and the existing proof-of-possession protocol; it verifies the full certificate SHA-256 pin before sending the secret or bearer credential. A certificate change stops the worker; don't bypass it. The private journal lives under the resolved persistent fleet directory in `linux-worker/`, with mode 0700 and private credential files. The coordinator's existing paired-device quota counts Linux and Android devices together.
 
 3. For the optional file checksum operation, stop and restart the worker with `victor-linux-worker run --workspace /path/to/dedicated/workspace`. Only explicitly selected trusted workspace contents may be hashed. Use a workspace containing no secrets, not a shared writable directory or a mount containing other users' data. Scope is not a full OS sandbox, and no shell executor is offered. The default session grants no file access.
