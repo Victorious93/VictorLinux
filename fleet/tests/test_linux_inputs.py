@@ -128,6 +128,40 @@ class InputFetchTests(Base):
         self.assertEqual(raised.exception.errno, errno.ENOSPC)
         self.assert_nothing_staged()
 
+    def test_coordinator_errors_are_classified_and_leave_nothing(self):
+        """5xx is retryable; any other non-200 answer means the input must not be used. Nothing is staged either way."""
+        real = lw.Transport.connection
+        for status, error, message in ((500, lw.ConnectionLost, "unavailable"), (503, lw.ConnectionLost, "unavailable"),
+                                       (404, lw.WorkerError, "HTTP 404"), (302, lw.WorkerError, "HTTP 302")):
+            def forced(transport, status=status):
+                c = real(transport)
+                original = c.getresponse
+
+                def getresponse():
+                    response = original()
+                    response.status = status
+                    return response
+                c.getresponse = getresponse
+                return c
+            with self.subTest(status), patch.object(lw.Transport, "connection", forced):
+                with self.assertRaisesRegex(error, message):
+                    inputs.fetch_input(self.transport(), self.ref, self.staging)
+                self.assert_nothing_staged()
+
+    def test_unknown_artifact_id_is_refused_by_the_coordinator(self):
+        with self.assertRaises(lw.WorkerError):
+            inputs.fetch_input(self.transport(), dict(self.ref, artifact_id="a" * 32), self.staging)
+        self.assert_nothing_staged()
+
+    def test_an_already_staged_name_is_refused_and_left_untouched(self):
+        self.staging.mkdir(mode=0o700)
+        existing = self.staging / self.ref["name"]
+        existing.write_bytes(b"older copy")
+        with self.assertRaisesRegex(lw.WorkerError, "already staged"):
+            inputs.fetch_input(self.transport(), self.ref, self.staging)
+        self.assertEqual(existing.read_bytes(), b"older copy")
+        self.assertEqual(os.listdir(self.staging), [self.ref["name"]])
+
     def test_unsafe_references_are_refused_before_any_connection(self):
         with patch.object(lw.Transport, "connection") as connection:
             for change in ({"name": "../x"}, {"name": ".."}, {"name": "a/b"}, {"artifact_id": "../status"},
