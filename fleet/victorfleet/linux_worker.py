@@ -23,7 +23,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 from . import dev_jobs, linux_host, linux_resources, local_inference, node, persistence
-from .protocol import envelope, validate_envelope, ID_RE, ProtocolError
+from .protocol import envelope, validate_envelope, ERROR_CODES, ID_RE, ProtocolError
 
 OPS = ("linux.hardware", "linux.hash_text", "linux.hash_file")
 # Same name, arguments and result shape as the Android worker (droidcommand-AI FleetInferenceOperation).
@@ -55,6 +55,26 @@ PRIVATE = tuple(ipaddress.ip_network(x) for x in
 
 class WorkerError(RuntimeError):
     pass
+
+class CoordinatorRefused(WorkerError):
+    """The coordinator answered with a non-200 status. `code` is a known protocol error code, or None."""
+
+    def __init__(self, status, code=None):
+        self.status, self.code = status, code
+        super().__init__("Coordinator rejected request: HTTP " + str(status) + (f" ({code})" if code else ""))
+
+
+MAX_ERROR_BODY = 4096
+
+
+def refusal_code(raw):
+    """The protocol error code in a refusal body, only if it is one this protocol defines; free text is never echoed."""
+    try:
+        code = json.loads(raw).get("error", {}).get("code")
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return code if isinstance(code, str) and code in ERROR_CODES else None
+
 
 class ConnectionLost(WorkerError):
     pass
@@ -150,7 +170,7 @@ class Transport:
             if response.status >= 500:
                 raise ConnectionLost("Coordinator unavailable")
             if response.status != 200:
-                raise WorkerError("Coordinator rejected request: HTTP " + str(response.status))
+                raise CoordinatorRefused(response.status, refusal_code(response.read(MAX_ERROR_BODY)))
             raw = response.read(MAX_RESPONSE + 1)
             if len(raw) > MAX_RESPONSE:
                 raise WorkerError("Coordinator response too large")
@@ -576,7 +596,14 @@ def enroll(j, url, pin, name, secret):
     request = envelope("enroll_request", "unenrolled", "coordinator", {
         "device_name": name, "public_key_pem": pub, "pairing_proof": secret,
         "signature_b64": base64.b64encode(sig).decode(), "nonce": nonce})
-    response = validate_envelope(transport.request("/v1/enroll", request), expect_sender="coordinator")
+    try:
+        reply = transport.request("/v1/enroll", request)
+    except CoordinatorRefused as e:
+        if e.code == "quota_exceeded":
+            raise WorkerError("The fleet is full: the coordinator already has its maximum number of paired devices. "
+                              "Revoke a device you no longer use, then enroll again (the pairing secret was not used up).") from e
+        raise
+    response = validate_envelope(reply, expect_sender="coordinator")
     p = response["payload"]
     if (response["type"] != "enroll_response" or response.get("in_reply_to") != request["msg_id"]
             or response["target"] != p.get("device_id") or not ID_RE.fullmatch(p.get("device_id", ""))
