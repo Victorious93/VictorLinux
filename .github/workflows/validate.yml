@@ -110,6 +110,7 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker_budget_e2e.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_fleet_mixed.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_android_mixed.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_linux_to_phone_handoff.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_health_placement.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_control_view.py' -v
           python3 -m py_compile debian-edition/config/includes.chroot_after_packages/usr/local/bin/victor-control
