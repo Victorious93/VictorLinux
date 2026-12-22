@@ -80,6 +80,16 @@ class LinuxJournalTests(unittest.TestCase):
         left = {r["job"] for r in self.j.db.execute("SELECT job FROM attempts")}
         self.assertEqual(left, {"open-pending", "open-ready", "open-result", "recent", "marker"})
 
+    def test_prune_keeps_a_damaged_assignment_row_and_still_prunes_the_rest(self):
+        now = 10 * lw.RETAIN_MS
+        self.add("old", "done", 1)
+        for job, body in (("bad-json", "{not json"), ("bad-list", "[]"), ("bad-null", "null")):
+            with self.j.db:
+                self.j.db.execute("INSERT INTO attempts VALUES(?,?,?,?)", (job, 1, "done", body))
+        self.assertEqual(self.j.prune(now), 1)
+        left = {r["job"] for r in self.j.db.execute("SELECT job FROM attempts")}
+        self.assertEqual(left, {"bad-json", "bad-list", "bad-null"})
+
     def test_missing_workspace_records_one_redacted_failure_without_replay(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
