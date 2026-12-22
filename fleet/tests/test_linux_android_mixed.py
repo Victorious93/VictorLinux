@@ -167,6 +167,40 @@ class LinuxAndAndroidInference(Base):
         st, _ = self.phone.exchange()
         self.assertNotEqual(st, 200)  # a revoked credential is refused
 
+    def test_full_fleet_refuses_a_second_linux_worker_plainly_and_the_secret_works_after_a_revoke(self):
+        extras = [self.worker(f"phone{i}") for i in (2, 3)]  # PC + 3 phones = the default limit of 4 devices
+        secret = self.svc.pairing_payload()["pairing_secret"]
+        url = f"https://127.0.0.1:{self.svc.port}"
+        j = lw.Journal(Path(self.dir) / "pc2")
+        self.addCleanup(j.close)
+        with self.assertRaises(lw.WorkerError) as refused:
+            lw.enroll(j, url, self.svc.fingerprint, "pc2", secret)
+        self.assertIn("The fleet is full", str(refused.exception))
+        self.assertIsInstance(refused.exception.__cause__, lw.CoordinatorRefused)
+        self.assertEqual(refused.exception.__cause__.code, "quota_exceeded")
+        self.assertFalse(j.identity())  # nothing half-enrolled is kept
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) c FROM devices WHERE state='paired'")["c"], 4)
+        self.cycle_pc()  # the devices already paired keep working
+        self.coord.revoke_device(extras[0].device_id)
+        device = lw.enroll(j, url, self.svc.fingerprint, "pc2", secret)  # same secret, now there is room
+        pc2 = lw.Worker(j, lw.Transport(url, self.svc.fingerprint, j.identity()["credential"]), device, model=Model())
+        with patch.object(lr, "read_meminfo", lambda: {"MemTotal": 16 * GIB, "MemAvailable": 8 * GIB}):
+            pc2.cycle()
+        busy = self.submit(1, PC_MODEL)
+        self.tick()
+        second = self.submit(1, PC_MODEL)
+        self.tick()
+        self.assertEqual({self.device_of(busy), self.device_of(second)}, {self.pc.device, device})
+
+    def test_refusal_codes_are_read_only_from_the_protocol_list(self):
+        self.assertEqual(lw.refusal_code(b'{"error":{"code":"quota_exceeded","message":"x"}}'), "quota_exceeded")
+        self.assertIsNone(lw.refusal_code(b'{"error":{"code":"please run rm -rf"}}'))
+        self.assertIsNone(lw.refusal_code(b"not json"))
+        self.assertIsNone(lw.refusal_code(b'["error"]'))
+        self.assertIsNone(lw.refusal_code(b'{"error":"quota_exceeded"}'))
+        self.assertEqual(str(lw.CoordinatorRefused(404)), "Coordinator rejected request: HTTP 404")
+        self.assertEqual(str(lw.CoordinatorRefused(413, "too_large")), "Coordinator rejected request: HTTP 413 (too_large)")
+
 
 if __name__ == "__main__":
     unittest.main()
