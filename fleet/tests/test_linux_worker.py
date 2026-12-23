@@ -1304,6 +1304,27 @@ class LinuxIntegration(unittest.TestCase):
         cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
         self.assertEqual(len(cancelled), 1)
 
+    def test_revocation_after_assignment_is_journaled_never_runs_the_job(self):
+        """The owner revokes the device after the worker journaled an assignment but before it ran.
+        The coordinator rejects the credential on the next cycle, the job never executes and no result exists."""
+        worker = self.worker("revoke-before-run")
+        worker.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{
+            "key": "hash", "op": "linux.hash_text", "args": {"text": "synthetic"},
+            "device": worker.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        worker.cycle()  # assignment journaled, ACK queued; the job has not run yet
+        self.assertEqual(worker.j.db.execute("SELECT status FROM attempts").fetchone()[0], "pending")
+        self.svc.coord.revoke_device(worker.device)
+        with patch.object(lw, "execute") as execute:
+            with self.assertRaisesRegex(lw.WorkerError, "rejected enrollment or device credential"):
+                worker.cycle()
+            execute.assert_not_called()
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertIsNone(worker.j.db.execute(
+            "SELECT 1 FROM attempts WHERE status IN ('result','done')").fetchone())
+
 class FakeConnection:
     """Stands in for HTTPSConnection: a fixed peer certificate and one scripted response."""
     def __init__(self, cert=b"cert", status=200, body=b"{}", fail=None):
