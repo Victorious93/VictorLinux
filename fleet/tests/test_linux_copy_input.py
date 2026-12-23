@@ -113,6 +113,28 @@ class CopyInputTests(Base):
         self.tick()
         self.assertEqual(self.job(pid, "consume")["state"], "failed")
 
+    def test_an_input_that_fails_its_checksum_fails_the_job_without_an_upload_or_retry(self):
+        pid = self.submit({})
+        real = inputs.fetch_input
+
+        def tampered(transport, ref, directory, *a, **k):
+            return real(transport, dict(ref, sha256="0" * 64), directory, *a, **k)
+
+        with patch.object(inputs, "fetch_input", side_effect=tampered) as fetch, \
+                patch.object(outputs, "upload_output") as up:
+            self.linux.cycle()  # a non-retryable WorkerError becomes a failed attempt, not an exception
+            self.assertEqual(fetch.call_count, 1)
+            up.assert_not_called()
+        queued = [json.loads(r["body"])["type"] for r in self.j.db.execute("SELECT body FROM outgoing")]
+        self.assertIn("fail", queued)
+        self.assertNotIn("complete", queued)
+        self.assertFalse((self.j.path / "input-staging").exists())
+        self.linux.exchange()
+        self.tick()
+        job = self.job(pid, "consume")
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(self.stored(job["id"]), [])
+
     def test_cancel_after_download_stops_upload_and_clears_staging(self):
         pid = self.submit({})
         job_id = self.job(pid, "consume")["id"]
