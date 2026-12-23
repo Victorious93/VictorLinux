@@ -113,6 +113,28 @@ class CopyInputTests(Base):
         self.tick()
         self.assertEqual(self.job(pid, "consume")["state"], "failed")
 
+    def test_a_full_artifact_store_fails_the_job_after_bounded_tries_and_stores_no_copy(self):
+        pid = self.submit({})
+        # The producer's file already fills the store; there is room for 10 more bytes only.
+        self.svc.cfg["artifact_quota_bytes"] = len(DATA) + 10
+        with patch.object(outputs, "upload_output", wraps=outputs.upload_output) as up:
+            for _ in range(lw.MAX_UPLOAD_TRIES * 2):
+                try:
+                    self.linux.cycle()
+                except lw.ConnectionLost:
+                    continue
+                break
+            self.assertLessEqual(up.call_count, lw.MAX_UPLOAD_TRIES)
+        queued = [json.loads(r["body"])["type"] for r in self.j.db.execute("SELECT body FROM outgoing")]
+        self.assertIn("fail", queued)
+        self.assertNotIn("complete", queued)
+        self.assertFalse((self.j.path / "input-staging").exists())
+        self.linux.exchange()
+        self.tick()
+        job = self.job(pid, "consume")
+        self.assertEqual(job["state"], "failed")
+        self.assertEqual(self.stored(job["id"]), [])
+
     def test_an_input_that_fails_its_checksum_fails_the_job_without_an_upload_or_retry(self):
         pid = self.submit({})
         real = inputs.fetch_input
