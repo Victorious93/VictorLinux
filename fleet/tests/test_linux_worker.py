@@ -1304,6 +1304,49 @@ class LinuxIntegration(unittest.TestCase):
         cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
         self.assertEqual(len(cancelled), 1)
 
+    def test_result_delivered_after_the_lease_was_lost_is_rejected_and_not_retried(self):
+        """The worker ran the job, but the request carrying the result never reached the coordinator.
+        Meanwhile the lease expired and the coordinator gave up on the attempt. When the link returns the
+        coordinator rejects the stale result (`stale_attempt`): it is not stored, the worker closes the
+        attempt instead of resending forever, and nothing is executed again."""
+        worker = self.worker("stale-result")
+        worker.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{
+            "key": "hash", "op": "linux.hash_text", "args": {"text": "synthetic"},
+            "device": worker.device, "idempotent": False}]})
+        self.svc.coord.approve_plan(pid)
+        real_request = worker.transport.request
+
+        def drop_complete(path, body):
+            if any(m["type"] == "complete" for m in body["messages"]):
+                raise lw.ConnectionLost("synthetic outage before delivery")
+            return real_request(path, body)
+
+        with patch.object(worker.transport, "request", side_effect=drop_complete):
+            for _ in range(6):
+                try:
+                    worker.cycle()
+                except lw.ConnectionLost:
+                    break
+        db = worker.j.db
+        self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()["status"], "result")
+        # The coordinator loses the attempt: lease expired while the worker was cut off.
+        with self.svc.store.tx() as sdb:
+            sdb.execute("UPDATE attempts SET lease_expires_ms=1")
+        self.svc.coord.tick()
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+        with patch.object(lw, "execute") as execute:
+            for _ in range(4):
+                worker.cycle()
+            execute.assert_not_called()
+        # Stale result refused: no stored result, no success, and the worker stopped resending it.
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        self.assertNotEqual(self.job(pid, "hash")["state"], "succeeded")
+        self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()["status"], "done")
+        types = [json.loads(r["body"])["type"] for r in db.execute("SELECT body FROM outgoing")]
+        self.assertNotIn("complete", types)
+        self.assertTrue(self.svc.store.one("SELECT 1 FROM events WHERE kind='stale_result_rejected'"))
+
     def test_revocation_after_assignment_is_journaled_never_runs_the_job(self):
         """The owner revokes the device after the worker journaled an assignment but before it ran.
         The coordinator rejects the credential on the next cycle, the job never executes and no result exists."""
