@@ -1254,6 +1254,56 @@ class LinuxIntegration(unittest.TestCase):
         cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
         self.assertEqual(len(cancelled), 1)
 
+    def test_cancel_reply_lost_in_transit_is_redelivered_and_never_runs(self):
+        """The coordinator sends the cancel, but the reply carrying it never reaches the worker.
+        Nothing from that reply is journaled and nothing runs; the next exchange redelivers the
+        cancel, the attempt is cancelled once and the job never executes."""
+        worker = self.worker("cancel-reply-lost")
+        worker.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{
+            "key": "hash", "op": "linux.hash_text", "args": {"text": "synthetic"},
+            "device": worker.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        worker.cycle()  # assignment journaled, ACK queued
+        self.assertIsNotNone(worker.j.db.execute(
+            "SELECT 1 FROM attempts WHERE status='pending'").fetchone())
+        self.assertEqual(self.svc.coord.cancel_job(f"{pid}.hash"), "cancelling")
+        real_request = worker.transport.request
+        lost, cancels_seen = [], []
+
+        def lose_cancel_reply(path, body):
+            reply = real_request(path, body)  # real TLS coordinator answers
+            cancels = [m for m in reply["messages"] if m["type"] == "cancel"]
+            cancels_seen.extend(cancels)
+            if cancels and not lost:
+                lost.append(cancels[0]["msg_id"])
+                raise lw.ConnectionLost("synthetic reply lost after the coordinator sent the cancel")
+            return reply
+
+        with patch.object(worker.transport, "request", side_effect=lose_cancel_reply), \
+                patch.object(lw, "execute") as execute:
+            for _ in range(8):
+                try:
+                    worker.cycle()
+                except lw.ConnectionLost:
+                    # Nothing from the lost reply exists locally: no cancel recorded, no cancel_ack queued.
+                    self.assertEqual(worker.j.db.execute("SELECT status FROM attempts").fetchone()[0], "pending")
+                    self.assertIsNone(worker.j.db.execute("SELECT 1 FROM incoming WHERE id=?", (lost[0],)).fetchone())
+                    self.assertFalse(any(json.loads(r["body"])["type"] == "cancel_ack"
+                                         for r in worker.j.db.execute("SELECT body FROM outgoing")))
+                    self.assertEqual(self.job(pid, "hash")["state"], "cancelling")
+                    continue
+                if self.job(pid, "hash")["state"] == "cancelled":
+                    break
+            execute.assert_not_called()
+        self.assertEqual(len(lost), 1)
+        self.assertGreaterEqual(len(cancels_seen), 2, "the coordinator must redeliver the cancel")
+        self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
+        self.assertIsNone(self.job(pid, "hash")["result_json"])
+        self.assertEqual(worker.j.db.execute("SELECT status FROM attempts").fetchone()[0], "cancelled")
+        cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
+        self.assertEqual(len(cancelled), 1)
+
 class FakeConnection:
     """Stands in for HTTPSConnection: a fixed peer certificate and one scripted response."""
     def __init__(self, cert=b"cert", status=200, body=b"{}", fail=None):
