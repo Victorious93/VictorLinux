@@ -1,0 +1,19 @@
+{
+  "msg_id": "m-wipe-2",
+  "payload": {
+    "coordinator_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEjex3aBMA00qE6AwQC58o6q2Zmhz640/KYfl4HfmqCQp44RIyMJwvZ+JWjjWmsbL1tex7xtB8b+Vvvqco/7r0w==",
+    "expires_ms": 1790604800000,
+    "issued_ms": 1790000000000,
+    "scope": "phone",
+    "signature": "MEYCIQCzheadMTXskA0WJOQxael4HBSMkTJZAoy8pWF7urYK2wIhAOXpb/7Y7VKrzTXJy3zszLbUESrUvJNS/+z9pPHw3Na6",
+    "wipe_id": "wipe-fedcba9876543210fedc"
+  },
+  "protocol": {
+    "major": 1,
+    "minor": 3
+  },
+  "sender": "coordinator",
+  "sent_at": 1790000000000,
+  "target": "dev-0123456789ab",
+  "type": "wipe_request"
+}

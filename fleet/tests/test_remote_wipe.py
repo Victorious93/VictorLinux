@@ -142,3 +142,28 @@ class TestRemoteWipe(TermBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_a_whole_phone_wipe_needs_erase_everything_and_the_phones_own_switch(self):
+        w = self.pinned("rooted")
+        with self.assertRaises(ProtocolError) as cm:
+            self.W.request(w.device_id, "phone", w.device_id)
+        self.assertEqual(cm.exception.code, "approval_required")
+        # Off on the phone (the default): refused, nothing erased, and the Island switch doesn't count for it.
+        r = self.W.request(w.device_id, "phone", w.device_id, erase_everything=True)
+        self.wait(lambda: self.W.get(r["id"])["state"] == "refused", "refused")
+        self.assertIn("whole-phone", self.W.get(r["id"])["detail"])
+        self.assertEqual(w.wiped, [])
+
+    def test_a_whole_phone_wipe_is_signed_over_scope_phone_and_runs_when_on(self):
+        w = self.pinned("rooted2")
+        w.phone_wipe_on = True
+        r = self.W.request(w.device_id, "phone", w.device_id, erase_everything=True)
+        self.wait(lambda: self.W.get(r["id"])["state"] == "wiping", "wiping")
+        self.assertEqual(w.wiped, [r["id"]])
+        p = json.loads(self.svc.store.one("SELECT body FROM outbox WHERE msg_id=?", (r["msg_id"],))["body"])["payload"]
+        self.assertEqual(p["scope"], "phone")
+        key = tlsutil.spki_der_to_pem(base64.b64decode(p["coordinator_key"]))
+        self.assertTrue(tlsutil.verify_ecdsa(key, wipe_signing_message(p["wipe_id"], w.device_id, "phone", p["issued_ms"], p["expires_ms"]), p["signature"]))
+        # The same signature can't be replayed as an Island wipe, or the other way round.
+        self.assertFalse(tlsutil.verify_ecdsa(key, wipe_signing_message(p["wipe_id"], w.device_id, "island", p["issued_ms"], p["expires_ms"]), p["signature"]))
+

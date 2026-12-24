@@ -10,7 +10,7 @@ from .vos_resources import inference_eligible, is_inference_op, placement_key
 from .workflows import TASKER_OP, check_tasker_args
 from .health import apply_health_report
 from .protocol import (ProtocolError, TERMINAL, OP_RE, ID_RE, MAX_ARGS_BYTES, MAX_PLAN_JOBS, MAX_PLAN_BYTES, envelope,
-                       validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS, WIPE_OP)
+                       validate_capabilities, now_ms, new_id, TERMINAL_OPS, MIC_OPS, WIPE_OP, WIPE_PHONE_OP)
 
 DEFAULTS = {
     "lease_s": 90,                 # assignment lease; refreshed by progress/heartbeat from the owning attempt
@@ -433,7 +433,7 @@ class Coordinator:
         names = {"terminal": TERMINAL_OPS["terminal"], "shell_oneshot": TERMINAL_OPS["shell"], "terminal_root": "terminal.root",
                  "messaging_sms": TERMINAL_OPS["sms"], "messaging_email": TERMINAL_OPS["email"],
                  "mic_droidcommand": MIC_OPS["droidcommand"], "mic_keyboard": MIC_OPS["keyboard"],
-                 "remote_wipe": WIPE_OP}
+                 "remote_wipe": WIPE_OP, "remote_wipe_phone": WIPE_PHONE_OP}
         actions = {"permission_needed": "grant the permission in VictorSuite/VictorSMS on the phone",
                    "owner_interaction_required": "approve on the phone when asked",
                    "version_outdated": "update VictorSuite / VictorSMS / DroidCommand on the phone",

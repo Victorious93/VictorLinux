@@ -13,7 +13,8 @@ NEW_OPS = {"terminal.session": {"available": True, "granted": True, "status": "r
            "message.draft.email": {"available": True, "granted": True, "status": "ready"},
            "mic.offer.droidcommand": {"available": True, "granted": True, "status": "ready"},
            "mic.offer.keyboard": {"available": True, "granted": True, "status": "ready"},
-           "island.wipe.remote": {"available": True, "granted": True, "status": "ready"}}
+           "island.wipe.remote": {"available": True, "granted": True, "status": "ready"},
+           "phone.wipe.remote": {"available": True, "granted": True, "status": "ready"}}
 
 
 class SimPhone(SimWorker):
@@ -35,6 +36,7 @@ class SimPhone(SimWorker):
         self.decide_mic = "accepted"        # accepted | declined | ignore  (the owner's Start/Dismiss on the phone screen)
         self.spki_pin = None                # the coordinator SPKI SHA-256 DroidCommand stored at pairing
         self.remote_wipe_on = True          # VictorLaunch's remote-wipe switch on this phone
+        self.phone_wipe_on = False          # the rooted whole-phone wipe switch (off by default)
         self.wipes = {}                     # wipe_id -> final state (de-dup by id)
         self.wiped = []                     # wipe ids that really "erased Island"
         self.starting = []
@@ -146,7 +148,9 @@ class SimPhone(SimWorker):
             st, why = "refused", "bad signature"
         elif p["expires_ms"] < time.time() * 1000:
             st, why = "refused", "expired"
-        elif not self.remote_wipe_on:
+        elif p["scope"] == "phone" and not getattr(self, "phone_wipe_on", False):
+            st, why = "refused", "the whole-phone wipe is off on this phone"
+        elif p["scope"] == "island" and not self.remote_wipe_on:
             st, why = "refused", "the remote wipe is off on this phone"
         else:
             st, why = "wiping", None

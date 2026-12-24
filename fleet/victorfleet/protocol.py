@@ -475,8 +475,9 @@ def validate_mic_status(p):
 # purpose: a lost phone may be offline for days, and the request holds no secret. It is signed with the coordinator's own TLS key and
 # carries that key's SPKI, so the phone checks it against the SPKI it pinned at pairing before anything else. DroidCommand then asks
 # VictorLaunch to erase Island, which VictorLaunch does only if its owner turned the remote wipe on (with Allow on the phone).
-WIPE_SCOPES = {"island"}
+WIPE_SCOPES = {"island", "phone"}                 # phone: the rooted whole-phone wipe, off on the phone by default
 WIPE_OP = "island.wipe.remote"
+WIPE_PHONE_OP = "phone.wipe.remote"
 WIPE_WORKER_STATES = {"received", "wiping", "done", "refused", "failed"}
 WIPE_FINAL = {"done", "refused", "failed", "expired", "cancelled"}
 WIPE_MAX_LIFETIME_MS = 30 * 24 * 3600 * 1000
@@ -492,7 +493,7 @@ def wipe_signing_message(wipe_id, device_id, scope, issued_ms, expires_ms):
 def validate_wipe_request(p):
     _id(p, "wipe_id")
     if _str(p, "scope", 16) not in WIPE_SCOPES:
-        raise ProtocolError("bad_request", "wipe_request.scope must be island")
+        raise ProtocolError("bad_request", "wipe_request.scope must be island or phone")
     issued, expires = _need(p, "issued_ms", int), _need(p, "expires_ms", int)
     if isinstance(issued, bool) or isinstance(expires, bool) or not 0 < issued < expires:
         raise ProtocolError("bad_request", "wipe_request needs issued_ms < expires_ms")
