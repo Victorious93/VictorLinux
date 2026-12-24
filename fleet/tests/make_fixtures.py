@@ -99,9 +99,15 @@ WIPE_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo6qlgkn7BXm6v4w8Pd0B7IInj5zNxjf5
 WIPE_SIG = "MEQCIAWMHt63LddOr7M7OlPO0Jc5cbU6R00SAg8+3leS4EmXAiBRpB3EBp+DqQrooDXmnH1Fg9WYYhbma4JVWy+ZTYM3sA=="
 WIPE = {"wipe_id": "wipe-0123456789abcdef0123", "scope": "island", "issued_ms": 1790000000000, "expires_ms": 1790604800000,
         "coordinator_key": WIPE_KEY, "signature": WIPE_SIG}
+# The whole-phone fixture has its own throwaway key (private half discarded too), signed over scope "phone".
+WIPE_PHONE_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEjex3aBMA00qE6AwQC58o6q2Zmhz640/KYfl4HfmqCQp44RIyMJwvZ+JWjjWmsbL1tex7xtB8b+Vvvqco/7r0w=="
+WIPE_PHONE_SIG = "MEYCIQCzheadMTXskA0WJOQxael4HBSMkTJZAoy8pWF7urYK2wIhAOXpb/7Y7VKrzTXJy3zszLbUESrUvJNS/+z9pPHw3Na6"
+WIPE_PHONE = {"wipe_id": "wipe-fedcba9876543210fedc", "scope": "phone", "issued_ms": 1790000000000, "expires_ms": 1790604800000,
+              "coordinator_key": WIPE_PHONE_KEY, "signature": WIPE_PHONE_SIG}
 valid.update({
  "wipe_request_island": env("wipe_request", D, W, WIPE, "m-wipe-1", proto=P13),
  "wipe_status_wiping": env("wipe_status", W, D, {"wipe_id": WIPE["wipe_id"], "state": "wiping"}, "m-wstat-1", proto=P13),
+ "wipe_request_phone": env("wipe_request", D, W, WIPE_PHONE, "m-wipe-2", proto=P13),
  "wipe_status_refused": env("wipe_status", W, D, {"wipe_id": WIPE["wipe_id"], "state": "refused", "detail": "the remote wipe is off on this phone"}, "m-wstat-2", proto=P13),
 })
 bad.update({

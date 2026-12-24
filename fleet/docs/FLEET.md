@@ -248,16 +248,19 @@ received/declined/submitted-once/failed/unknown, retry cannot double-submit, val
 ## Protocol 1.3: signed remote wipe of a lost phone's Island
 
 Additive minor (`protocol.minor` 3); older phones don't report `island.wipe.remote`, and `victor-fleet devices` shows
-`remote_wipe` as `not_supported`. Only VictorLaunch's Island work profile can be wiped this way. Nothing here erases the personal
-profile or the whole phone.
+`remote_wipe` as `not_supported`. By default only VictorLaunch's Island work profile can be wiped this way. Scope `phone`
+(24 Dec 2026, Victorious's "Start it") factory-resets a **rooted** phone whose owner turned the whole-phone wipe on in DroidCommand
+(VictorLaunch `phone.wipe`, off by default); the phone erases Island instead if root fails there. `remote_wipe_phone` shows its
+readiness.
 
 ```sh
 victor-fleet wipe island DEVICE_ID --confirm DEVICE_ID [--days 7]   # retype the device id; 1 to 30 days to pick it up
+victor-fleet wipe phone DEVICE_ID --confirm DEVICE_ID --erase-everything [--days 7]   # whole phone; can't be undone
 victor-fleet wipe list | status WIPE_ID | cancel WIPE_ID
 ```
 
 * **Who can ask:** the owner, through the local admin socket only. The scoped client API and the agent gateway have no route to it.
-* **Signed:** `wipe_request {wipe_id, scope:"island", issued_ms, expires_ms, coordinator_key, signature}`. The signature is
+* **Signed:** `wipe_request {wipe_id, scope:"island"|"phone", issued_ms, expires_ms, coordinator_key, signature}`. The signature is
   SHA256withECDSA by the coordinator's own TLS key over `"victorfleet-wipe-v1\n" + [wipe_id, device_id, scope, issued_ms, expires_ms]`
   (compact ASCII JSON), so it is bound to one phone. `coordinator_key` is the DER SPKI; the phone checks its SHA-256 against the
   SPKI pin it stored at pairing, then the signature, its own device id and the expiry.
@@ -274,8 +277,9 @@ victor-fleet wipe list | status WIPE_ID | cancel WIPE_ID
 
 VERIFIED (`fleet/tests/test_remote_wipe.py`, simulated phone over real HTTPS, real openssl signatures): delivery and a single erase,
 the signature checks against the pinned SPKI and fails for another device id, refusal when the phone's switch is off or the key isn't
-pinned, retyped device id, Island only, one open wipe and the daily limit, cancel before pickup, no cancel once handed over, an
+pinned, retyped device id, only island or phone, a whole-phone wipe needing `erase_everything` and the phone's own switch, a
+phone-scope signature that doesn't verify as an Island one, one open wipe and the daily limit, cancel before pickup, no cancel once handed over, an
 offline phone picking it up after a coordinator restart, expiry, a status from another phone rejected, final states kept, the
-`remote_wipe` readiness, and the 1.3 fixtures (the fixture's signature is real: the throwaway key's private half was discarded).
+`remote_wipe` readiness, and the 1.3 fixtures (the fixtures' signatures are real: each throwaway key's private half was discarded).
 UNVERIFIED: DroidCommand's side, VictorLaunch's erase on a real phone, any real phone at all.
 
