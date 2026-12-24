@@ -144,6 +144,25 @@ class LocalInferenceTest(unittest.TestCase):
         result = self.model.complete("hi")
         self.assertEqual(("output_limit", 40_000), (result.finish, len(result.text)))
 
+    def test_redirects_and_oversized_or_odd_answers_are_refused(self):
+        # A redirect is just a non-200 answer: nothing is followed, nothing is posted.
+        for status in (301, 302, 307):
+            self.server.list_status = status
+            self.assertEqual("unavailable", self.code(lambda: self.model.complete("hi")))
+        self.server.list_status = 200
+        self.assertEqual([], self.server.posted)
+        # A listing over MAX_LISTING is refused instead of read without bound.
+        self.server.props = {"default_generation_settings": {"n_ctx": 4096}, "pad": "x" * (li.MAX_LISTING + 1)}
+        self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")))
+        # A boolean is not a context size, even though True is an int in Python.
+        self.server.props = {"default_generation_settings": {"n_ctx": True}}
+        self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")))
+        self.assertEqual([], self.server.posted)
+        self.server.props = {"default_generation_settings": {"n_ctx": 4096}}
+        # One event line over MAX_LINE ends the stream as unreadable, not as a finished answer.
+        self.server.chunks = [event("x" * (li.MAX_LINE + 1))]
+        self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")))
+
     def test_nothing_listening_is_unavailable(self):
         self.server.shutdown()
         self.server.server_close()
