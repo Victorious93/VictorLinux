@@ -62,6 +62,7 @@ class FleetService:
         self.crt, self.key = tlsutil.ensure_cert(os.path.join(self.dir, "tls"), names | {socket.gethostname()})
         self.fingerprint = tlsutil.fingerprint(self.crt)
         self.spki = tlsutil.spki_fingerprint(self.crt)
+        self.coord.wipes.signer = (self.key, tlsutil.spki_der(self.crt))
         self.sock_path = os.path.join(self.dir, "admin.sock")
         self._stop = threading.Event()
         self.httpd = self.admin = None
@@ -566,6 +567,12 @@ class AdminHandler(Base):
                            bool(body.get("read")))
         if k == ("GET", "mic-offers") and len(parts) == 1: return M.list()
         if k == ("GET", "mic-offers") and len(parts) == 2: return M.get(parts[1])
+        W = c.wipes
+        if k == ("POST", "wipes") and len(parts) == 1:
+            return W.request(body["device"], body.get("scope", "island"), body.get("confirm"), body.get("lifetime_s"))
+        if k == ("GET", "wipes") and len(parts) == 1: return W.list()
+        if k == ("GET", "wipes") and len(parts) == 2: return W.get(parts[1])
+        if k == ("POST", "wipes") and len(parts) == 3 and parts[2] == "cancel": return W.cancel(parts[1])
         if k == ("GET", "events"):
             return [dict(r) for r in s.store.q("SELECT * FROM events ORDER BY id DESC LIMIT ?", (int(q.get("n", ["200"])[0]),))]
         if k == ("POST", "tick"): c.tick(); return {"ok": True}

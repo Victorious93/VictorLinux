@@ -11,7 +11,7 @@ from .vos_resources import ProtocolError as VosResourcesError, validate_vos_reso
 from .health import ProtocolError as HealthError, validate_health_fields
 
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 2                      # 1.1 adds terminal_*, draft_* and capability `status`; 1.2 adds mic_offer/mic_status. Older peers stay valid
+PROTOCOL_MINOR = 3                      # 1.1 adds terminal_*, draft_* and capability `status`; 1.2 adds mic_offer/mic_status; 1.3 adds wipe_request/wipe_status. Older peers stay valid
 MAX_MESSAGE_BYTES = 256 * 1024          # one envelope on the wire
 MAX_BATCH = 64                          # messages per exchange
 MAX_STRING = 4096
@@ -25,11 +25,13 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 WORKER_TYPES = {"enroll_request", "hello", "heartbeat", "ack", "progress", "complete", "fail",
                 "cancel_ack", "approval_needed", "artifact_offer", "node_message",
                 "terminal_status", "draft_status",                          # 1.1
-                "mic_status"}                                               # 1.2
+                "mic_status",                                               # 1.2
+                "wipe_status"}                                              # 1.3
 COORD_TYPES = {"enroll_response", "welcome", "assignment", "cancel", "revoke", "artifact_grant",
                "node_message", "reject",
                "terminal_open", "terminal_close", "draft_deliver",          # 1.1
-               "mic_offer"}                                                 # 1.2
+               "mic_offer",                                                 # 1.2
+               "wipe_request"}                                              # 1.3
 
 ERROR_CODES = {"bad_request", "unauthorized", "revoked", "unsupported_protocol", "unknown_type", "too_large",
                "stale_attempt", "unknown_job", "quota_exceeded", "capability_missing", "permission_denied",
@@ -169,6 +171,8 @@ def validate_worker_payload(t, p):
         validate_draft_status(p)
     elif t == "mic_status":
         validate_mic_status(p)
+    elif t == "wipe_status":
+        validate_wipe_status(p)
 
 
 def validate_plan_manifest(plan):
@@ -466,6 +470,49 @@ def validate_mic_status(p):
     _str(p, "detail", 256, optional=True)
 
 
+# ------------------------------------------------------------------ 1.3: signed remote wipe of the Island work profile
+# The owner sends it from the coordinator (local admin socket only, retyping the device id). It goes through the DURABLE outbox on
+# purpose: a lost phone may be offline for days, and the request holds no secret. It is signed with the coordinator's own TLS key and
+# carries that key's SPKI, so the phone checks it against the SPKI it pinned at pairing before anything else. DroidCommand then asks
+# VictorLaunch to erase Island, which VictorLaunch does only if its owner turned the remote wipe on (with Allow on the phone).
+WIPE_SCOPES = {"island"}
+WIPE_OP = "island.wipe.remote"
+WIPE_WORKER_STATES = {"received", "wiping", "done", "refused", "failed"}
+WIPE_FINAL = {"done", "refused", "failed", "expired", "cancelled"}
+WIPE_MAX_LIFETIME_MS = 30 * 24 * 3600 * 1000
+B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+
+
+def wipe_signing_message(wipe_id, device_id, scope, issued_ms, expires_ms):
+    """Bytes the coordinator signs (SHA256withECDSA). Kotlin twin: `LiveProtocol.wipeSigningMessage`."""
+    return ("victorfleet-wipe-v1\n" + json.dumps([wipe_id, device_id, scope, int(issued_ms), int(expires_ms)],
+                                                  separators=(",", ":"), ensure_ascii=True)).encode()
+
+
+def validate_wipe_request(p):
+    _id(p, "wipe_id")
+    if _str(p, "scope", 16) not in WIPE_SCOPES:
+        raise ProtocolError("bad_request", "wipe_request.scope must be island")
+    issued, expires = _need(p, "issued_ms", int), _need(p, "expires_ms", int)
+    if isinstance(issued, bool) or isinstance(expires, bool) or not 0 < issued < expires:
+        raise ProtocolError("bad_request", "wipe_request needs issued_ms < expires_ms")
+    if expires - issued > WIPE_MAX_LIFETIME_MS:
+        raise ProtocolError("bad_request", "wipe_request may last 30 days at most")
+    for k, mx in (("coordinator_key", 512), ("signature", 256)):
+        if not B64_RE.match(_str(p, k, mx)):
+            raise ProtocolError("bad_request", f"wipe_request.{k} must be base64")
+    extra = set(p) - {"wipe_id", "scope", "issued_ms", "expires_ms", "coordinator_key", "signature"}
+    if extra:
+        raise ProtocolError("bad_request", f"unknown wipe_request fields: {sorted(extra)}")
+
+
+def validate_wipe_status(p):
+    _id(p, "wipe_id")
+    if _str(p, "state", 16) not in WIPE_WORKER_STATES:
+        raise ProtocolError("bad_request", "wipe_status.state invalid")
+    _str(p, "detail", 256, optional=True)
+
+
 def validate_any_payload(t, p):
     """Fixture/test helper: payload validation for every message type this version knows (both directions)."""
     if t in WORKER_TYPES:
@@ -476,5 +523,7 @@ def validate_any_payload(t, p):
         _id(p, "session_id"); _str(p, "reason", 256, optional=True)
     elif t == "mic_offer":
         validate_mic_offer(p)
+    elif t == "wipe_request":
+        validate_wipe_request(p)
     elif t == "draft_deliver":
         validate_draft_deliver(p)
