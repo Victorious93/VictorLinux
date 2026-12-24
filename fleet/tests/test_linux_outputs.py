@@ -105,6 +105,32 @@ class OutputUploadTests(Base):
         self.upload()
         self.assertEqual(len(self.artifacts()), 1)
 
+    def test_coordinator_status_codes_are_typed_by_whether_a_retry_can_help(self):
+        # Status codes are forced on the response object after the real coordinator answered; not a real coordinator fault.
+        real = lw.Transport.connection
+
+        def forced(status):
+            def connection(transport):
+                c = real(transport)
+                original = c.getresponse
+
+                def getresponse():
+                    r = original()
+                    r.status = status
+                    return r
+                c.getresponse = getresponse
+                return c
+            return connection
+        for status, error in ((500, lw.ConnectionLost), (503, lw.ConnectionLost),
+                              (403, lw.WorkerError), (404, lw.WorkerError), (413, lw.WorkerError)):
+            with self.subTest(status=status), patch.object(lw.Transport, "connection", forced(status)):
+                with self.assertRaises(error) as caught:
+                    self.upload()
+                # ConnectionLost is a WorkerError subclass or sibling; a refusal must not be the retryable kind.
+                self.assertEqual(status >= 500, isinstance(caught.exception, lw.ConnectionLost))
+        self.upload()
+        self.assertEqual(len(self.artifacts()), 1)
+
     def test_answer_that_disagrees_with_what_was_sent_is_not_trusted(self):
         real = lw.Transport.connection
 
