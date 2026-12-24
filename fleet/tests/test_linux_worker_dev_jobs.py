@@ -389,6 +389,46 @@ class DevJobIntegration(unittest.TestCase, WorkspaceFixture):
         self.assertIsNone(done["result_json"])
         self.assertFalse((self.workspace / "jobs").exists())
 
+    class _Crash(BaseException):
+        """Stands in for a kill -9 after approval, while the job runs (the worker does not catch it)."""
+
+    def test_worker_crash_after_approval_does_not_rerun_dev_run_on_the_stale_approval(self):
+        worker = self.worker("crash-dev")
+        pid = self.submit(worker, {"profile": "git-status"})
+        self.wait_for_approval(worker, pid)
+        worker.decide_dev(f"{pid}.run", 1, True)
+        started = []
+
+        def die(*a, **k):
+            started.append(1)
+            raise self._Crash()
+
+        with patch.object(lw.Worker, "run_dev", side_effect=die):
+            with self.assertRaises(self._Crash):
+                for _ in range(8):
+                    worker.cycle()
+        self.assertEqual(len(started), 1)
+        path, did, transport = worker.j.path, worker.device, worker.transport
+        self.journals.remove(worker.j)
+        worker.j.close()
+        journal = lw.Journal(path)
+        self.journals.append(journal)
+        kwargs = {"dev_workspace": self.workspace}
+        if not sandbox_ready():
+            kwargs["allow_unsandboxed_local"] = True
+        restarted = lw.Worker(journal, transport, did, **kwargs)
+        runs = []
+        with patch.object(lw.Worker, "run_dev", side_effect=lambda *a, **k: runs.append(1) or {"profile": "git-status"}):
+            for _ in range(8):
+                restarted.cycle()
+        self.assertEqual(runs, [], "dev.run was started again after a crash without a fresh owner approval")
+        self.assertIsNone(self.job(pid)["result_json"])
+        # A fresh owner approval after the restart still lets the job run, once.
+        restarted.decide_dev(f"{pid}.run", 1, True)
+        done = self.wait_state(restarted, pid, {"succeeded", "failed"}, cycles=10)
+        self.assertEqual(done["state"], "succeeded", done["error_json"])
+        self.assertEqual(json.loads(done["result_json"])["profile"], "git-status")
+
 
 if __name__ == "__main__":
     unittest.main()
