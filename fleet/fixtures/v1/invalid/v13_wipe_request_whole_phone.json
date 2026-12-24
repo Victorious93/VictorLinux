@@ -1,0 +1,22 @@
+{
+  "envelope": {
+    "msg_id": "m-bad-24",
+    "payload": {
+      "coordinator_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo6qlgkn7BXm6v4w8Pd0B7IInj5zNxjf5PlWdvUwhktT62JzNnDkIJgiO8op5c3/0xpiTevAhEqseh3DR3EFbrQ==",
+      "expires_ms": 1790604800000,
+      "issued_ms": 1790000000000,
+      "scope": "device",
+      "signature": "MEQCIAWMHt63LddOr7M7OlPO0Jc5cbU6R00SAg8+3leS4EmXAiBRpB3EBp+DqQrooDXmnH1Fg9WYYhbma4JVWy+ZTYM3sA==",
+      "wipe_id": "wipe-0123456789abcdef0123"
+    },
+    "protocol": {
+      "major": 1,
+      "minor": 3
+    },
+    "sender": "coordinator",
+    "sent_at": 1790000000000,
+    "target": "dev-0123456789ab",
+    "type": "wipe_request"
+  },
+  "expect_error": "bad_request"
+}

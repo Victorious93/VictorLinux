@@ -3,14 +3,17 @@ over real HTTPS, owns a REAL pseudoterminal / subprocess in a private directory 
 owner decision. It proves the coordinator, relay and contract; it is NOT Android and NOT VictorSuite."""
 import base64, fcntl, json, os, pty, select, signal, struct, subprocess, tempfile, termios, threading, time
 from simworker import SimWorker
-from victorfleet.protocol import envelope, terminal_binding_hash, draft_content_hash
+from victorfleet.protocol import envelope, terminal_binding_hash, draft_content_hash, wipe_signing_message
+from victorfleet import tlsutil
+import hashlib
 
 NEW_OPS = {"terminal.session": {"available": True, "granted": True, "status": "ready"},
            "shell.oneshot": {"available": True, "granted": True, "status": "ready"},
            "message.draft.sms": {"available": True, "granted": True, "status": "ready"},
            "message.draft.email": {"available": True, "granted": True, "status": "ready"},
            "mic.offer.droidcommand": {"available": True, "granted": True, "status": "ready"},
-           "mic.offer.keyboard": {"available": True, "granted": True, "status": "ready"}}
+           "mic.offer.keyboard": {"available": True, "granted": True, "status": "ready"},
+           "island.wipe.remote": {"available": True, "granted": True, "status": "ready"}}
 
 
 class SimPhone(SimWorker):
@@ -30,6 +33,10 @@ class SimPhone(SimWorker):
         self.opens_seen = []
         self.mic_offers = {}                # offer_id -> payload, MEMORY ONLY (stands in for DroidCommand's in-memory inbox)
         self.decide_mic = "accepted"        # accepted | declined | ignore  (the owner's Start/Dismiss on the phone screen)
+        self.spki_pin = None                # the coordinator SPKI SHA-256 DroidCommand stored at pairing
+        self.remote_wipe_on = True          # VictorLaunch's remote-wipe switch on this phone
+        self.wipes = {}                     # wipe_id -> final state (de-dup by id)
+        self.wiped = []                     # wipe ids that really "erased Island"
         self.starting = []
         self.outbound = []
         self.stop_flag = False
@@ -102,6 +109,8 @@ class SimPhone(SimWorker):
                 self._kill(s)
         elif t == "mic_offer":
             self._handle_mic(p)
+        elif t == "wipe_request":
+            self._handle_wipe(p)
         elif t == "draft_deliver":
             did = p["draft_id"]
             assert draft_content_hash(p["channel"], p["draft"]) == p["content_hash"]
@@ -121,6 +130,29 @@ class SimPhone(SimWorker):
             elif d == "failed":
                 self.drafts[did] = "failed"
                 self.send("draft_status", {"draft_id": did, "state": "failed", "detail": "SMTP refused", "content_hash": p["content_hash"]})
+
+    def _handle_wipe(self, p):
+        """What DroidCommand does: pin, signature, own device id and expiry first; then VictorLaunch's switch decides."""
+        wid = p["wipe_id"]
+        if wid in self.wipes:                            # a redelivered request: report the state, never act twice
+            self.send("wipe_status", {"wipe_id": wid, "state": self.wipes[wid]})
+            return
+        self.send("wipe_status", {"wipe_id": wid, "state": "received"})
+        key = base64.b64decode(p["coordinator_key"])
+        msg = wipe_signing_message(wid, self.device_id, p["scope"], p["issued_ms"], p["expires_ms"])
+        if self.spki_pin is None or hashlib.sha256(key).hexdigest() != self.spki_pin:
+            st, why = "refused", "the key is not the paired coordinator's"
+        elif not tlsutil.verify_ecdsa(tlsutil.spki_der_to_pem(key), msg, p["signature"]):
+            st, why = "refused", "bad signature"
+        elif p["expires_ms"] < time.time() * 1000:
+            st, why = "refused", "expired"
+        elif not self.remote_wipe_on:
+            st, why = "refused", "the remote wipe is off on this phone"
+        else:
+            st, why = "wiping", None
+            self.wiped.append(wid)
+        self.wipes[wid] = st
+        self.send("wipe_status", {"wipe_id": wid, "state": st} | ({"detail": why} if why else {}))
 
     def _handle_mic(self, p):
         oid = p["offer_id"]

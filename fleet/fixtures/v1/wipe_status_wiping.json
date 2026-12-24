@@ -1,0 +1,15 @@
+{
+  "msg_id": "m-wstat-1",
+  "payload": {
+    "state": "wiping",
+    "wipe_id": "wipe-0123456789abcdef0123"
+  },
+  "protocol": {
+    "major": 1,
+    "minor": 3
+  },
+  "sender": "dev-0123456789ab",
+  "sent_at": 1790000000000,
+  "target": "coordinator",
+  "type": "wipe_status"
+}

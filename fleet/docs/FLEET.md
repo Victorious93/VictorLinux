@@ -244,3 +244,38 @@ denial, binding mismatch, input-before-approval dropped, revocation mid-session,
 non-redelivery, expiry, contents absent from DB and events, one-shot output/exit status from the *selected* host, drafts
 received/declined/submitted-once/failed/unknown, retry cannot double-submit, validation of header injection and credentials, restart
 → unknown, 1.1 fixtures, CLI `exec`/`message`/`devices`. UNVERIFIED: any real phone, VictorSuite, VictorSMS, Android.
+
+## Protocol 1.3: signed remote wipe of a lost phone's Island
+
+Additive minor (`protocol.minor` 3); older phones don't report `island.wipe.remote`, and `victor-fleet devices` shows
+`remote_wipe` as `not_supported`. Only VictorLaunch's Island work profile can be wiped this way. Nothing here erases the personal
+profile or the whole phone.
+
+```sh
+victor-fleet wipe island DEVICE_ID --confirm DEVICE_ID [--days 7]   # retype the device id; 1 to 30 days to pick it up
+victor-fleet wipe list | status WIPE_ID | cancel WIPE_ID
+```
+
+* **Who can ask:** the owner, through the local admin socket only. The scoped client API and the agent gateway have no route to it.
+* **Signed:** `wipe_request {wipe_id, scope:"island", issued_ms, expires_ms, coordinator_key, signature}`. The signature is
+  SHA256withECDSA by the coordinator's own TLS key over `"victorfleet-wipe-v1\n" + [wipe_id, device_id, scope, issued_ms, expires_ms]`
+  (compact ASCII JSON), so it is bound to one phone. `coordinator_key` is the DER SPKI; the phone checks its SHA-256 against the
+  SPKI pin it stored at pairing, then the signature, its own device id and the expiry.
+* **Durable on purpose:** unlike terminal, draft and microphone messages, a wipe goes through the durable outbox, because a lost
+  phone may be offline for days and the request holds no secret. It is redelivered until the phone acknowledges it; the phone
+  de-duplicates by `wipe_id`. A coordinator restart keeps it.
+* **On the phone:** DroidCommand AI passes it to VictorLaunch's `island.wipe`. VictorLaunch erases Island only if its owner turned
+  the remote wipe on there, which needs Allow on the phone. DroidCommand reports `wipe_status`: `received`, then `wiping`,
+  `done`, `refused` (with the reason, for example the switch is off or the key isn't the pinned one) or `failed`.
+* **Limits:** one open wipe per phone; at most 3 per phone in 24 hours; it expires unpicked after the chosen lifetime and is then no
+  longer sent. It can be cancelled only before the phone picks it up.
+* **Stored:** id, device, scope, state, detail, times, and the signed request in the outbox. Events log `wipe_requested`,
+  `wipe_<state>` and `wipe_cancelled`.
+
+VERIFIED (`fleet/tests/test_remote_wipe.py`, simulated phone over real HTTPS, real openssl signatures): delivery and a single erase,
+the signature checks against the pinned SPKI and fails for another device id, refusal when the phone's switch is off or the key isn't
+pinned, retyped device id, Island only, one open wipe and the daily limit, cancel before pickup, no cancel once handed over, an
+offline phone picking it up after a coordinator restart, expiry, a status from another phone rejected, final states kept, the
+`remote_wipe` readiness, and the 1.3 fixtures (the fixture's signature is real: the throwaway key's private half was discarded).
+UNVERIFIED: DroidCommand's side, VictorLaunch's erase on a real phone, any real phone at all.
+
