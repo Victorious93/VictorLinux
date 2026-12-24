@@ -903,6 +903,15 @@ class Worker:
         except WorkerError:
             raise Refused("permission_denied", "Development approval could not be verified") from None
         if decision == "approved":
+            if self.dev_approver is None:
+                # One approval starts one run. A worker that crashes while the job runs must ask again
+                # after restart instead of running a possibly side-effecting job on the old approval.
+                try:
+                    _decision_path(self.j.path, DEV_APPROVAL_DIR, job, n).unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    raise Refused("permission_denied", "Development approval could not be consumed") from None
             with self.j.db:
                 self.j.queue(self.device, "progress",
                              {"job_id": job, "attempt": n, "note": "owner approved dev.run"})
