@@ -569,7 +569,8 @@ class AdminHandler(Base):
         if k == ("GET", "mic-offers") and len(parts) == 2: return M.get(parts[1])
         W = c.wipes
         if k == ("POST", "wipes") and len(parts) == 1:
-            return W.request(body["device"], body.get("scope", "island"), body.get("confirm"), body.get("lifetime_s"))
+            return W.request(body["device"], body.get("scope", "island"), body.get("confirm"), body.get("lifetime_s"),
+                             body.get("erase_everything") is True)
         if k == ("GET", "wipes") and len(parts) == 1: return W.list()
         if k == ("GET", "wipes") and len(parts) == 2: return W.get(parts[1])
         if k == ("POST", "wipes") and len(parts) == 3 and parts[2] == "cancel": return W.cancel(parts[1])

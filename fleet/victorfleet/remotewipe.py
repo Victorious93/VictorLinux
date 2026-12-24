@@ -16,7 +16,8 @@ The scoped client API and the agent gateway cannot reach it.
 """
 import base64, threading, time
 from . import tlsutil
-from .protocol import (ProtocolError, envelope, new_id, validate_wipe_request, wipe_signing_message, WIPE_FINAL, WIPE_MAX_LIFETIME_MS)
+from .protocol import (ProtocolError, envelope, new_id, validate_wipe_request, wipe_signing_message, WIPE_FINAL, WIPE_MAX_LIFETIME_MS,
+                       WIPE_SCOPES)
 
 DEFAULTS = {"daily_limit": 3, "default_lifetime_s": 7 * 24 * 3600, "min_lifetime_s": 3600}
 
@@ -46,10 +47,13 @@ class WipeHub:
             raise ProtocolError("unknown_job", "no such wipe request")
         return r
 
-    def request(self, device_id, scope, confirm, lifetime_s=None):
-        """Queue one signed wipe for a paired phone. `confirm` must repeat the device id exactly."""
-        if scope != "island":
-            raise ProtocolError("bad_request", "only the Island work profile can be wiped remotely")
+    def request(self, device_id, scope, confirm, lifetime_s=None, erase_everything=False):
+        """Queue one signed wipe for a paired phone. `confirm` must repeat the device id exactly. A whole-phone wipe
+        (`scope` phone, rooted phones whose owner turned it on) must also say `erase_everything`."""
+        if scope not in WIPE_SCOPES:
+            raise ProtocolError("bad_request", "scope must be island or phone")
+        if scope == "phone" and erase_everything is not True:
+            raise ProtocolError("approval_required", "a whole-phone wipe erases everything on the phone: say erase_everything to confirm")
         if confirm != device_id:
             raise ProtocolError("approval_required", "retype the device id to confirm the wipe")
         if not self.signer:
