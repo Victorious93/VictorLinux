@@ -119,6 +119,40 @@ class DevelopmentJobTests(unittest.TestCase):
         with self.assertRaises(JobError):
             build_argv("python-compile", ["ok.py;id"], self.checkout)
 
+    def test_argument_limits_flag_allowlist_and_outside_symlink_are_refused(self):
+        # Test only, no source change: pins build_argv limits that the broader
+        # allowlist test above does not reach.
+        with self.assertRaisesRegex(JobError, "Too many"):
+            build_argv("python-compile", ["ok.py"] * 33, self.checkout)
+        self.assertEqual(
+            build_argv("python-compile", ["ok.py"] * 32, self.checkout)[-1], "ok.py")
+        with self.assertRaisesRegex(JobError, "empty or too long"):
+            build_argv("python-compile", ["a" * 257 + ".py"], self.checkout)
+        with self.assertRaisesRegex(JobError, "empty or too long"):
+            build_argv("python-compile", [""], self.checkout)
+        # Flags outside the allowlist never reach the interpreter.
+        for flag in ("-p", "--rootdir=/tmp", "--pyargs", "--confcutdir=x", "-o"):
+            with self.assertRaises(JobError, msg=flag):
+                build_argv("pytest", [flag], self.checkout)
+        for flag in ("-m", "--locals", "-s"):
+            with self.assertRaises(JobError, msg=flag):
+                build_argv("unittest", [flag], self.checkout)
+        # -k takes only a simple keyword expression and must have a value.
+        for keyword in ("x;id", "a or b", "$(id)"):
+            with self.assertRaisesRegex(JobError, "simple keyword", msg=keyword):
+                build_argv("pytest", ["-k", keyword], self.checkout)
+        with self.assertRaisesRegex(JobError, "simple keyword"):
+            build_argv("pytest", ["-k"], self.checkout)
+        # A file type outside the profile's suffix list is refused.
+        with self.assertRaisesRegex(JobError, "disallowed file type"):
+            build_argv("python-compile", ["app.txt"], self.checkout)
+        # A symlink inside the checkout that points outside is refused.
+        outside = self.base / "outside.py"
+        outside.write_text("X = 1\n")
+        (self.checkout / "link.py").symlink_to(outside)
+        with self.assertRaisesRegex(JobError, "outside the workspace"):
+            build_argv("python-compile", ["link.py"], self.checkout)
+
     def test_refuse_root(self):
         with patch("victorfleet.dev_jobs.os.geteuid", return_value=0):
             with self.assertRaisesRegex(JobError, "root"):
