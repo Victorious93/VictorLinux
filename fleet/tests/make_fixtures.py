@@ -91,6 +91,25 @@ bad.update({
  "v12_mic_offer_not_vmic1": ("bad_request", env("mic_offer", D, W, dict(valid["mic_offer_keyboard"]["payload"], offer="http://x/y"), "m-bad-22", proto=P12)),
  "v12_mic_status_unknown_state": ("bad_request", env("mic_status", W, D, {"offer_id": "mic-1", "state": "recording"}, "m-bad-23", proto=P12)),
 })
+# ---- protocol 1.3: signed remote wipe of the Island work profile. The key below is the PUBLIC half of a throwaway fixture key,
+# whose private half was discarded after signing; the signature is over protocol.wipe_signing_message(...) for these exact values,
+# so both repos check a real openssl signature with their own verifier.
+P13 = {"major": 1, "minor": 3}
+WIPE_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo6qlgkn7BXm6v4w8Pd0B7IInj5zNxjf5PlWdvUwhktT62JzNnDkIJgiO8op5c3/0xpiTevAhEqseh3DR3EFbrQ=="
+WIPE_SIG = "MEQCIAWMHt63LddOr7M7OlPO0Jc5cbU6R00SAg8+3leS4EmXAiBRpB3EBp+DqQrooDXmnH1Fg9WYYhbma4JVWy+ZTYM3sA=="
+WIPE = {"wipe_id": "wipe-0123456789abcdef0123", "scope": "island", "issued_ms": 1790000000000, "expires_ms": 1790604800000,
+        "coordinator_key": WIPE_KEY, "signature": WIPE_SIG}
+valid.update({
+ "wipe_request_island": env("wipe_request", D, W, WIPE, "m-wipe-1", proto=P13),
+ "wipe_status_wiping": env("wipe_status", W, D, {"wipe_id": WIPE["wipe_id"], "state": "wiping"}, "m-wstat-1", proto=P13),
+ "wipe_status_refused": env("wipe_status", W, D, {"wipe_id": WIPE["wipe_id"], "state": "refused", "detail": "the remote wipe is off on this phone"}, "m-wstat-2", proto=P13),
+})
+bad.update({
+ "v13_wipe_request_whole_phone": ("bad_request", env("wipe_request", D, W, dict(WIPE, scope="device"), "m-bad-24", proto=P13)),
+ "v13_wipe_request_over_30_days": ("bad_request", env("wipe_request", D, W, dict(WIPE, expires_ms=WIPE["issued_ms"] + 31 * 86400000), "m-bad-25", proto=P13)),
+ "v13_wipe_request_extra_field": ("bad_request", env("wipe_request", D, W, dict(WIPE, wipe_personal=True), "m-bad-26", proto=P13)),
+ "v13_wipe_status_unknown_state": ("bad_request", env("wipe_status", W, D, {"wipe_id": WIPE["wipe_id"], "state": "erased"}, "m-bad-27", proto=P13)),
+})
 # An assignment whose `plan` is unusable. The assignment itself is still a valid assignment and must still run: a phone
 # IGNORES a manifest it cannot accept (see docs/FLEET.md "Plan manifest"), it never refuses the job because of it.
 def asg_with(plan, mid):

@@ -72,3 +72,26 @@ def spki_fingerprint(crt_path):
     pub = _openssl("x509", "-in", crt_path, "-pubkey", "-noout")
     der = _openssl("pkey", "-pubin", "-outform", "DER", input=pub)
     return hashlib.sha256(der).hexdigest()
+
+
+def spki_der(crt_path) -> bytes:
+    """The DER SubjectPublicKeyInfo of the coordinator certificate (its SHA-256 is what phones pin)."""
+    pub = _openssl("x509", "-in", crt_path, "-pubkey", "-noout")
+    return _openssl("pkey", "-pubin", "-outform", "DER", input=pub)
+
+
+def sign_ecdsa(key_path, message: bytes) -> str:
+    """SHA256withECDSA (DER, base64) with the coordinator's own key, via the openssl CLI. Verifiable with `verify_ecdsa`
+    and with Java's `Signature.getInstance("SHA256withECDSA")`."""
+    with tempfile.TemporaryDirectory() as d:
+        mg = os.path.join(d, "msg")
+        with open(mg, "wb") as fh:
+            fh.write(message)
+        sig = _openssl("dgst", "-sha256", "-sign", key_path, mg)
+    return base64.b64encode(sig).decode()
+
+
+def spki_der_to_pem(der: bytes) -> str:
+    b = base64.b64encode(der).decode()
+    return "-----BEGIN PUBLIC KEY-----\n" + "\n".join(b[i:i + 64] for i in range(0, len(b), 64)) + "\n-----END PUBLIC KEY-----\n"
+
