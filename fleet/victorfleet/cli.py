@@ -108,7 +108,7 @@ def print_features(rows):
     for d in rows:
         f = d.get("features", {})
         print(f"{d['id']}  {d['name']}  connected={d['connected']}")
-        for k in ("terminal", "shell_oneshot", "terminal_root", "messaging_sms", "messaging_email", "mic_droidcommand", "mic_keyboard", "remote_wipe"):
+        for k in ("terminal", "shell_oneshot", "terminal_root", "messaging_sms", "messaging_email", "mic_droidcommand", "mic_keyboard", "remote_wipe", "remote_wipe_phone"):
             x = f.get(k, {})
             print(f"    {k:16} {x.get('state','?'):28} {x.get('action') or ''}")
 
@@ -224,15 +224,28 @@ def cmd_verify_shell(a):
 
 
 def cmd_wipe(a):
-    """Signed remote wipe of a lost phone's Island work profile. Only Island: nothing here erases the phone itself."""
+    """Signed remote wipe of a lost phone: its Island work profile, or (rooted phones whose owner turned it on in
+    DroidCommand) the whole phone."""
     if a.wcmd == "list": return show(call("GET", "/wipes"))
     if a.wcmd == "status": return show(call("GET", f"/wipes/{a.wipe_id}"))
     if a.wcmd == "cancel": return show(call("POST", f"/wipes/{a.wipe_id}/cancel"))
+    what = "Island" if a.wcmd == "island" else "the WHOLE phone"
     if a.confirm != a.device:
-        print("ERROR: to erase Island on that phone, repeat its device id: --confirm " + a.device, file=sys.stderr); return 2
-    r = call("POST", "/wipes", {"device": a.device, "scope": "island", "confirm": a.confirm, "lifetime_s": (a.days or 7) * 86400})
-    print("Wipe queued and signed. The phone erases Island the next time DroidCommand connects, if the remote wipe is on in "
-          "VictorLaunch there. It can be cancelled only until the phone picks it up.", file=sys.stderr)
+        print(f"ERROR: to erase {what} on that phone, repeat its device id: --confirm " + a.device, file=sys.stderr); return 2
+    body = {"device": a.device, "scope": a.wcmd, "confirm": a.confirm, "lifetime_s": (a.days or 7) * 86400}
+    if a.wcmd == "phone":
+        if not a.erase_everything:
+            print("ERROR: a whole-phone wipe factory-resets the phone and erases everything on it; add --erase-everything",
+                  file=sys.stderr); return 2
+        body["erase_everything"] = True
+    r = call("POST", "/wipes", body)
+    if a.wcmd == "phone":
+        print("Wipe queued and signed. The next time DroidCommand connects, the phone factory-resets if its whole-phone wipe "
+              "is on (rooted phones only); if root fails there, it erases Island instead. It can be cancelled only until the "
+              "phone picks it up.", file=sys.stderr)
+    else:
+        print("Wipe queued and signed. The phone erases Island the next time DroidCommand connects, if the remote wipe is on in "
+              "VictorLaunch there. It can be cancelled only until the phone picks it up.", file=sys.stderr)
     return show({k: r[k] for k in ("id", "device_id", "scope", "state", "expires_ms")})
 
 
@@ -407,11 +420,15 @@ def main(argv=None):
     mo = misp.add_parser("offer"); mo.add_argument("device"); mo.add_argument("--offer-file", help="file holding the vmic1 line (default: stdin)")
     mo.add_argument("--pc-name")
     misp.add_parser("list"); mis = misp.add_parser("status"); mis.add_argument("offer_id")
-    wp = sp.add_parser("wipe", help="signed remote wipe of a lost phone's Island work profile (VictorLaunch must have it turned on)")
+    wp = sp.add_parser("wipe", help="signed remote wipe of a lost phone's Island, or of a rooted phone (the phone must have it turned on)")
     wsp = wp.add_subparsers(dest="wcmd", required=True)
     wi = wsp.add_parser("island", help="erase Island on a paired phone"); wi.add_argument("device")
     wi.add_argument("--confirm", required=True, help="repeat the device id")
     wi.add_argument("--days", type=int, help="how long the phone may still pick it up (1 to 30, default 7)")
+    wph = wsp.add_parser("phone", help="factory-reset a paired rooted phone (whole-phone wipe on in DroidCommand)"); wph.add_argument("device")
+    wph.add_argument("--confirm", required=True, help="repeat the device id")
+    wph.add_argument("--erase-everything", action="store_true", help="required: this erases everything on the phone")
+    wph.add_argument("--days", type=int, help="how long the phone may still pick it up (1 to 30, default 7)")
     wsp.add_parser("list"); wst = wsp.add_parser("status"); wst.add_argument("wipe_id")
     wc = wsp.add_parser("cancel", help="cancel a wipe the phone has not picked up yet"); wc.add_argument("wipe_id")
     ms = sp.add_parser("message", help="prepare an SMS/email draft and hand it to VictorSMS on a phone for the owner to review")
