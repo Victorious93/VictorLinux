@@ -170,6 +170,18 @@ class InputFetchTests(Base):
                     inputs.fetch_input(self.transport(), dict(self.ref, **change), self.staging)
         connection.assert_not_called()
 
+    def test_body_longer_or_shorter_than_declared_is_never_kept(self):
+        # The assignment's size is enforced both ways: extra bytes are refused for good (WorkerError),
+        # missing bytes are a cut-short download the worker may retry (ConnectionLost).
+        with self.assertRaisesRegex(lw.WorkerError, "longer than the assignment declared"):
+            inputs.fetch_input(self.transport(), dict(self.ref, size=len(DATA) - 1), self.staging)
+        self.assert_nothing_staged()
+        with self.assertRaisesRegex(lw.ConnectionLost, "cut short"):
+            inputs.fetch_input(self.transport(), dict(self.ref, size=len(DATA) + 1), self.staging)
+        self.assert_nothing_staged()
+        # The honest reference still works afterwards: a refusal leaves no marker behind.
+        self.assertEqual(inputs.fetch_input(self.transport(), self.ref, self.staging).read_bytes(), DATA)
+
     def test_symlinked_staging_directory_is_refused(self):
         real = Path(self.dir) / "real"
         real.mkdir(mode=0o700)
