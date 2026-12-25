@@ -676,22 +676,52 @@ def run_restore(backup, target_root, force=False, dry_run=False):
     if dry_run:
         return result
     backup_path = Path(backup)
+    as_root = os.geteuid() == 0
     for item in verified["files"]:
         dest = target_join(target_root, item["path"])
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        owner = make_parents(target_root, dest.parent) if as_root else None
+        if not as_root:
+            dest.parent.mkdir(parents=True, exist_ok=True)
         mode = item.get("mode")
         if dest.exists() or dest.is_symlink():
             if dest.is_symlink() or dest.is_dir():
                 raise BackupError(f"refusing to write through unsafe target: {dest}")
             if not force:
                 raise BackupError(f"refusing to overwrite existing file: {item['path']}")
+            st = os.lstat(dest)
             if mode is None:
-                mode = stat.S_IMODE(os.lstat(dest).st_mode) & 0o777
-        restore_one(backup_path / PAYLOAD_DIR / item["path"], dest, item, 0o600 if mode is None else mode)
+                mode = stat.S_IMODE(st.st_mode) & 0o777
+            if as_root:
+                owner = (st.st_uid, st.st_gid)
+        restore_one(backup_path / PAYLOAD_DIR / item["path"], dest, item, 0o600 if mode is None else mode, owner)
     return result
 
 
-def restore_one(src, dest, item, mode):
+def make_parents(target_root, directory):
+    """Create the missing parent directories of a restored file and return the (uid, gid) it should get.
+
+    Ownership is not stored in a backup (user ids differ between installs, and a backup must not choose who owns files on
+    the target). Run as root, each restored file and each directory created for it takes the owner of the nearest
+    directory that already existed under the target root, so home/victor/projects/... stays the owner's when
+    home/victor exists and etc/victorlinux/... stays root's."""
+    target_root = Path(target_root)
+    missing = []
+    current = Path(directory)
+    while not current.exists() and current != target_root:
+        missing.append(current)
+        current = current.parent
+    if current.is_symlink() or not current.is_dir():
+        raise BackupError(f"target path parent is not a directory: {current}")
+    st = os.lstat(current)
+    owner = (st.st_uid, st.st_gid)
+    for path in reversed(missing):
+        path.mkdir(mode=0o700)
+        os.chown(path, *owner, follow_symlinks=False)
+        os.chmod(path, 0o755)
+    return owner
+
+
+def restore_one(src, dest, item, mode, owner=None):
     """Write next to the target, check the bytes, then rename over it. Until the rename the existing file is untouched,
     so a full disk or a bad read never leaves the owner with neither the old file nor the restored one."""
     tmp = dest.with_name(f".{dest.name}.victor-restore-{os.getpid()}")
@@ -700,6 +730,8 @@ def restore_one(src, dest, item, mode):
         digest, size = sha256_file(tmp)
         if digest != item["sha256"] or size != item["size"]:
             raise BackupError(f"restore verification failed: {item['path']}")
+        if owner is not None:
+            os.chown(tmp, *owner, follow_symlinks=False)
         os.chmod(tmp, mode)
         if dest.is_symlink() or dest.is_dir():
             raise BackupError(f"refusing to write through unsafe target: {dest}")
