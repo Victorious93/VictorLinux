@@ -638,6 +638,45 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(sum(runs), 1)
         self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
 
+    def test_storage_full_while_recording_a_cancel_acks_nothing_then_cancels_once_after_recovery(self):
+        import sqlite3
+        w = self.worker("fullcancel")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "hash", "op": "linux.hash_text", "args": {"text": "abc"},
+                                                    "device": w.device, "idempotent": True}]})
+        self.svc.coord.approve_plan(pid)
+        w.cycle()  # assignment journaled (attempt pending), ACK queued
+        db = w.j.db
+        self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0], "pending")
+        self.assertEqual(self.svc.coord.cancel_job(f"{pid}.hash"), "cancelling")
+        # Full disk at the moment the cancel would be recorded against the attempt.
+        db.execute("CREATE TEMP TRIGGER fullcancel BEFORE UPDATE ON attempts WHEN NEW.status='cancelled' "
+                   "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+        failed = False
+        with patch.object(lw, "execute") as execute:
+            for _ in range(5):
+                try:
+                    w.cycle()
+                except sqlite3.Error:
+                    failed = True
+                    break
+            self.assertTrue(failed, "the full-disk fault never fired")
+            # Rolled back whole: attempt untouched, no cancel_ack queued, job not yet cancelled.
+            self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0], "pending")
+            queued = [json.loads(r["body"])["type"] for r in db.execute("SELECT body FROM outgoing")]
+            self.assertNotIn("cancel_ack", queued)
+            self.assertEqual(self.job(pid, "hash")["state"], "cancelling")
+            db.execute("DROP TRIGGER fullcancel")
+            for _ in range(8):
+                w.cycle()
+                if self.job(pid, "hash")["state"] == "cancelled":
+                    break
+            execute.assert_not_called()
+        self.assertEqual(self.job(pid, "hash")["state"], "cancelled")
+        self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0], "cancelled")
+        cancelled = self.svc.store.q("SELECT id FROM events WHERE job_id=? AND kind='cancelled'", (f"{pid}.hash",))
+        self.assertEqual(len(cancelled), 1)
+
     def test_storage_full_while_recording_an_assignment_acks_nothing_then_runs_once_after_recovery(self):
         import sqlite3
         w = self.worker("fullrecv")
