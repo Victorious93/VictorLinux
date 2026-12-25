@@ -70,6 +70,17 @@ Merged on `main` as [PR #189](https://github.com/Victorious93/VictorLinux/pull/1
 - [ ] Verify interactive shell, one-shot commands, exit status, root/Shizuku permission paths, consent, revocation, network loss, restart, and simultaneous sessions.
 - [ ] Verify optional RustDeskV/Mesh connectivity and real hardware compatibility. Record device/OS versions, artifact hashes and observed results.
 
+## VictorRoute and desktop assistance (2026-12-24, planned)
+
+Source of ideas — [OpenUltron review](https://github.com/codeWithNitish01/OpenUltron/tree/81de965a08a1bfbfb7838745d6d1d7ab04ad233a). Keep the existing coordinator and paired Model Link.
+
+- [ ] P1. Extend the metadata-only VictorRoute preview in `fleet/victorfleet/victorroute.py`. Retain eligibility, the 90% pass floor, task quality, p95 latency and load ordering. Show sample age, availability, first-token latency and rejection reasons. Check task complexity, memory budget including VRAM, thermal state and battery before ranking. Respect privacy policy and model pins. Never race real prompts across providers.
+- [ ] P1. Compare recommendations against current placement on fixed tasks. Simulate stale scores, a fast failing worker, missing memory data, overheating and a disconnected pinned model. Report quality, latency and failure rates. Keep activation separate and owner-controlled.
+- [ ] P2. Pair a phone voice session with one PC over the authenticated channel. Show the listening device, target and a visible desktop pointer before actions. Require local consent for control and fresh approval for sensitive actions. Offer mute, takeover and stop on both ends.
+- [ ] P2. Test a changed window, simultaneous input, microphone revocation and a lost link mid-action. Release held inputs, silence capture and drop queued work. Require a new session before resuming. Check desktop support per session type and fall back to view-only when control is unavailable.
+
+Training evidence belongs in the [Night School plan](../fleet/experiments/NIGHT_SCHOOL.md).
+
 ## Contribution and completion rules
 
 1. Check current main, open PRs and existing tests before implementing; avoid duplicate work.
