@@ -37,6 +37,8 @@ jobs:
           python3 -m py_compile installer-preview/victor-installed-verify
           python3 -m py_compile installer-preview/victor-installed-backup
           python3 -I -m unittest discover -s tests -p 'test_*.py' -v
+          # Restoring as root sets owners; that test is skipped unprivileged, so run the backup tests once as root too.
+          sudo python3 -I -m unittest discover -s tests -p 'test_installed_backup.py' -v
 
   iso:
     needs: checks
