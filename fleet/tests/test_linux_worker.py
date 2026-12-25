@@ -599,6 +599,45 @@ class LinuxIntegration(unittest.TestCase):
         self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
         self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
 
+    def test_storage_full_while_closing_a_delivered_result_resends_it_without_running_again(self):
+        import sqlite3
+        w = self.worker("fulldone")
+        w.cycle()
+        pid = self.svc.coord.submit_plan({"jobs": [{"key": "hash", "op": "linux.hash_text", "args": {"text": "abc"}}]}, auto_approve=True)
+        db = w.j.db
+        # Full disk at the moment the worker would mark the delivered result as done.
+        db.execute("CREATE TEMP TRIGGER fulldone BEFORE UPDATE ON attempts WHEN NEW.status='done' "
+                   "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+        runs = []
+        real_execute = lw.execute
+        def counting(*a, **k):
+            runs.append(1)
+            return real_execute(*a, **k)
+        failed = False
+        with patch.object(lw, "execute", counting):
+            for _ in range(10):
+                try:
+                    w.cycle()
+                except sqlite3.Error:
+                    failed = True
+                    break
+            self.assertTrue(failed, "the full-disk fault never fired")
+            # The coordinator already accepted the result; the worker could not record that.
+            self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
+            self.assertEqual(db.execute("SELECT status FROM attempts").fetchone()[0], "result")
+            queued = [json.loads(r["body"])["type"] for r in db.execute("SELECT body FROM outgoing")]
+            self.assertIn("complete", queued)
+            db.execute("DROP TRIGGER fulldone")
+            for _ in range(5):
+                w.cycle()
+                if db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0]:
+                    break
+        # The same stored result was sent again and closed; the job did not run a second time.
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM attempts WHERE status='done'").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM outgoing WHERE body LIKE '%\"complete\"%'").fetchone()[0], 0)
+        self.assertEqual(sum(runs), 1)
+        self.assertEqual(self.job(pid, "hash")["state"], "succeeded")
+
     def test_storage_full_while_recording_an_assignment_acks_nothing_then_runs_once_after_recovery(self):
         import sqlite3
         w = self.worker("fullrecv")
