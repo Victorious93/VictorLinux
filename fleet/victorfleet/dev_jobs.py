@@ -54,6 +54,10 @@ PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.DOTALL,
 )
+# Output is capped before it is sanitized, so a key block or token can be cut off at the cap.
+# An unterminated key block is redacted to the end of the text; a token prefix at the very end is too.
+PRIVATE_KEY_OPEN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*\Z", re.DOTALL)
+TRAILING_TOKEN_RE = re.compile(r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_|sk-)[A-Za-z0-9_-]*\Z")
 
 PYTEST_FLAGS = frozenset({
     "-q", "-v", "-vv", "-x", "-s",
@@ -493,6 +497,8 @@ def sanitize_output(data):
         text = str(data)
     text = ANSI_RE.sub("", text)
     text = PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+    text = PRIVATE_KEY_OPEN_RE.sub("[REDACTED PRIVATE KEY]", text)
+    text = TRAILING_TOKEN_RE.sub("[REDACTED TOKEN]", text)
     text = GITHUB_TOKEN_RE.sub("[REDACTED TOKEN]", text)
     text = SK_TOKEN_RE.sub("[REDACTED TOKEN]", text)
     text = BEARER_RE.sub("Bearer [REDACTED]", text)
