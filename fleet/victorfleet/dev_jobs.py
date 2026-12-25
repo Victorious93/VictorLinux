@@ -54,6 +54,12 @@ AWS_KEY_ID_RE = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 # A password or token placed before the host in a URL ("https://user:secret@host/...").
 URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*:[^\s/@]+@")
 BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+=/]+")
+# "NAME=value" where NAME contains password, secret, token, api key, private key or credential.
+# Only "=" is matched ("token: expected" in an error message is left alone). Quoted values may hold spaces.
+SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b([A-Za-z0-9_.-]*(?:passw(?:or)?d|passwd|secret|token|api[_-]?key|private[_-]?key|credential)"
+    r"[A-Za-z0-9_.-]*\s*=\s*)(?!\[REDACTED)(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)"
+)
 PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
     re.DOTALL,
@@ -509,6 +515,7 @@ def sanitize_output(data):
     text = AWS_KEY_ID_RE.sub("[REDACTED TOKEN]", text)
     text = URL_CREDENTIALS_RE.sub(r"\1[REDACTED]@", text)
     text = BEARER_RE.sub("Bearer [REDACTED]", text)
+    text = SECRET_ASSIGNMENT_RE.sub(r"\1[REDACTED]", text)
     cleaned = []
     for char in text:
         if char in "\n\t" or (ord(char) >= 32 and char != "\x7f"):
