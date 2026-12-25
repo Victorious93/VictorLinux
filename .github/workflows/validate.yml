@@ -90,6 +90,26 @@ jobs:
         run: python3 -m unittest discover -s fleet/tests -p 'test_draft_offers.py' -v
       - name: Signed remote wipe of Island (protocol 1.3, simulated phones)
         run: python3 -m unittest discover -s fleet/tests -p 'test_remote_wipe.py' -v
+      - name: Fleet tests with no step of their own (retention, backoff, mic offer, terminal, VOS resources)
+        run: |
+          for t in test_journal_retention test_linux_worker_backoff test_mic_offer test_terminal_final_input \
+                   test_terminal_messaging test_vos_coordinator_integration test_vos_resources; do
+            python3 -m unittest discover -s fleet/tests -p "$t.py" -v
+          done
+      - name: Every fleet test file is run by some workflow
+        run: |
+          # test_local_inference_real.py needs a real llama-server and is run by hand (see its docstring).
+          missing=0
+          for f in fleet/tests/test_*.py; do
+            n=$(basename "$f")
+            [ "$n" = test_local_inference_real.py ] && continue
+            case "$n" in test_agent_gateway*.py) continue ;; esac
+            if ! grep -q -- "$n\|${n%.py}\b" .github/workflows/*.yml; then
+              echo "::error file=$f::$n is not run by any workflow; add it to validate.yml"
+              missing=1
+            fi
+          done
+          exit $missing
       - name: Portable node and installer preflight tests
         run: |
           python3 -m unittest discover -s fleet/tests -p 'test_node.py' -v
