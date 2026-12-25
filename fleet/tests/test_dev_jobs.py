@@ -329,6 +329,17 @@ class DevelopmentJobTests(unittest.TestCase):
         self.assertTrue(sink["truncated"])
         self.assertNotIn("MIIE", sanitize_output(sink["data"]))
 
+    def test_url_credentials_fine_grained_tokens_and_cloud_key_ids_are_redacted(self):
+        self.assertEqual(sanitize_output("fetch https://user:hunter2pass@example.com/r.git ok"),
+                         "fetch https://[REDACTED]@example.com/r.git ok")
+        self.assertEqual(sanitize_output("ssh://deploy:p%40ss@host:22/x"), "ssh://[REDACTED]@host:22/x")
+        self.assertEqual(sanitize_output("pat github_pat_11ABCDEFG0abcdefgh_zzzz"), "pat [REDACTED TOKEN]")
+        self.assertEqual(sanitize_output("id AKIAABCDEFGHIJKLMNOP end"), "id [REDACTED TOKEN] end")
+        # Ordinary URLs, host:port text and plain words stay as they are.
+        for plain in ("https://example.com/a:b@c", "http://localhost:8080/path", "mail me at a@b.org",
+                      "AKIA-short", "github_pat is a prefix"):
+            self.assertEqual(sanitize_output(plain), plain)
+
     def test_invalid_symlink_and_unprepared_workspace_refusal(self):
         missing = self.base / "not-a-workspace"
         missing.mkdir(mode=0o700)
