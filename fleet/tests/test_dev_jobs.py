@@ -306,6 +306,29 @@ class DevelopmentJobTests(unittest.TestCase):
         cleaned = sanitize_output("\x1b[31mred\x1b[0m\x07\n\tok ghp_" + "Z" * 20)
         self.assertEqual(cleaned, "red\n\tok [REDACTED TOKEN]")
 
+    def test_secrets_cut_off_by_the_output_cap_are_still_redacted(self):
+        # The cap is applied to raw bytes before sanitizing, so the end marker or the rest of a token may be missing.
+        cut_key = sanitize_output("ok\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk")
+        self.assertEqual(cut_key, "ok\n[REDACTED PRIVATE KEY]")
+        self.assertNotIn("b3BlbnNz", cut_key)
+        self.assertEqual(sanitize_output("x ghp_AB"), "x [REDACTED TOKEN]")
+        self.assertEqual(sanitize_output("x sk-"), "x [REDACTED TOKEN]")
+        # A complete key block followed by normal text keeps the text.
+        self.assertEqual(
+            sanitize_output("-----BEGIN RSA PRIVATE KEY-----\nzz\n-----END RSA PRIVATE KEY-----\nafter"),
+            "[REDACTED PRIVATE KEY]\nafter",
+        )
+        # Ordinary text that merely contains the letters is untouched.
+        self.assertEqual(sanitize_output("ask-me and ghp is fine"), "ask-me and ghp is fine")
+        # Through the real byte cap: a key that starts just before the cap leaves no key material.
+        raw = b"A" * 40 + b"\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA"
+        sink = {}
+        from victorfleet.dev_jobs import _read_capped
+        import io
+        _read_capped(io.BytesIO(raw), 80, sink)
+        self.assertTrue(sink["truncated"])
+        self.assertNotIn("MIIE", sanitize_output(sink["data"]))
+
     def test_invalid_symlink_and_unprepared_workspace_refusal(self):
         missing = self.base / "not-a-workspace"
         missing.mkdir(mode=0o700)
