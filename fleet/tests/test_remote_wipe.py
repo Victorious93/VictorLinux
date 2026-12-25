@@ -111,6 +111,29 @@ class TestRemoteWipe(TermBase):
         with self.assertRaises(ProtocolError):
             self.ask(w, lifetime_s=31 * 86400)         # over 30 days
 
+    def test_a_phone_that_acts_on_a_wipe_the_coordinator_expired_is_believed(self):
+        # The phone was handed the wipe, then the coordinator's clock passed the expiry before the phone's report arrived.
+        # Recording "expired" for an Island that was really erased would tell the owner nothing happened.
+        w = self.pinned(start_polling=False)
+        r = self.ask(w, lifetime_s=3600)
+        w.exchange([], wait_s=0)                       # handed over, not yet acknowledged
+        self.tick(advance=3601)
+        self.assertEqual(self.W.get(r["id"])["state"], "expired")
+        dev = self.svc.store.one("SELECT * FROM devices WHERE id=?", (w.device_id,))
+        self.W.on_status(dev, {"wipe_id": r["id"], "state": "received"})
+        self.assertEqual(self.W.get(r["id"])["state"], "expired")       # a late "received" changes nothing
+        self.W.on_status(dev, {"wipe_id": r["id"], "state": "wiping"})
+        self.assertEqual(self.W.get(r["id"])["state"], "wiping")
+        self.W.on_status(dev, {"wipe_id": r["id"], "state": "done"})
+        self.assertEqual(self.W.get(r["id"])["state"], "done")
+        kinds = [e["kind"] for e in self.svc.store.q("SELECT kind FROM events WHERE device_id=?", (w.device_id,))]
+        self.assertIn("wipe_wiping_after_expiry", kinds)
+        # A cancelled wipe was never handed to the phone, so a report for it is still ignored.
+        r2 = self.ask(w)
+        self.W.cancel(r2["id"])
+        self.W.on_status(dev, {"wipe_id": r2["id"], "state": "done"})
+        self.assertEqual(self.W.get(r2["id"])["state"], "cancelled")
+
     def test_a_status_from_another_phone_is_rejected_and_a_final_state_stays(self):
         a, b = self.pinned("a", start_polling=False), self.pinned("b", start_polling=False)
         r = self.ask(a)
@@ -130,7 +153,7 @@ class TestRemoteWipe(TermBase):
 
     def test_fixtures_validate_and_the_fixture_signature_is_real(self):
         fx = os.path.join(os.path.dirname(__file__), "..", "fixtures", "v1")
-        for n in ("wipe_request_island", "wipe_status_wiping", "wipe_status_refused"):
+        for n in ("wipe_request_island", "wipe_request_phone", "wipe_status_wiping", "wipe_status_refused"):
             e = json.load(open(os.path.join(fx, n + ".json")))
             validate_envelope(e); P.validate_any_payload(e["type"], e["payload"])
             self.assertEqual(e["protocol"]["minor"], 3)
@@ -138,10 +161,6 @@ class TestRemoteWipe(TermBase):
         q = p["payload"]
         msg = wipe_signing_message(q["wipe_id"], p["target"], q["scope"], q["issued_ms"], q["expires_ms"])
         self.assertTrue(tlsutil.verify_ecdsa(tlsutil.spki_der_to_pem(base64.b64decode(q["coordinator_key"])), msg, q["signature"]))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
     def test_a_whole_phone_wipe_needs_erase_everything_and_the_phones_own_switch(self):
         w = self.pinned("rooted")
@@ -167,3 +186,6 @@ if __name__ == "__main__":
         # The same signature can't be replayed as an Island wipe, or the other way round.
         self.assertFalse(tlsutil.verify_ecdsa(key, wipe_signing_message(p["wipe_id"], w.device_id, "island", p["issued_ms"], p["expires_ms"]), p["signature"]))
 
+
+if __name__ == "__main__":
+    unittest.main()
