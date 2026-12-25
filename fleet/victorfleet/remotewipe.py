@@ -12,7 +12,8 @@ The scoped client API and the agent gateway cannot reach it.
   there (with Allow on the phone). Nothing here can erase the personal profile or the whole phone.
 * Limits: one open wipe per phone, at most `daily_limit` per phone in 24 hours, a lifetime of 1 hour to 30 days (7 days by default).
   A wipe the phone has not picked up yet can be cancelled; one it already holds cannot.
-* States: queued -> received -> wiping -> done, or refused | failed (the phone says why), expired, cancelled.
+* States: queued -> received -> wiping -> done, or refused | failed (the phone says why), expired, cancelled. A phone that reports
+  wiping/done/refused/failed for a wipe the coordinator already expired is believed: its state replaces "expired".
 """
 import base64, threading, time
 from . import tlsutil
@@ -108,6 +109,16 @@ class WipeHub:
             if r["device_id"] != dev["id"]:
                 raise ProtocolError("unauthorized", "that wipe belongs to another device")
             st = p["state"]
+            # The coordinator may have expired a wipe the phone had already been handed (it was delivered but not yet acked, or
+            # acked as received) or accepted just before its own clock said expired. What the phone reports it did then is the
+            # truth, so a later wiping/done/refused/failed replaces "expired" instead of being dropped. A late "received" says
+            # nothing new and would only be expired again, so it stays an event.
+            if r["state"] == "expired" and st != "received":
+                with self.store.tx() as db:
+                    db.execute("UPDATE wipe_requests SET state=?, detail=?, updated_ms=? WHERE id=?",
+                               (st, (p.get("detail") or "")[:200] or None, self._ms(), r["id"]))
+                    self.store.event("wipe_" + st + "_after_expiry", "warn", device_id=dev["id"], detail=r["id"], db=db)
+                return
             if r["state"] in WIPE_FINAL or ORDER.get(st, 9) < ORDER.get(r["state"], 0):
                 if st != r["state"]:
                     self.store.event("wipe_conflicting_status_ignored", "warn", device_id=dev["id"], detail=f"{r['id']} {r['state']}->{st}")
