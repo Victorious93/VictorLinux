@@ -49,6 +49,10 @@ ANSI_RE = re.compile(
 )
 GITHUB_TOKEN_RE = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}\b")
 SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
+GITHUB_PAT_RE = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{8,}\b")
+AWS_KEY_ID_RE = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
+# A password or token placed before the host in a URL ("https://user:secret@host/...").
+URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*:[^\s/@]+@")
 BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+=/]+")
 PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -501,6 +505,9 @@ def sanitize_output(data):
     text = TRAILING_TOKEN_RE.sub("[REDACTED TOKEN]", text)
     text = GITHUB_TOKEN_RE.sub("[REDACTED TOKEN]", text)
     text = SK_TOKEN_RE.sub("[REDACTED TOKEN]", text)
+    text = GITHUB_PAT_RE.sub("[REDACTED TOKEN]", text)
+    text = AWS_KEY_ID_RE.sub("[REDACTED TOKEN]", text)
+    text = URL_CREDENTIALS_RE.sub(r"\1[REDACTED]@", text)
     text = BEARER_RE.sub("Bearer [REDACTED]", text)
     cleaned = []
     for char in text:
