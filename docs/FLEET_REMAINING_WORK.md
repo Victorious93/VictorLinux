@@ -90,3 +90,14 @@ Training evidence belongs in the [Night School plan](../fleet/experiments/NIGHT_
 5. Do not log shell contents, credentials or pairing secrets. Do not weaken security gates to make tests pass.
 
 This backlog covers fleet shell/coordinator readiness, not every unrelated Victorious Framework repository or feature.
+
+## Victorious Continuity
+
+Planned under the [shared fleet roadmap](https://github.com/Victorious93/fleet-manifest/blob/main/ROADMAP.md#victorious-continuity). Phase numbers follow the fleet plan.
+
+- [ ] **Phases 1–3.** Manage concurrent phone sessions independently. Show directional grants and accept explicitly selected files, tabs and document revisions. Offer development workspace handoff by project and revision with confirmation before opening. Exclude credentials and shell history.
+- [ ] **Phase 4.** Use RustDeskV for display and input. Report mirrored and extended desktop support separately.
+- [ ] **Phase 5.** Extend the VictorRoute preview with measured worker availability, model fit and privacy exclusions. Require approval before transferring conversation context or a Training Center checkpoint. Reconcile receipts by job ID before retry.
+- [ ] **Phase 6.** Start a paired local web dashboard read-only. Show transport, last contact and missing grants. Require separate authorization for actions and close sessions on revocation.
+
+Test three simultaneous phones, a dropped acknowledgment and a revoked browser. Confirm one job receipt, isolation of other sessions and normal standalone boot.
