@@ -46,6 +46,8 @@ node tests/browser_ui.js                       # Control Center browser checks (
 - `validate.yml` ("Validate"): renders every profile, shellchecks scripts, Python suites, four
   simulated phones, fleet client API (TLS + SQLite), agent gateway + MCP smoke, dev workspace,
   coordinator SQLite recovery, draft retry/offer safety, node and installer preflight, browser checks.
+  A guard step fails Validate when a `fleet/tests/test_*.py` file is not named in any workflow, so add a new
+  fleet test file to `validate.yml` in the same PR.
 - `build-iso.yml` ("Build ISO"): Arch ISO build plus boot test, on PRs that touch image files and on
   manual dispatch (profile inputs). Large packs need a self-hosted runner.
 - `debian-iso.yml`, `pi-image.yml`: Debian ISO and Pi image builds.
