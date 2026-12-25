@@ -340,6 +340,23 @@ class DevelopmentJobTests(unittest.TestCase):
                       "AKIA-short", "github_pat is a prefix"):
             self.assertEqual(sanitize_output(plain), plain)
 
+    def test_generic_secret_assignments_are_redacted(self):
+        cases = {
+            "DB_PASSWORD=hunter2": "DB_PASSWORD=[REDACTED]",
+            "export API_KEY = abc123 done": "export API_KEY = [REDACTED] done",
+            "client_secret='two words' x": "client_secret=[REDACTED] x",
+            'auth.token="a b c"': "auth.token=[REDACTED]",
+            "AWS_SECRET_ACCESS_KEY=wJalr/XUtn+K7": "AWS_SECRET_ACCESS_KEY=[REDACTED]",
+            "token=ghp_ABCDEFGH12345": "token=[REDACTED TOKEN]",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(sanitize_output(raw), want, raw)
+        # Idempotent, and unrelated text stays as it is.
+        self.assertEqual(sanitize_output("password=[REDACTED]"), "password=[REDACTED]")
+        for plain in ("token: expected", "tokens counted = 5 words", "x = 1", "passwordless login ok",
+                      "secret santa"):
+            self.assertEqual(sanitize_output(plain), plain)
+
     def test_invalid_symlink_and_unprepared_workspace_refusal(self):
         missing = self.base / "not-a-workspace"
         missing.mkdir(mode=0o700)
