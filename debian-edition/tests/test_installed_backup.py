@@ -362,6 +362,29 @@ class InstalledBackupTests(unittest.TestCase):
         leftovers = [p.name for p in marker.parent.iterdir() if "victor-restore" in p.name]
         self.assertEqual(leftovers, [])
 
+    @unittest.skipUnless(os.geteuid() == 0, "needs root to restore as root and set other owners")
+    def test_restore_as_root_gives_files_the_owner_of_the_directory_they_land_in(self):
+        self.assertEqual(self.backup().returncode, 0)
+        home = self.target / "home/victor"
+        home.mkdir(parents=True)
+        os.chown(home, 4242, 4243)
+        kept = self.target / "var/lib/victorlinux/installed-data/settings/llama.json"
+        write_file(kept, "older settings\n", mode=0o644)
+        os.chown(kept, 5000, 5001)
+        restored = run_cli("restore", "--backup", str(self.dest), "--target-root", str(self.target), "--force")
+        self.assertEqual(restored.returncode, 0, restored.stderr + restored.stdout)
+        owner = lambda rel: (lambda st: (st.st_uid, st.st_gid))((self.target / rel).lstat())
+        # Under the owner's existing home: the owner's, including the directories created on the way.
+        self.assertEqual(owner("home/victor/projects/demo/README"), (4242, 4243))
+        self.assertEqual(owner("home/victor/projects"), (4242, 4243))
+        self.assertEqual(owner("home/victor/.config/victorlinux/ui.json"), (4242, 4243))
+        # Under directories that only root had: root's.
+        self.assertEqual(owner("etc/victorlinux/installed-preview"), (0, 0))
+        self.assertEqual(owner("etc"), (0, 0))
+        # An overwritten file keeps its own owner.
+        self.assertEqual(owner("var/lib/victorlinux/installed-data/settings/llama.json"), (5000, 5001))
+        self.assertEqual(kept.read_bytes(), b'{"ctx":2048}\n')
+
     def test_restore_rejects_symlink_in_target_path(self):
         self.assertEqual(self.backup().returncode, 0)
         outside = self.base / "outside-target"
