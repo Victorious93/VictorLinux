@@ -163,6 +163,46 @@ class LocalInferenceTest(unittest.TestCase):
         self.server.chunks = [event("x" * (li.MAX_LINE + 1))]
         self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")))
 
+    def test_odd_model_listings_and_unknown_finish_reasons_are_errors(self):
+        # A /v1/models answer that is not {"data": [{"id": ...}]} is unreadable, never a match.
+        class Odd(Fake):
+            answer = None
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(self.answer).encode())
+
+        for answer in ({}, {"data": None}, {"data": [{}]}, {"data": ["victor-local"]}, [], None):
+            Odd.answer = answer
+            odd = ThreadingHTTPServer(("127.0.0.1", 0), Odd)
+            odd.posted = []
+            threading.Thread(target=odd.serve_forever, daemon=True).start()
+            try:
+                model = li.LocalModel(odd.server_port, "victor-local")
+                self.assertEqual("bad_response", self.code(model.available), answer)
+            finally:
+                odd.shutdown()
+                odd.server_close()
+        # A finish reason this client does not know is an unfinished answer, not partial text returned as done.
+        for reason in ("tool_calls", "content_filter"):
+            self.server.chunks = [event("part"), event("", reason), "data: [DONE]\n\n"]
+            self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")))
+        # "length" is a real finish and is passed through.
+        self.server.chunks = [event("cut"), event("", "length")]
+        self.assertEqual(("cut", "length"), tuple(getattr(self.model.complete("hi"), f) for f in ("text", "finish")))
+
+    def test_chat_server_errors_and_early_cancel_are_typed(self):
+        for status, code in ((500, "unavailable"), (503, "unavailable"), (401, "unauthorized"), (413, "rejected")):
+            self.server.chat_status = status
+            self.assertEqual(code, self.code(lambda: self.model.complete("hi")), status)
+        # Cancelled before the first request: the server is never contacted.
+        self.server.chat_status = 200
+        self.server.seen.clear()
+        result = self.model.complete("hi", cancelled=lambda: True)
+        self.assertEqual(("", "cancelled"), (result.text, result.finish))
+        self.assertEqual([], self.server.seen)
+
     def test_nothing_listening_is_unavailable(self):
         self.server.shutdown()
         self.server.server_close()
