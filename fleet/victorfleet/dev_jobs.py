@@ -55,10 +55,12 @@ AWS_KEY_ID_RE = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*:[^\s/@]+@")
 BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+=/]+")
 # "NAME=value" where NAME contains password, secret, token, api key, private key or credential.
-# Only "=" is matched ("token: expected" in an error message is left alone). Quoted values may hold spaces.
+# Only "=" is matched ("token: expected" in an error message is left alone). Quoted values may hold spaces. A quote that is
+# never closed (the output cap cut the line, or the program printed it that way) runs to the end of the line, and an unquoted
+# value runs to the next whitespace even through a stray quote, so no part of the value is left behind.
 SECRET_ASSIGNMENT_RE = re.compile(
     r"(?i)\b([A-Za-z0-9_.-]*(?:passw(?:or)?d|passwd|secret|token|api[_-]?key|private[_-]?key|credential)"
-    r"[A-Za-z0-9_.-]*\s*=\s*)(?!\[REDACTED)(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)"
+    r"[A-Za-z0-9_.-]*\s*=\s*)(?!\[REDACTED)(\"[^\"\n]*\"?|'[^'\n]*'?|\S+)"
 )
 PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
