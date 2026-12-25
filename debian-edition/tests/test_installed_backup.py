@@ -283,6 +283,85 @@ class InstalledBackupTests(unittest.TestCase):
         self.assertFalse((self.base / "escape").exists())
         self.assertEqual(list(self.target.iterdir()), [])
 
+    def rewrite_manifest(self, change):
+        """Edit manifest.json and recompute SHA256SUMS, as someone forging a backup would."""
+        manifest_path = self.dest / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        change(manifest)
+        data = json.dumps(manifest, indent=2, sort_keys=True).encode() + b"\n"
+        manifest_path.write_bytes(data)
+        lines = [f"{item['sha256']}  files/{item['path']}\n" for item in manifest["files"]]
+        lines.append(f"{hashlib.sha256(data).hexdigest()}  manifest.json\n")
+        (self.dest / "SHA256SUMS").write_text("".join(lines))
+
+    def forge(self, rel, blob):
+        write_file(self.dest / "files" / rel, blob)
+        digest = hashlib.sha256(blob).hexdigest()
+        self.rewrite_manifest(lambda m: m["files"].append({"path": rel, "size": len(blob), "sha256": digest}))
+
+    def test_a_forged_path_outside_the_backed_up_trees_is_refused_even_with_matching_sums(self):
+        for rel in ("etc/sudoers.d/victor", "root/.bashrc", "home/victor/.bashrc",
+                    "home/victor/projects/.ssh/authorized_keys", "etc/victorlinux/secrets/token",
+                    "home/victor/.config/victorlinux/host-approval.json"):
+            with self.subTest(rel=rel):
+                self.dest = self.base / ("forged-" + hashlib.sha256(rel.encode()).hexdigest()[:8])
+                self.assertEqual(self.backup().returncode, 0)
+                self.forge(rel, b"planted\n")
+                verified = run_cli("verify", "--backup", str(self.dest), "--json")
+                self.assertNotEqual(verified.returncode, 0, verified.stdout)
+                self.assertIn("outside the backed-up trees", json.loads(verified.stdout)["error"])
+                restored = run_cli("restore", "--backup", str(self.dest), "--target-root", str(self.target))
+                self.assertNotEqual(restored.returncode, 0)
+                self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_restore_keeps_each_files_permissions(self):
+        os.chmod(self.source / "home/victor/projects/demo/README", 0o644)
+        os.chmod(self.source / "etc/victorlinux/installed-preview", 0o640)
+        self.assertEqual(self.backup().returncode, 0)
+        restored = run_cli("restore", "--backup", str(self.dest), "--target-root", str(self.target))
+        self.assertEqual(restored.returncode, 0, restored.stderr + restored.stdout)
+        mode = lambda rel: stat.S_IMODE((self.target / rel).stat().st_mode)
+        self.assertEqual(mode("home/victor/projects/demo/README"), 0o644)
+        self.assertEqual(mode("etc/victorlinux/installed-preview"), 0o640)
+        self.assertEqual(mode("home/victor/.config/victorlinux/ui.json"), 0o600)
+
+    def test_a_backup_without_recorded_modes_still_restores_and_an_overwrite_keeps_the_files_mode(self):
+        self.assertEqual(self.backup().returncode, 0)
+        def drop_modes(m):
+            for item in m["files"]:
+                item.pop("mode", None)
+        self.rewrite_manifest(drop_modes)
+        self.assertEqual(run_cli("verify", "--backup", str(self.dest)).returncode, 0)
+        marker = self.target / "home/victor/projects/demo/README"
+        write_file(marker, "owner changed this\n", mode=0o664)
+        forced = run_cli("restore", "--backup", str(self.dest), "--target-root", str(self.target), "--force")
+        self.assertEqual(forced.returncode, 0, forced.stderr + forced.stdout)
+        self.assertEqual(marker.read_bytes(), b"project notes\n")
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o664)
+        self.assertEqual(stat.S_IMODE((self.target / "home/victor/.config/victorlinux/ui.json").stat().st_mode), 0o600)
+
+    def test_a_failed_forced_overwrite_leaves_the_existing_file_in_place(self):
+        import importlib.machinery, importlib.util, errno
+        loader = importlib.machinery.SourceFileLoader("victor_installed_backup_under_test", str(SCRIPT))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertEqual(self.backup().returncode, 0)
+        self.assertEqual(run_cli("restore", "--backup", str(self.dest), "--target-root", str(self.target)).returncode, 0)
+        marker = self.target / "home/victor/projects/demo/README"
+        marker.write_bytes(b"owner changed this\n")
+        real_copy = mod.copy_regular
+        def full_disk(src, dst):
+            real_copy(src, dst)
+            if "README" in Path(dst).name:          # the disk fills while this one file is written
+                raise OSError(errno.ENOSPC, "No space left on device")
+        mod.copy_regular = full_disk
+        with self.assertRaises(OSError):
+            mod.run_restore(str(self.dest), str(self.target), force=True)
+        self.assertEqual(marker.read_bytes(), b"owner changed this\n")
+        leftovers = [p.name for p in marker.parent.iterdir() if "victor-restore" in p.name]
+        self.assertEqual(leftovers, [])
+
     def test_restore_rejects_symlink_in_target_path(self):
         self.assertEqual(self.backup().returncode, 0)
         outside = self.base / "outside-target"
