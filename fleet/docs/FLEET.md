@@ -271,9 +271,11 @@ victor-fleet wipe list | status WIPE_ID | cancel WIPE_ID
   the remote wipe on there, which needs Allow on the phone. DroidCommand reports `wipe_status`: `received`, then `wiping`,
   `done`, `refused` (with the reason, for example the switch is off or the key isn't the pinned one) or `failed`.
 * **Limits:** one open wipe per phone; at most 3 per phone in 24 hours; it expires unpicked after the chosen lifetime and is then no
-  longer sent. It can be cancelled only before the phone picks it up.
+  longer sent. It can be cancelled only before the phone picks it up. If the phone was handed it and then reports `wiping`,
+  `done`, `refused` or `failed` after the coordinator marked it `expired` (the report arrived late, or the clocks differ), the
+  phone's report replaces `expired`, so an erased Island is never recorded as a wipe that did not happen.
 * **Stored:** id, device, scope, state, detail, times, and the signed request in the outbox. Events log `wipe_requested`,
-  `wipe_<state>` and `wipe_cancelled`.
+  `wipe_<state>`, `wipe_<state>_after_expiry` and `wipe_cancelled`.
 
 VERIFIED (`fleet/tests/test_remote_wipe.py`, simulated phone over real HTTPS, real openssl signatures): delivery and a single erase,
 the signature checks against the pinned SPKI and fails for another device id, refusal when the phone's switch is off or the key isn't
