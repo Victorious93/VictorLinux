@@ -357,6 +357,18 @@ class DevelopmentJobTests(unittest.TestCase):
                       "secret santa"):
             self.assertEqual(sanitize_output(plain), plain)
 
+    def test_secret_assignments_with_an_unclosed_quote_or_stray_quote_are_redacted_whole(self):
+        cases = {
+            'DB_PASSWORD="hunter2 (cut off': "DB_PASSWORD=[REDACTED]",
+            "api_key='sk live\nnext line": "api_key=[REDACTED]\nnext line",
+            'password=abc"def tail': "password=[REDACTED] tail",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(sanitize_output(raw), want, raw)
+        # Running it again changes nothing.
+        for want in cases.values():
+            self.assertEqual(sanitize_output(want), want)
+
     def test_invalid_symlink_and_unprepared_workspace_refusal(self):
         missing = self.base / "not-a-workspace"
         missing.mkdir(mode=0o700)
