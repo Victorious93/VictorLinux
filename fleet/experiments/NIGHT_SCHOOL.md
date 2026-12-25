@@ -44,3 +44,9 @@ training changed.
    VictorLinux. Keep promotion manual and rollback available. No automatic
    cloud fallback, real messages, gateway tool, or coordinator permissions
    belong in this preview. It does not install anything on Fleet devices.
+
+## Verified Pilot outcomes (2026-12-24, planned)
+
+- [ ] P2. After DroidCommand can independently verify results, accept only explicitly approved, de-identified task summaries for offline evaluation. Keep task family, model revision, outcome, evidence type and elapsed time. Exclude prompts, screen contents, audio, message text, contacts and secrets.
+- [ ] Treat failures and unknown outcomes as separate counts. Never label them successful or train on a model's own assertion. Deduplicate retries, support deletion and keep evaluation cases separate from any later approved training set.
+- [ ] Test synthetic duplicate, revoked and unverified entries. Require zero unapproved examples and no automatic model promotion or VictorRoute changes.
