@@ -62,3 +62,7 @@ Planned under the [shared fleet roadmap](https://github.com/Victorious93/fleet-m
 **Phase 1 (Linux side), implemented in software, not physically verified.** Per-peer, per-direction, per-capability, expiring Continuity grants are enforced at the coordinator, default-deny, with sharing off by default and no privilege inheritance. Revoking one peer cancels its outstanding Continuity requests and leaves other peers' grants intact. See `fleet/victorfleet/continuity.py` and `fleet/tests/test_continuity_phase1.py`. Real phones, a physical PC boot and Victorious Mesh are not verified.
 
 **Phases 1 and 5.** Follow the [VictorLinux backlog](../../docs/FLEET_REMAINING_WORK.md#victorious-continuity). Test independent worker grants with one offline phone and one lost completion response. Reconcile the job ID before reassignment and verify that no second job starts. Record simulated and physical results separately.
+
+## Mobile AI comparisons · 26 December 2026
+
+The [VictorRoute checklist](../../docs/FLEET_REMAINING_WORK.md#mobile-ai--victorroute-and-worker-comparisons) covers the proposed worker comparisons. The current preview ranks owner-supplied evidence. It does not dispatch prompts or activate a worker. Paired hardware results remain open.
