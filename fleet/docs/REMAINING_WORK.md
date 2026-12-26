@@ -59,4 +59,6 @@ The step-by-step script to run on a real PC and phones is [docs/FLEET_ACCEPTANCE
 
 Planned under the [shared fleet roadmap](https://github.com/Victorious93/fleet-manifest/blob/main/ROADMAP.md#victorious-continuity). Phase numbers follow the fleet plan.
 
+**Phase 1 (Linux side), implemented in software, not physically verified.** Per-peer, per-direction, per-capability, expiring Continuity grants are enforced at the coordinator, default-deny, with sharing off by default and no privilege inheritance. Revoking one peer cancels its outstanding Continuity requests and leaves other peers' grants intact. See `fleet/victorfleet/continuity.py` and `fleet/tests/test_continuity_phase1.py`. Real phones, a physical PC boot and Victorious Mesh are not verified.
+
 **Phases 1 and 5.** Follow the [VictorLinux backlog](../../docs/FLEET_REMAINING_WORK.md#victorious-continuity). Test independent worker grants with one offline phone and one lost completion response. Reconcile the job ID before reassignment and verify that no second job starts. Record simulated and physical results separately.
