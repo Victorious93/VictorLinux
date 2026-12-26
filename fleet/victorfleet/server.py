@@ -365,6 +365,10 @@ class WorkerHandler(Base):
                     body = dict(body, chunks=[])             # already consumed; only poll for more output from now on
                     time.sleep(0.1)
                 self._json(200, out)
+            elif path == "/v1/continuity/request":
+                dev = self._auth()
+                body = json.loads(self._body(MAX_MESSAGE_BYTES) or b"{}")
+                self._json(200, self.service.coord.continuity.submit(dev["id"], body))
             elif path == "/v1/rotate":
                 d = self._auth(); self._json(200, {"credential": self.service.rotate(d)})
             else:
@@ -462,6 +466,9 @@ class WorkerHandler(Base):
                 self._client_route("GET", path)
                 return
             dev = self._auth()
+            if path.startswith("/v1/continuity/requests/"):
+                self._json(200, self.service.coord.continuity.request_status(path.rsplit("/", 1)[1], dev["id"]))
+                return
             parts = path.strip("/").split("/")
             if len(parts) != 3 or parts[:2] != ["v1", "artifacts"]:
                 raise ProtocolError("bad_request", "bad path")
@@ -520,6 +527,24 @@ class AdminHandler(Base):
         if k == ("GET", "model-link") and len(parts) == 1: return model_link_listing(s.store)
         if k == ("GET", "model-link") and parts[1:] == ["default-deny"]: return default_deny_status(s.store)
         if k == ("POST", "model-link") and parts[1:] == ["default-deny"]: return apply_default_deny(s.store, body)
+        K = c.continuity
+        if k == ("GET", "continuity") and len(parts) == 1: return K.list_grants((q.get("peer") or [None])[0])
+        if k == ("POST", "continuity") and parts[1:] == ["sharing"]:
+            if set(body) != {"enabled"}: raise ProtocolError("bad_request", "sharing accepts enabled")
+            return K.set_sharing(body["enabled"])
+        if k == ("POST", "continuity") and parts[1:] == ["grants"]: return K.grant(body)
+        if k == ("POST", "continuity") and len(parts) == 4 and parts[1] == "grants" and parts[3] == "revoke":
+            return K.revoke_grant(parts[2])
+        if k == ("POST", "continuity") and len(parts) == 4 and parts[1] == "peers" and parts[3] == "revoke":
+            return K.revoke_peer(parts[2])
+        if k == ("GET", "continuity") and parts[1:] == ["requests"]: return K.list_requests((q.get("peer") or [None])[0])
+        if k == ("GET", "continuity") and len(parts) == 3 and parts[1] == "requests": return K.request_status(parts[2])
+        if k == ("POST", "continuity") and len(parts) == 4 and parts[1] == "requests" and parts[3] == "finish":
+            return K.finish(parts[2])
+        if k == ("POST", "continuity") and len(parts) == 4 and parts[1] == "peers" and parts[3] == "requests":
+            return K.submit(parts[2], body)      # owner-side simulation/testing of a peer request
+        if k == ("GET", "continuity") and parts[1:] == ["decisions"]:
+            return K.decisions(int((q.get("n") or ["200"])[0]), (q.get("peer") or [None])[0])
         if k == ("GET", "clients") and len(parts) == 1: return s.clients.list()
         if k == ("POST", "clients") and len(parts) == 1: return s.clients.create(body)
         if k == ("POST", "clients") and len(parts) == 3 and parts[2] == "revoke": return s.clients.revoke(parts[1])
