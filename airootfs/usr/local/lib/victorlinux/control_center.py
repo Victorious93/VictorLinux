@@ -40,6 +40,7 @@ import victorinput  # noqa: E402
 import cc_ext  # noqa: E402
 import autotune  # noqa: E402
 import vision  # noqa: E402
+import victormesh  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PRIV = os.environ.get("VICTOR_PRIV", "/usr/local/lib/victorlinux/victor-priv")
@@ -48,6 +49,8 @@ UPSTREAM_PORT = 18081
 EMBED_PORT = 18082          # optional second llama-server with --embeddings, loopback only
 HOME = os.path.expanduser("~")
 TOKEN_FILE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "victorlinux", "cc.token")
+MESH_BIND_IP_TIMEOUT = 4
+TLS_CERT_TIMEOUT = 30
 
 # Optional image-generation / chat packs. Shown only if installed in the image.
 SERVICES = {
@@ -1185,6 +1188,78 @@ class App:
             out["warning"] = "Saved, but the firewall could not be updated: " + err
         return out
 
+    def lookup_mesh_bind_ipv4(self, timeout=MESH_BIND_IP_TIMEOUT):
+        """Return this PC's Victorious Mesh IPv4, or (None, plain-English error). Never hangs past timeout."""
+        if not shutil.which("tailscale"):
+            return None, "Victorious Mesh is not installed on this PC. Join Mesh first, then try again."
+        r = victormesh.run(["tailscale", "ip", "-4"], timeout=timeout)
+        if r.returncode == 124:
+            return None, "Victorious Mesh did not answer in time. Check that Mesh is running, then try again."
+        if r.returncode == 127:
+            return None, "Victorious Mesh is not installed on this PC. Join Mesh first, then try again."
+        if r.returncode != 0:
+            return None, "Victorious Mesh is not running. Start Mesh, then try again."
+        found, other = [], []
+        for line in (r.stdout or "").splitlines():
+            ip = line.strip()
+            if not ip:
+                continue
+            if victormesh.is_mesh_ip(ip) and "." in ip:
+                found.append(ip)
+            else:
+                other.append(ip)
+        if found:
+            return found[0], None
+        if other:
+            return None, "This PC reported an address that is not in the Victorious Mesh range 100.64.0.0/10. Join Mesh, then try again."
+        return None, "Victorious Mesh has no 100.64.0.0/10 address yet. Wait until Mesh is connected, then try again."
+
+    def ensure_gateway_tls_cert(self, host):
+        """Create the gateway certificate with victor-tls-cert when it is missing. Never returns private key material."""
+        cert = tc.data_path("server", "tls", "cert.pem")
+        if cert and os.path.isfile(cert):
+            return True, None
+        helper = os.path.join(HERE, "..", "..", "bin", "victor-tls-cert")
+        try:
+            r = subprocess.run([helper, host], capture_output=True, text=True, timeout=TLS_CERT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return False, "TLS certificate generation timed out. Remote access was left unchanged."
+        except OSError:
+            return False, "TLS certificate generation failed. Remote access was left unchanged."
+        if r.returncode != 0 or not (cert and os.path.isfile(cert)):
+            detail = (r.stderr or r.stdout or "").strip()
+            if detail and "BEGIN " not in detail and "PRIVATE" not in detail.upper():
+                return False, "TLS certificate generation failed: " + detail + " Remote access was left unchanged."
+            return False, "TLS certificate generation failed. Remote access was left unchanged."
+        return True, None
+
+    def bind_mesh_https(self):
+        """Bind the gateway to this PC's Mesh IPv4 and turn on HTTPS. Fail closed without changing saved remote settings."""
+        before = dict(tc.load_settings()["remote"])
+        ip, err = self.lookup_mesh_bind_ipv4()
+        if err or not ip or not victormesh.is_mesh_ip(ip) or "." not in str(ip):
+            return 409, {"ok": False, "error": err or "Victorious Mesh has no 100.64.0.0/10 address yet. Wait until Mesh is connected, then try again."}
+        if not tc.load_secrets().get("api_keys"):
+            return 400, {"ok": False, "error": "Create an API key first (remote access always requires one)."}
+        ok, cert_err = self.ensure_gateway_tls_cert(ip)
+        if not ok:
+            return 400, {"ok": False, "error": cert_err or "TLS certificate generation failed. Remote access was left unchanged."}
+        applied = self.set_remote({"enabled": True, "bind": ip, "port": before["port"], "tls": True})
+        if not applied.get("ok"):
+            # Restore the previous remote settings if a later step refused after the certificate was written.
+            s = tc.load_settings()
+            s["remote"] = before
+            tc.save_settings(s)
+            return 400, {"ok": False, "error": applied.get("error") or "Could not bind the gateway to the Mesh address. Remote access was left unchanged."}
+        remote = applied["remote"]
+        fp = companion.tls_fingerprint()
+        out = {"ok": True, "remote": remote, "bind": remote["bind"], "tls": bool(remote["tls"]),
+               "fingerprint_sha256": fp,
+               "message": "Gateway bound to Mesh address %s with HTTPS. The Control Center stays on 127.0.0.1." % remote["bind"]}
+        if applied.get("warning"):
+            out["warning"] = applied["warning"]
+        return 200, out
+
     def new_api_key(self):
         key = "victor-" + pysecrets.token_urlsafe(32)
         sec = tc.load_secrets()
@@ -1875,6 +1950,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._send(400, {"error": "Enter a hostname or IP address."})
                 r = subprocess.run([os.path.join(HERE, "..", "..", "bin", "victor-tls-cert"), host], capture_output=True, text=True)
                 return self._send(200 if r.returncode == 0 else 500, {"ok": r.returncode == 0, "message": r.stdout.strip() or r.stderr.strip()})
+            if p == "/api/remote/mesh-bind":
+                return self._send(*APP.bind_mesh_https())
             if p == "/api/input":
                 code, payload = APP.input_action(b)
                 return self._send(code, payload)
