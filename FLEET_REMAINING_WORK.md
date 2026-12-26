@@ -48,3 +48,7 @@ Keep requested, implemented, merged, CI-tested and hardware-verified statuses se
 | Android utilities | VictorFiles already has an operation queue, undo, a diff viewer, Shizuku and root backends. | Compare ROSE and ShizuTools against existing coverage. Verify access revocation, denied operations and undo on real devices before extending privileged features. Use the other utility projects to compare UI patterns. |
 | 2D production | The same canvas library can support an animatic workspace. | Test one original storyboard scene with timing and dialogue sync. Evaluate export and drawing needs before choosing additional animation libraries. |
 | Emulation | The existing emulator frontend already documents PPSSPP and Dolphin integration. | Verify PSP and GameCube on actual Android hardware first. Evaluate Vita3K separately for source licensing, Android compatibility, saves and external launching. |
+
+## Mobile AI comparisons · 26 December 2026
+
+The [VictorRoute checklist](docs/FLEET_REMAINING_WORK.md#mobile-ai--victorroute-and-worker-comparisons) covers the proposed worker comparisons. The current preview ranks owner-supplied evidence. It does not dispatch prompts or activate a worker. Paired hardware results remain open.

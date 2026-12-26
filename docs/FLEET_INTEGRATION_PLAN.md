@@ -210,3 +210,7 @@ These are on `main` at `73fd95f`. They do not close physical gates.
 - No change to [docs/fleet-integration.md](fleet-integration.md), [docs/clients.md](clients.md), README, or the manual.
 - No secrets, keys, or tokens in these docs beyond already-public protocol field names.
 - No claim that QEMU, fixtures, or CI close a physical-hardware gate.
+
+## Mobile AI evidence
+
+Track the [VictorRoute comparison tasks](FLEET_REMAINING_WORK.md#mobile-ai--victorroute-and-worker-comparisons) before adding automatic worker selection. Keep the preview advisory and require explicit activation.
