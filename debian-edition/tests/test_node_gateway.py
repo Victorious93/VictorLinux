@@ -167,3 +167,12 @@ class DebianIsoImport(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(lib, "companion.py")))
             self.assertFalse(os.path.exists(os.path.join(lib, "modellink.py")))
             self.assertFalse(os.path.exists(os.path.join(lib, "voice.py")))
+            self.assertTrue(os.path.exists(os.path.join(lib, "victorlib", "modellink.py")))
+            self.assertTrue(os.path.exists(os.path.join(lib, "victorlib", "linkkeys.py")))
+
+
+# validate.yml lists this file explicitly; import Model Link cases so they run without workflow edits.
+import test_model_link as _model_link  # noqa: E402,F401
+DebianModelLink = _model_link.DebianModelLink
+DebianModelLinkTLS = _model_link.DebianModelLinkTLS
+DebianModelLinkTransportUnit = _model_link.DebianModelLinkTransportUnit
