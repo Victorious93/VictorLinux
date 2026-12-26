@@ -340,6 +340,33 @@ class DevelopmentJobTests(unittest.TestCase):
                       "AKIA-short", "github_pat is a prefix"):
             self.assertEqual(sanitize_output(plain), plain)
 
+    def test_slack_gitlab_npm_google_jwt_tokens_and_basic_auth_are_redacted(self):
+        # Fixtures are assembled at run time so no token-shaped literal sits in the source (push protection).
+        slack = "xo" + "xb-" + "1" * 12 + "-" + "aB" * 8
+        gitlab = "gl" + "pat-" + "q" * 20
+        npm = "np" + "m_" + "a1B2" * 9
+        google = "AI" + "za" + "S" * 35
+        jwt = ".".join(["ey" + "J" + "h" * 10, "ey" + "J" + "s" * 10, "sig" + "A1_-" * 3])
+        basic = "dXNl" + "cjpw" + "YXNz" + "d29y" + "ZA=="
+        cases = {
+            "t " + slack + " e": "t [REDACTED TOKEN] e",
+            "t " + gitlab + " e": "t [REDACTED TOKEN] e",
+            "t " + npm + " e": "t [REDACTED TOKEN] e",
+            "t " + google + " e": "t [REDACTED TOKEN] e",
+            "t " + jwt + " e": "t [REDACTED TOKEN] e",
+            "Authorization: Basic " + basic: "Authorization: Basic [REDACTED]",
+            "authorization:basic " + basic: "authorization:basic [REDACTED]",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(sanitize_output(raw), want)
+        # Cut off by the output cap: the prefix at the very end goes too.
+        self.assertEqual(sanitize_output("x " + "xo" + "xb-12"), "x [REDACTED TOKEN]")
+        self.assertEqual(sanitize_output("x " + "gl" + "pat-ab"), "x [REDACTED TOKEN]")
+        # Plain text and look-alikes stay as they are.
+        for plain in ("Basic usage of the tool", "see npm_config_cache", "AIza is a prefix", "xox is fine",
+                      "eyJ.eyJ.x", "glpat is a prefix", "Basic authentication failed"):
+            self.assertEqual(sanitize_output(plain), plain)
+
     def test_generic_secret_assignments_are_redacted(self):
         cases = {
             "DB_PASSWORD=hunter2": "DB_PASSWORD=[REDACTED]",
