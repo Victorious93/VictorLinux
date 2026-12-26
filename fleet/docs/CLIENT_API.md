@@ -33,6 +33,20 @@ victor-fleet cancel PLAN_ID
 ```
 The local review response includes the submitting client/project and full normalized proposal (including arguments). Inspect them before approving. All client plans require approval even if the owner disabled general plan approval. Phone-side execution checks still apply; approval on the coordinator grants no additional device capability. Existing GUI review does not yet display all client metadata; use the CLI for full review.
 
+## Fleet inference default-deny
+Fleet `inference.run` stays permissive for a paired device whose `model_link_json` is unset (`NULL` or empty). That is the default, so existing workers keep working. Corrupt policy JSON still fails closed. Linux worker `--require-inference-approval` is a local gate on that worker; it is not this coordinator setting.
+
+The owner can turn on a fleet-wide default-deny. While it is on, `inference.run` is not assigned to a device that has no explicit model-link policy. A device with a valid non-paused policy that allows the requested model alias is still eligible. Other operations such as `hash_files` are unchanged. The live switch is stored in SQLite and survives restart.
+
+```sh
+victor-fleet model-link default-deny status
+victor-fleet model-link default-deny on
+victor-fleet model-link default-deny off
+victor-fleet serve --default-deny-inference
+victor-fleet config --default-deny-inference on
+```
+`serve --default-deny-inference` and `config --default-deny-inference on` enable the setting at coordinator start (`config` needs a restart). `victor-fleet model-link default-deny on|off` applies immediately through the local admin socket. Per-device allowlists stay on `victor-fleet model-link set`.
+
 ## Tests and limitations
 ```sh
 python3 -m unittest discover -s fleet/tests -p 'test_client_api.py' -v

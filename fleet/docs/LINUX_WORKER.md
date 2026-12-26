@@ -158,8 +158,14 @@ victor-fleet victorroute - <<'JSON'
 JSON
 ```
 
-A JSON filename also works. Supply 1–64 distinct device and model pairs. Use the 95th percentile response time in milliseconds and estimated memory in bytes. Keep prompts and personal messages out of the file. The private admin socket returns a recommendation, eligible alternatives and reasons for exclusion. A null selection means no candidate qualified. The preview never submits jobs, contacts providers or changes policy.
+A JSON filename also works. Supply 1–64 distinct device and model pairs. Use the 95th percentile response time in milliseconds and estimated memory in bytes. Keep prompts and personal messages out of the file. The private admin socket returns a recommendation, eligible alternatives and reasons for exclusion. A null selection means no candidate qualified. The preview never submits jobs, contacts providers, races prompts or changes policy. Activation stays a separate owner-controlled step.
 
 The coordinator rechecks normal scheduling and Model Link restrictions, requires a reported AI memory budget and matching model alias, then filters scores below 90%. Higher pass rates win, followed by lower latency, ordinary fleet placement and stable IDs. App and task label the supplied measurements. The owner must verify sample size, comparability and model version. Scores are self-reported and confer no approval. Recheck after any model change.
+
+Optional candidate fields may include `sample_age_s` or `sampled_at_ms`, `ttft_ms` or `first_token_ms`, `estimated_vram_bytes`, `complexity` (1–5) and `cloud`. Optional request fields may include `max_sample_age_s` (default 86400 when a sample age is present), `privacy` (`fleet`, `private` or `local-only`), `allowed_devices`, `pin_device`, `pin_model`, `complexity`, `require_vram`, `min_battery` and `now_ms`. Unknown fields are still rejected. Legacy files that send only `app`, `task` and the original candidate fields keep the previous ranking and exclusion reasons.
+
+When those extra fields or live worker reports are present, the preview also excludes stale scores, unavailable workers, missing VRAM data, thermally throttled or overheating workers, low-battery discharging peers, private tasks aimed at disallowed or cloud peers, unsupported task complexity, and pinned models or workers that are disconnected or ineligible. A failed pin returns no selection instead of falling back to another worker. There is no cloud fallback. Each candidate is listed in `details` with availability, sample age, first-token latency and the rejection reason when excluded.
+
+`fleet/tests/test_victorroute.py` compares these recommendations with current scheduler placement on fixed synthetic tasks. Those tests report quality, latency and failure rate. They are software simulations only and are not measurements from paired hardware.
 
 Linux workers advertise their configured alias when available. Normal scheduling skips workers advertising a different alias. Older workers without an alias retain their previous scheduling behavior and are excluded from previews.
