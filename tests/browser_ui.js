@@ -405,6 +405,89 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   page.off('console', onConsole);
   assert.deepEqual(consoleErrors, [], 'console errors on Linked devices');
   assert.deepEqual(errors, []);
+  // Continuity: directional grants through the Control Center, against the real coordinator and simulated phones.
+  const {execFileSync} = require('node:child_process');
+  const simEnv = {...env, VICTOR_SIMPHONE_STATE: tmp + '/simphones.json'};
+  const sim = (...args) => JSON.parse(execFileSync('python3', [path.resolve(__dirname, 'continuity_simphones.py'), ...args], {env: simEnv}).toString());
+  await page.locator('[data-t="continuity"]').click();
+  await page.waitForFunction(() => /not running/.test(document.getElementById('ctWarn').textContent));
+  assert.equal(await page.locator('#ctGrant').isDisabled(), true);
+  assert.match(await page.locator('#ctBadge').innerText(), /Coordinator off/);
+  await page.locator('[data-t="fleet"]').click();
+  await page.click('#fStart');
+  await page.waitForFunction(() => /running on 127\.0\.0\.1/.test(document.getElementById('fOut').textContent), null, {timeout: 15000});
+  const phones = sim('pair', 'Sim phone A', 'Sim phone B');
+  const phoneA = phones['Sim phone A'], phoneB = phones['Sim phone B'];
+  assert.ok(phoneA && phoneB && phoneA !== phoneB);
+  await page.locator('[data-t="continuity"]').click();
+  await page.waitForFunction(() => /2 paired peer/.test(document.getElementById('ctStatus').textContent));
+  assert.match(await page.locator('#ctBadge').innerText(), /Sharing off/);
+  assert.match(await page.locator('#ctWarn').innerText(), /sharing is off/i);
+  assert.equal(await page.locator('#ctPeer option').count(), 2);
+  await page.click('#ctShareOn');
+  await page.waitForFunction(() => /Sharing on/.test(document.getElementById('ctBadge').textContent));
+  assert.equal((await page.evaluate(() => api('/api/continuity'))).continuity_sharing, true);
+  // A refused privilege is surfaced as an error and creates no grant.
+  await page.evaluate(() => { const o = document.createElement('option'); o.value = 'root'; o.textContent = 'root'; document.getElementById('ctCap').appendChild(o); });
+  await page.selectOption('#ctCap', 'root');
+  await page.click('#ctGrant');
+  await page.waitForFunction(() => /never granted/.test(document.getElementById('ctGrantErr').textContent));
+  assert.equal((await page.evaluate(() => api('/api/continuity'))).grants.length, 0);
+  await page.evaluate(() => document.querySelector('#ctCap option[value="root"]').remove());
+  // A missing expiry is refused.
+  await page.selectOption('#ctCap', 'files');
+  await page.fill('#ctTtl', '');
+  await page.click('#ctGrant');
+  await page.waitForFunction(() => /expiry/.test(document.getElementById('ctGrantErr').textContent));
+  await page.fill('#ctTtl', '60');
+  const grantFor = async (peer, cap) => {
+   await page.selectOption('#ctPeer', peer);
+   await page.selectOption('#ctDir', 'phone_to_pc');
+   await page.selectOption('#ctCap', cap);
+   await page.click('#ctGrant');
+   await page.waitForFunction(([id, c]) => [...document.querySelectorAll('#ctGrants tr[data-grant]')].some(r => r.dataset.peer === id && r.textContent.includes(c)), [peer, cap]);
+  };
+  await grantFor(phoneA, 'files');
+  await grantFor(phoneB, 'files');
+  await page.waitForFunction(() => document.querySelectorAll('#ctGrants tr[data-grant]').length === 2);
+  assert.match(await page.locator('#ctGrants').innerText(), /Sim phone A[\s\S]*Phone to PC[\s\S]*files[\s\S]*active/);
+  assert.equal(sim('ask', phoneA, 'phone_to_pc', 'files').allowed, true);
+  assert.equal(sim('ask', phoneA, 'phone_to_pc', 'sms').allowed, false);
+  assert.equal(sim('ask', phoneB, 'phone_to_pc', 'files').allowed, true);
+  // Revoke one grant of phone A (dismiss, then accept the confirmation).
+  page.once('dialog', d => { assert.match(d.message(), /Revoke this grant/); d.dismiss(); });
+  await page.click(`#ctGrants tr[data-peer="${phoneA}"] [data-ct="revoke"]`);
+  assert.equal((await page.evaluate(() => api('/api/continuity'))).grants.length, 2);
+  page.once('dialog', d => { assert.match(d.message(), /Revoke this grant/); d.accept(); });
+  await page.click(`#ctGrants tr[data-peer="${phoneA}"] [data-ct="revoke"]`);
+  await page.waitForFunction(() => document.querySelectorAll('#ctGrants tr[data-grant]').length === 1);
+  // Grant phone A again, open a request, then revoke the peer: phone B keeps its grant.
+  await grantFor(phoneA, 'clipboard');
+  const reqA2 = sim('ask', phoneA, 'phone_to_pc', 'clipboard');
+  assert.equal(reqA2.allowed, true);
+  page.once('dialog', d => { assert.match(d.message(), /Revoke all Continuity grants for this peer/); d.accept(); });
+  await page.click(`#ctGrants tr[data-peer="${phoneA}"] [data-ct="revoke-peer"]`);
+  await page.waitForFunction(id => { const rows = [...document.querySelectorAll('#ctGrants tr[data-grant]')]; return rows.length === 1 && rows[0].dataset.peer === id; }, phoneB);
+  assert.equal(sim('state', phoneA, reqA2.request_id).state, 'cancelled');
+  assert.equal(sim('ask', phoneA, 'phone_to_pc', 'clipboard').allowed, false);
+  assert.equal(sim('ask', phoneB, 'phone_to_pc', 'files').allowed, true);
+  await page.click('#ctRefresh');
+  await page.waitForFunction(() => /grant matched/.test(document.getElementById('ctDecisions').textContent)
+    && /peer revoked/.test(document.getElementById('ctDecisions').textContent));
+  assert.match(await page.locator('#ctDecisions').innerText(), /sms/);
+  const ctState = await page.evaluate(() => api('/api/continuity'));
+  assert.ok(ctState.decisions.length > 0 && ctState.decisions.every(d => !('payload' in d) && !('token' in d)));
+  await page.click('#ctShareOff');
+  await page.waitForFunction(() => /Sharing off/.test(document.getElementById('ctBadge').textContent));
+  assert.equal(sim('ask', phoneB, 'phone_to_pc', 'files').allowed, false);
+  const lightOnContinuity = await page.evaluate(() => [...document.querySelectorAll('#t-continuity *')].filter(el => el.offsetParent !== null).map(el => {
+    const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g) || []; const [r, g, b, a = 1] = m.map(Number);
+    return {el: el.tagName + '#' + el.id + '.' + el.className, r, g, b, a}; }).filter(c => c.a > 0.3 && c.r > 200 && c.g > 200 && c.b > 200).map(c => c.el));
+  assert.deepEqual(lightOnContinuity, [], 'light background on Continuity');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 15, 26)');
+  await page.locator('[data-t="fleet"]').click();
+  await page.click('#fStop'); await sleep(1500);
+  console.log('PASS Continuity: offline notice, sharing toggle, refused root grant, missing expiry, directional grants, revoke grant, revoke peer keeps the other peer, redacted decision log, palette');
   await page.locator('[data-t="storage"]').click();
   console.log('PASS Linked devices: Edit/Save allowlist+scope+rpm, Pause/Resume, Revoke confirm, palette, no page or console errors');
   // Brand palette: #0B0F1A background, #00E5FF primary accent, #FF2BD6 secondary accent; no light surfaces anywhere.
