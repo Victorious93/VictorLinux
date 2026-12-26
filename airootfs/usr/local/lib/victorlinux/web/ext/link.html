@@ -2,13 +2,15 @@
  <div class="hero"><div><div class="eyebrow">Model Link</div><h2>Your phone, <em>this PC's models.</em></h2><p>Paired phones (DroidCommand-AI, VictorSuite, Victorious Browser) use the models on this PC as if they were on the phone. Traffic goes only over the gateway's pinned HTTPS or Victorious Mesh. Public internet addresses are always refused, and nothing is relayed through any cloud. This page stays on this PC only.</p></div><span class="hero-badge" id="lkBadge">● 0 linked</span></div>
  <div id="lkWarn"></div>
  <div class="card"><h2><svg><use href="#i-fleet"/></svg>Linked devices</h2>
-  <p class="mut">Pair a phone in <b>Server &amp; Access → Pair phone</b> and it shows up here. For each device you choose which models it may use, where it may connect from and how many requests per minute it gets. Pause stops it until you resume it. Revoke deletes its key at once. Changes apply to the device's next request.</p>
+  <p class="mut">Pair a phone in <b>Server &amp; Access → Pair phone</b> and it shows up here. For each device you choose which models it may use, where it may connect from, how many requests per minute it gets, how many inference requests may run at once, and a rolling token budget per minute. Leave the last two empty for no extra limit. Pause stops it until you resume it. Revoke deletes its key at once. Changes apply to the device's next request.</p>
   <table id="lkTable"></table><div id="lkLoaded" class="mut"></div></div>
  <div class="card" id="lkEdit" hidden><h2><svg><use href="#i-cube"/></svg>Limits for <span id="lkEditName"></span></h2>
   <div class="row"><label><input type="checkbox" id="lkAll"> All models on this PC</label></div>
   <div id="lkModels" class="row" style="flex-wrap:wrap"></div>
   <div class="row"><div><label for="lkScope">Connect from</label><select id="lkScope"><option value="private">Victorious Mesh or my LAN (HTTPS)</option><option value="mesh">Victorious Mesh only</option></select></div>
-   <div><label for="lkRpm">Requests per minute (0 = no limit)</label><input id="lkRpm" type="number" min="0" max="100000" style="width:120px"></div></div>
+   <div><label for="lkRpm">Requests per minute (0 = no limit)</label><input id="lkRpm" type="number" min="0" max="100000" style="width:120px"></div>
+   <div><label for="lkConc">Max simultaneous requests (empty = no limit)</label><input id="lkConc" type="number" min="1" max="1024" placeholder="none" style="width:120px"></div>
+   <div><label for="lkTok">Tokens per minute (empty = no limit)</label><input id="lkTok" type="number" min="1" max="10000000" placeholder="none" style="width:140px"></div></div>
   <div class="row"><div><label for="lkFleetId">Fleet device id (optional)</label><input id="lkFleetId" placeholder="dev-…" autocomplete="off" spellcheck="false"></div></div>
   <p class="mut">If you set a fleet device id, revoking that device on the Fleet tab also deletes this gateway key.</p>
   <div class="row"><button class="b" id="lkSave">Save</button><button class="b s" id="lkCancel">Cancel</button></div></div>
