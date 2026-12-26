@@ -1,7 +1,7 @@
 # Model Link: your phone uses this PC's models
 
 Status: implemented and covered by simulated-phone tests (`fleet/tests/test_model_link.py` for the gateway, `fleet/tests/test_fleet_model_link.py` for fleet `inference.run`). **No phone app speaks this yet,
-and nothing was run on a real phone, a real Victorious Mesh or real PC hardware.** The Arch edition has the Control Center **Linked devices** tab. The Debian edition gateway now accepts Model Link named keys ([PR #233](https://github.com/Victorious93/VictorLinux/pull/233), `f1bd82b`); Debian Tk still has no Linked devices tab, and none of this is physically verified.
+and nothing was run on a real phone, a real Victorious Mesh or real PC hardware.** The Arch edition has the Control Center **Linked devices** tab. The Debian edition gateway accepts Model Link named keys ([PR #233](https://github.com/Victorious93/VictorLinux/pull/233), `f1bd82b`), and Debian Tk has a **Linked devices** tab ([PR #234](https://github.com/Victorious93/VictorLinux/pull/234), `a1b1363`). None of this is physically verified.
 
 Model Link lets a paired phone (DroidCommand-AI, VictorSuite, Victorious Browser) use the local models on a VictorLinux PC
 as if they ran on the phone, much like LM Studio's LM Link, but over **your own** Victorious Mesh (Headscale) or your LAN,
@@ -129,12 +129,12 @@ A phone does not receive the PC's model by being the device assigned `inference.
 
 ## What is not done yet
 
-See docs/FLEET_REMAINING_WORK.md (Model Link section): phone apps, one shared allowlist, attributing a PC-executed `inference.run` to the requesting phone, Debian Tk Linked devices, and a real phone on real Headscale. Per-device concurrency and token budgets on the Arch gateway key are merged ([PR #228](https://github.com/Victorious93/VictorLinux/pull/228)). Optional fleet-wide default-deny for `inference.run` is merged and stays off until the owner turns it on ([PR #230](https://github.com/Victorious93/VictorLinux/pull/230)). Debian gateway named keys are merged ([PR #233](https://github.com/Victorious93/VictorLinux/pull/233)). The Arch **Bind to Mesh + HTTPS** helper is in [PR #235](https://github.com/Victorious93/VictorLinux/pull/235) and is not a hardware result.
+See docs/FLEET_REMAINING_WORK.md (Model Link section): phone apps, one shared allowlist, attributing a PC-executed `inference.run` to the requesting phone, the Pi Linked devices tab, and a real phone on real Headscale. Per-device concurrency and token budgets on the Arch gateway key are merged ([PR #228](https://github.com/Victorious93/VictorLinux/pull/228)). Optional fleet-wide default-deny for `inference.run` is merged and stays off until the owner turns it on ([PR #230](https://github.com/Victorious93/VictorLinux/pull/230)). Debian gateway named keys are merged ([PR #233](https://github.com/Victorious93/VictorLinux/pull/233)). Debian Tk Linked devices is merged ([PR #234](https://github.com/Victorious93/VictorLinux/pull/234)). The Arch **Bind to Mesh + HTTPS** helper is in [PR #235](https://github.com/Victorious93/VictorLinux/pull/235) and is not a hardware result.
 
 ## Status labels
 
 - [Certain] Gateway half implemented in `modellink.py`, `gateway.py`, `apikeys.py`, `cc_ext/link.py` and `web/ext/link.*`; tested by `fleet/tests/test_model_link.py` with simulated phones over real pinned TLS and a fake llama-server, including optional per-device concurrency and token budgets.
 - [Certain] Fleet half implemented in `fleet/victorfleet/model_link.py` (scheduler, admin socket, `victor-fleet model-link`); tested by `fleet/tests/test_fleet_model_link.py` with simulated phones over real pinned TLS and SQLite. An unset policy does not change #133. Optional default-deny stays off until the owner enables it.
-- [Certain] Debian gateway named keys and `GET /victor/link` landed in [PR #233](https://github.com/Victorious93/VictorLinux/pull/233). Debian Tk still has no Linked devices tab.
+- [Certain] Debian gateway named keys and `GET /victor/link` landed in [PR #233](https://github.com/Victorious93/VictorLinux/pull/233). Debian Tk Linked devices landed in [PR #234](https://github.com/Victorious93/VictorLinux/pull/234). The Pi edition still has no Linked devices tab.
 - [Certain] Not tested with any real phone app, real Victorious Mesh, real llama-server or real hardware.
 - [Likely] Works unchanged over Victorious Mesh, because the gateway only sees a 100.64.0.0/10 client address there.
