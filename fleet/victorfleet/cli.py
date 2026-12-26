@@ -87,7 +87,8 @@ def stop_bg():
 
 def serve(args):
     from .server import FleetService, load_config, save_config
-    svc = FleetService()
+    override = {"default_deny_inference": True} if getattr(args, "default_deny_inference", False) else None
+    svc = FleetService(cfg_override=override)
     with open(os.path.join(svc.dir, "coordinator.pid"), "w") as f:
         f.write(str(os.getpid()))
     if svc.persistence["durable"] is False:
@@ -345,7 +346,9 @@ def cmd_message(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="victor-fleet", description="VictorLinux fleet coordinator control")
     sp = ap.add_subparsers(dest="cmd", required=True)
-    sp.add_parser("serve", help="run the coordinator in the foreground")
+    sv = sp.add_parser("serve", help="run the coordinator in the foreground")
+    sv.add_argument("--default-deny-inference", action="store_true",
+                    help="deny inference.run on devices with no model-link policy (off by default; persisted)")
     sp.add_parser("start", help="start the coordinator in the background as the current (unprivileged) user")
     sp.add_parser("stop", help="stop the coordinator (SIGTERM; in-flight state is already durable)")
     sp.add_parser("status")
@@ -370,6 +373,8 @@ def main(argv=None):
     for _name in ("pause", "resume", "clear"):
         _p = mlp.add_parser(_name)
         _p.add_argument("device")
+    mld = mlp.add_parser("default-deny", help="fleet-wide inference.run default-deny (off keeps NULL policies permissive)")
+    mld.add_argument("mode", choices=("on", "off", "status"))
     dr = sp.add_parser("doctor", help="read-only VictorSuite terminal/one-shot readiness check for paired phones")
     dr.add_argument("--device", help="check one paired phone ID; defaults to every paired phone")
     hl = sp.add_parser("health", help="inspect cached opt-in device health, sample age, freshness and pin state")
@@ -391,6 +396,8 @@ def main(argv=None):
     cf.add_argument("--disable-network", action="store_true"); cf.add_argument("--port", type=int)
     cf.add_argument("--plan-approval", choices=["on", "off"])
     cf.add_argument("--share-plan", choices=["on", "off"], help="let phones see the plan's job list so their owner can approve a reviewed batch once (default off)")
+    cf.add_argument("--default-deny-inference", choices=["on", "off"],
+                    help="deny inference.run unless a device has an explicit model-link policy (restart to apply; default off)")
     sb = sp.add_parser("submit", help="submit a plan (JSON file or - for stdin)"); sb.add_argument("file"); sb.add_argument("--approve", action="store_true")
     pl = sp.add_parser("plans"); rv = sp.add_parser("review"); rv.add_argument("plan")
     ap_ = sp.add_parser("approve"); ap_.add_argument("plan")
@@ -490,6 +497,11 @@ def main(argv=None):
             show(call("POST", "/devices/%s/model-link" % a.device, {"paused": True}))
         elif a.ml == "resume":
             show(call("POST", "/devices/%s/model-link" % a.device, {"paused": False}))
+        elif a.ml == "default-deny":
+            if a.mode == "status":
+                show(call("GET", "/model-link/default-deny"))
+            else:
+                show(call("POST", "/model-link/default-deny", {"enabled": a.mode == "on"}))
         else:
             show(call("POST", "/devices/%s/model-link" % a.device, {"clear": True}))
     elif a.cmd == "doctor":
@@ -563,7 +575,8 @@ def main(argv=None):
         if a.port: c["port"] = a.port
         if a.plan_approval: c["plan_approval"] = a.plan_approval == "on"
         if a.share_plan: c["share_plan_with_phones"] = a.share_plan == "on"
-        if a.enable_network or a.disable_network or a.port or a.plan_approval or a.share_plan: save_config(d, c)
+        if a.default_deny_inference: c["default_deny_inference"] = a.default_deny_inference == "on"
+        if a.enable_network or a.disable_network or a.port or a.plan_approval or a.share_plan or a.default_deny_inference: save_config(d, c)
         show(c)
     elif a.cmd == "submit":
         spec = json.load(sys.stdin if a.file == "-" else open(a.file)); show(call("POST", "/plans", {"spec": spec, "auto_approve": a.approve or None}))
