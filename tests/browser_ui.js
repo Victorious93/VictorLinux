@@ -306,6 +306,97 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   if (process.env.VICTOR_SHOTS_DIR) { fs.mkdirSync(process.env.VICTOR_SHOTS_DIR, {recursive: true});
    await page.screenshot({path: path.join(process.env.VICTOR_SHOTS_DIR, 'storage-health-backups-1366.png'), fullPage: true}); }
   console.log('PASS storage health, encrypted backup, wrong-passphrase refusal, verified two-step restore');
+  // Linked devices: seed a local gateway key with a Model Link policy, then Edit/Save, Pause/Resume and Revoke.
+  // Uses the real Control Center on 127.0.0.1; no phone, mesh, or extra network. Fields are the ones on main
+  // (model allowlist, scope, requests per minute). Do not depend on later concurrency or token-budget controls.
+  const consoleErrors = [];
+  const onConsole = msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); };
+  page.on('console', onConsole);
+  const created = await page.evaluate(() => api('/api/keys', {action: 'create', name: 'Linked fixture phone', expires_days: 0, rpm: 60}));
+  assert.equal(created.ok, true);
+  assert.ok(created.key && created.key.id, 'fixture key id missing');
+  const fixtureId = created.key.id;
+  const seeded = await page.evaluate(id => api('/api/link', {action: 'set', id, models: '*', scope: 'private', rpm: 60}), fixtureId);
+  assert.equal(seeded.ok, true);
+  await page.locator('[data-t="link"]').click();
+  await page.waitForFunction(() => /Linked fixture phone/.test(document.getElementById('lkTable').textContent)
+    && document.querySelector('#lkTable [data-lk="edit"]'));
+  assert.match(await page.locator('#lkTable').innerText(), /Linked fixture phone[\s\S]*all models[\s\S]*Mesh or LAN \(HTTPS\)[\s\S]*60\/min/);
+  assert.equal(await page.locator('#lkTable [data-lk="edit"]').count(), 1);
+  assert.equal(await page.locator('#lkTable [data-lk="pause"]').count(), 1);
+  assert.equal(await page.locator('#lkTable [data-lk="revoke"]').count(), 1);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 15, 26)');
+  await page.click('#lkTable [data-lk="edit"]');
+  await page.waitForFunction(() => !document.getElementById('lkEdit').hidden
+    && document.getElementById('lkEditName').textContent === 'Linked fixture phone');
+  assert.equal(await page.locator('#lkAll').isChecked(), true);
+  assert.equal(await page.locator('#lkScope').inputValue(), 'private');
+  assert.equal(await page.locator('#lkRpm').inputValue(), '60');
+  await page.locator('#lkAll').uncheck();
+  await page.waitForFunction(() => {
+    const box = document.querySelector('#lkModels input[data-m="tiny-Q4_K_M.gguf"]');
+    return box && !box.disabled;
+  });
+  assert.equal(await page.locator('#lkModels input[data-m="tiny-Q4_K_M.gguf"]').isChecked(), true);
+  await page.selectOption('#lkScope', 'mesh');
+  await page.fill('#lkRpm', '12');
+  await page.click('#lkSave');
+  await page.waitForFunction(() => document.getElementById('lkEdit').hidden
+    && /tiny-Q4_K_M\.gguf/.test(document.getElementById('lkTable').textContent)
+    && /Mesh only/.test(document.getElementById('lkTable').textContent)
+    && /12\/min/.test(document.getElementById('lkTable').textContent));
+  await page.waitForFunction(() => /Saved\. It applies to this device's next request/.test(document.getElementById('toast').textContent));
+  let linkState = await page.evaluate(() => api('/api/link'));
+  assert.equal(linkState.devices.length, 1);
+  assert.equal(linkState.devices[0].id, fixtureId);
+  assert.deepEqual(linkState.devices[0].policy.models, ['tiny-Q4_K_M.gguf']);
+  assert.equal(linkState.devices[0].policy.scope, 'mesh');
+  assert.equal(linkState.devices[0].rpm, 12);
+  assert.equal(linkState.devices[0].policy.paused, false);
+  await page.click('#lkTable [data-lk="edit"]');
+  await page.waitForFunction(() => !document.getElementById('lkEdit').hidden);
+  assert.equal(await page.locator('#lkAll').isChecked(), false);
+  assert.equal(await page.locator('#lkScope').inputValue(), 'mesh');
+  assert.equal(await page.locator('#lkRpm').inputValue(), '12');
+  await page.fill('#lkRpm', '99');
+  await page.click('#lkCancel');
+  await page.waitForFunction(() => document.getElementById('lkEdit').hidden);
+  assert.match(await page.locator('#lkTable').innerText(), /12\/min/);
+  await page.click('#lkTable [data-lk="pause"]');
+  await page.waitForFunction(() => /paused/.test(document.getElementById('lkTable').textContent)
+    && document.querySelector('#lkTable [data-lk="resume"]'));
+  await page.waitForFunction(() => /Paused\. The device gets/.test(document.getElementById('toast').textContent));
+  linkState = await page.evaluate(() => api('/api/link'));
+  assert.equal(linkState.devices[0].policy.paused, true);
+  await page.click('#lkTable [data-lk="resume"]');
+  await page.waitForFunction(() => document.querySelector('#lkTable [data-lk="pause"]')
+    && !/paused/.test(document.getElementById('lkTable').textContent));
+  await page.waitForFunction(() => /Resumed/.test(document.getElementById('toast').textContent));
+  linkState = await page.evaluate(() => api('/api/link'));
+  assert.equal(linkState.devices[0].policy.paused, false);
+  page.once('dialog', d => { assert.match(d.message(), /Revoke this device/); d.dismiss(); });
+  await page.click('#lkTable [data-lk="revoke"]');
+  await page.waitForFunction(() => /Linked fixture phone/.test(document.getElementById('lkTable').textContent)
+    && document.querySelector('#lkTable [data-lk="revoke"]'));
+  linkState = await page.evaluate(() => api('/api/link'));
+  assert.equal(linkState.devices.length, 1);
+  page.once('dialog', d => { assert.match(d.message(), /Revoke this device/); d.accept(); });
+  await page.click('#lkTable [data-lk="revoke"]');
+  await page.waitForFunction(() => /No linked devices yet/.test(document.getElementById('lkTable').textContent));
+  await page.waitForFunction(() => /Device revoked/.test(document.getElementById('toast').textContent));
+  linkState = await page.evaluate(() => api('/api/link'));
+  assert.equal(linkState.devices.length, 0);
+  const lightOnLink = await page.evaluate(() => [...document.querySelectorAll('#t-link *')].filter(el => el.offsetParent !== null).map(el => {
+    const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g) || []; const [r, g, b, a = 1] = m.map(Number);
+    return {el: el.tagName + '#' + el.id + '.' + el.className, r, g, b, a}; }).filter(c => c.a > 0.3 && c.r > 200 && c.g > 200 && c.b > 200).map(c => c.el));
+  assert.deepEqual(lightOnLink, [], 'light background on Linked devices after Edit/Pause/Revoke');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 15, 26)');
+  assert.equal(await page.locator('#bDs').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 229, 255)');
+  page.off('console', onConsole);
+  assert.deepEqual(consoleErrors, [], 'console errors on Linked devices');
+  assert.deepEqual(errors, []);
+  await page.locator('[data-t="storage"]').click();
+  console.log('PASS Linked devices: Edit/Save allowlist+scope+rpm, Pause/Resume, Revoke confirm, palette, no page or console errors');
   // Brand palette: #0B0F1A background, #00E5FF primary accent, #FF2BD6 secondary accent; no light surfaces anywhere.
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 15, 26)');
   assert.equal(await page.locator('#bDs').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 229, 255)');
