@@ -213,3 +213,36 @@ def unlink(sec, kid):
     from . import linkkeys
     h = linkkeys.find_hash(sec, kid)
     sec["api_key_meta"][h].pop("link", None)
+
+
+def devices(sec, now=None):
+    """Non-sensitive rows for Control Center > Linked devices. Never includes hashes or raw keys."""
+    from . import linkkeys
+    linkkeys.migrate(sec)
+    out = []
+    for h in sec.get("api_keys") or []:
+        meta = (sec.get("api_key_meta") or {}).get(h) or {}
+        pol = policy(meta)
+        if pol is None:
+            continue
+        pub = linkkeys.public(h, meta, now)
+        if pub["expired"]:
+            status = "expired"
+        elif pol["paused"]:
+            status = "paused"
+        else:
+            status = "active"
+        out.append({
+            "id": pub["id"],
+            "name": pub["name"],
+            "created": pub["created"],
+            "expires": pub["expires"],
+            "expired": pub["expired"],
+            "rpm": pub["rpm"],
+            "linked": True,
+            "models": pol["models"],
+            "scope": pol["scope"],
+            "paused": pol["paused"],
+            "status": status,
+        })
+    return out

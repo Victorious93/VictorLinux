@@ -45,13 +45,22 @@ def handle(a):
         sec = linkkeys.load_store()
     except (VictorError, OSError) as exc:
         raise VictorError(str(exc)) from None
+    try:
+        return _handle(a, sec)
+    except ValueError as exc:
+        raise VictorError(str(exc)) from None
+
+
+def _handle(a, sec):
     if a.cmd == "list":
-        return {"keys": linkkeys.listing(sec), "pairing": linkkeys.pairing_state(sec)}
+        return {"keys": linkkeys.listing(sec), "devices": modellink.devices(sec),
+                "pairing": linkkeys.pairing_state(sec)}
     if a.cmd == "create":
         link = None if a.unlinked else dict(modellink.LINK_DEFAULT)
         key, pub = linkkeys.create(sec, a.name, rpm=a.rpm, link=link)
         if link is not None:
             modellink.set_policy(sec, pub["id"], models=_models(a.models), scope=a.scope, rpm=a.rpm)
+            pub = next((row for row in modellink.devices(sec) if row["id"] == pub["id"]), pub)
         linkkeys.save_store(sec)
         return {"created": pub, "api_key": key,
                 "note": "Store this key now. It is not shown again and is not written to the key store."}
