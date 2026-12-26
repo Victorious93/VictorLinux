@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -23,6 +24,8 @@ sys.path.insert(0, LIB)
 sys.path.insert(0, ARCH)
 
 from victorlib import common, gateway, linkkeys, modellink, nodeinfo  # noqa: E402
+from victorlib.common import VictorError  # noqa: E402
+from victorlib.ctl_ext import link as link_cli  # noqa: E402
 import nodestatus  # noqa: E402
 
 LEGACY = "debian-legacy-key-1234567890"
@@ -423,3 +426,89 @@ class DebianModelLinkTransportUnit(unittest.TestCase):
         mesh = dict(modellink.default_policy(), scope="mesh")
         self.assertEqual(modellink.denial(mesh, "192.168.1.20", True, "POST", "/v1/chat/completions")[1], "mesh_only")
         self.assertIsNone(modellink.denial(mesh, "100.70.0.1", False, "POST", "/v1/chat/completions"))
+
+
+class DebianLinkedDevicesAdmin(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        run = os.path.join(self.tmp.name, "run")
+        data = os.path.join(run, "data")
+        os.makedirs(os.path.join(data, "secrets"))
+        root = os.path.join(run, "root")
+        os.symlink(data, root)
+        self._saved = {
+            "RUN": common.RUN, "ROOT_LINK": common.ROOT_LINK, "DATA_MP": common.DATA_MP,
+            "victor_run": os.environ.get("VICTOR_RUN"),
+        }
+        os.environ["VICTOR_RUN"] = run
+        common.RUN = run
+        common.ROOT_LINK = root
+        common.DATA_MP = data
+        self.data = data
+
+    def tearDown(self):
+        common.RUN = self._saved["RUN"]
+        common.ROOT_LINK = self._saved["ROOT_LINK"]
+        common.DATA_MP = self._saved["DATA_MP"]
+        if self._saved["victor_run"] is None:
+            os.environ.pop("VICTOR_RUN", None)
+        else:
+            os.environ["VICTOR_RUN"] = self._saved["victor_run"]
+        self.tmp.cleanup()
+
+    def ns(self, **kw):
+        values = dict(cmd="list", name="", rpm=60, models="*", scope="private", unlinked=False, id="")
+        values.update(kw)
+        return types.SimpleNamespace(**values)
+
+    def test_list_includes_policy_and_never_hashes_or_raw_keys(self):
+        created = link_cli.handle(self.ns(cmd="create", name="Pixel", models="model.gguf", scope="mesh", rpm=30))
+        key = created["api_key"]
+        self.assertTrue(key.startswith("victor-"))
+        listed = link_cli.handle(self.ns(cmd="list"))
+        dumped = json.dumps(listed)
+        self.assertNotIn(key, dumped)
+        self.assertNotIn(linkkeys.sha(key), dumped)
+        self.assertEqual(len(listed["devices"]), 1)
+        row = listed["devices"][0]
+        self.assertEqual(row["name"], "Pixel")
+        self.assertEqual(row["id"], created["created"]["id"])
+        self.assertEqual(row["models"], ["model.gguf"])
+        self.assertEqual(row["scope"], "mesh")
+        self.assertEqual(row["rpm"], 30)
+        self.assertEqual(row["status"], "active")
+        self.assertFalse(row["paused"])
+        with open(linkkeys.store_path()) as fh:
+            store = fh.read()
+        self.assertNotIn(key, store)
+        self.assertIn(linkkeys.sha(key), store)
+
+    def test_set_pause_resume_revoke_and_invalid_policy(self):
+        created = link_cli.handle(self.ns(cmd="create", name="Tablet", models="*", scope="private", rpm=60))
+        kid = created["created"]["id"]
+        link_cli.handle(self.ns(cmd="set", id=kid, models="other.gguf", scope="mesh", rpm=12))
+        row = link_cli.handle(self.ns(cmd="list"))["devices"][0]
+        self.assertEqual((row["models"], row["scope"], row["rpm"]), (["other.gguf"], "mesh", 12))
+        link_cli.handle(self.ns(cmd="pause", id=kid))
+        self.assertEqual(link_cli.handle(self.ns(cmd="list"))["devices"][0]["status"], "paused")
+        link_cli.handle(self.ns(cmd="resume", id=kid))
+        self.assertEqual(link_cli.handle(self.ns(cmd="list"))["devices"][0]["status"], "active")
+        with self.assertRaises(VictorError):
+            link_cli.handle(self.ns(cmd="set", id=kid, models="not-a-model", scope="private", rpm=12))
+        with self.assertRaises(VictorError):
+            link_cli.handle(self.ns(cmd="create", name="bad/name"))
+        link_cli.handle(self.ns(cmd="revoke", id=kid))
+        self.assertEqual(link_cli.handle(self.ns(cmd="list"))["devices"], [])
+        with self.assertRaises(VictorError):
+            link_cli.handle(self.ns(cmd="revoke", id=kid))
+
+    def test_devices_helper_skips_unlinked_named_keys(self):
+        sec = linkkeys.empty_store()
+        key, pub = linkkeys.create(sec, "plain", rpm=0, link=None)
+        self.assertEqual(modellink.devices(sec), [])
+        linkkeys.create(sec, "Phone: A", rpm=60, link=dict(modellink.LINK_DEFAULT))
+        rows = modellink.devices(sec)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "Phone: A")
+        self.assertNotIn(key, json.dumps(rows))
+        self.assertNotIn(pub["id"], [r["id"] for r in rows])

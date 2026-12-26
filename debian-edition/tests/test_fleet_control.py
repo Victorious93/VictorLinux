@@ -223,6 +223,22 @@ class DebianFleetControlTests(unittest.TestCase):
         self.assertFalse(stop["ok"])
         self.assertIn("systemd user manager is unavailable", stop["error"])
 
+    def test_debian_control_center_loads_linked_devices_tab(self):
+        tab = (ROOT / "debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/"
+               "victorlib/tk_ext/link.py").read_text()
+        init = (ROOT / "debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/"
+                "victorlib/tk_ext/__init__.py").read_text()
+        control = CONTROL.read_text()
+        self.assertIn("tab_ext", control)
+        self.assertIn("build_all", init)
+        for needle in ("Linked devices", "Add linked device", "Save policy", "Pause", "Resume", "Revoke",
+                       "Copy this key now", "link", "create", "pause", "resume", "revoke"):
+            self.assertIn(needle, tab, needle)
+        palette = load_control().PALETTES["dark"]
+        self.assertEqual(palette["bg"], "#0b0f1a")
+        self.assertEqual(palette["accent"], "#00e5ff")
+        self.assertEqual(palette["accent2"], "#ff2bd6")
+
     def test_debian_helpers_do_not_enable_or_start_service(self):
         mod = load_control()
         code, _out, err = mod.systemctl_user("--user", "start", "victor-linux-worker.service")
