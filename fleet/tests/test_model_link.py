@@ -3,8 +3,9 @@
 The phones pair with the real single-use token flow (POST /victor/pair), pin the gateway certificate fingerprint
 from the pairing QR, and then speak the OpenAI-compatible and Ollama-compatible API. The upstream is a fake
 llama-server on loopback. Covers: per-device model allowlist (including a hot swap), per-device rate limit,
-pause, revocation (also after a gateway restart), restricted paths, mesh-only scope, the transport rules, and the
-Control Center listing. It proves the gateway contract only; it is NOT Android and no phone app was run.
+pause, revocation (also after a gateway restart), restricted paths, mesh-only scope, the transport rules, optional
+per-device concurrency and token budgets, and the Control Center listing. It proves the gateway contract only; it is
+NOT Android and no phone app was run.
 """
 import hashlib
 import http.client
@@ -37,6 +38,9 @@ class FakeLlama(http.server.BaseHTTPRequestHandler):
     """Stands in for llama-server on 127.0.0.1: needs the gateway's private upstream key, never a phone's key."""
     protocol_version = "HTTP/1.1"
     seen_auth = []
+    hold = None
+    entered = None
+    fail_text = None
 
     def log_message(self, *a):
         pass
@@ -59,8 +63,26 @@ class FakeLlama(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         if self.path == "/v1/chat/completions":
             last = (body.get("messages") or [{}])[-1].get("content", "")
+            if last == "hold-me":
+                if FakeLlama.entered is not None:
+                    FakeLlama.entered.set()
+                if FakeLlama.hold is not None:
+                    FakeLlama.hold.wait(8)
+            if FakeLlama.fail_text and last == FakeLlama.fail_text:
+                return self._send(500, {"error": "upstream failed"})
+            if body.get("stream"):
+                payload = (
+                    b'data: {"choices":[{"delta":{"content":"PC says: ' + last.encode() + b'"}}]}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             return self._send(200, {"object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant", "content": "PC says: " + last}}],
-                                    "usage": {"prompt_tokens": 3, "completion_tokens": 3}})
+                                    "usage": {"prompt_tokens": 3, "completion_tokens": 3, "total_tokens": 6}})
         if self.path == "/props":
             return self._send(200, {"model_path": "/secret/models/qwen.gguf"})
         if self.path == "/v1/models":
@@ -97,12 +119,15 @@ class LinkPhone:
     def call(self, method, path, body=None, key=True):
         c = self._conn()
         try:
+            if isinstance(body, dict) and (body.get("messages") or [{}])[-1].get("content") == "hold-me":
+                c.sock.settimeout(20)
             h = {"Content-Type": "application/json"}
             if key and self.key:
                 h["Authorization"] = "Bearer " + self.key
             c.request(method, path, body=None if body is None else json.dumps(body), headers=h)
             r = c.getresponse()
             raw = r.read()
+            self.last_headers = {k.lower(): v for k, v in r.getheaders()}
             try:
                 return r.status, json.loads(raw) if raw else {}
             except ValueError:
@@ -159,9 +184,12 @@ class ModelLinkTest(unittest.TestCase):
         self.laptop, _ = apikeys.create(sec, "Laptop")            # an ordinary key: behaviour must not change
         tc.save_secrets(sec)
         FakeLlama.seen_auth = []
+        FakeLlama.hold = FakeLlama.entered = FakeLlama.fail_text = None
         self.up = ThreadingServer(("127.0.0.1", 0), FakeLlama)
         threading.Thread(target=self.up.serve_forever, daemon=True).start()
         gateway.State.limiter = apikeys.RateLimiter()
+        gateway.State.concurrency = modellink.ConcurrencyGate()
+        gateway.State.tokens = modellink.TokenBudget()
         gateway.State.usage = apikeys.UsageLog(os.path.join(self.tmp, "data", "logs", "api-usage.jsonl"))
         self.start_gateway()
 
@@ -227,6 +255,9 @@ class ModelLinkTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(info["device"], {"key_id": a.kid, "name": "Phone: Pixel 8"})
         self.assertEqual(info["policy"], {"models": "*", "scope": "private", "rpm": modellink.DEFAULT_RPM, "paused": False})
+        self.assertNotIn("max_concurrent", info["policy"])
+        self.assertNotIn("max_tokens_per_minute", info["policy"])
+        self.assertEqual(info["usage"], {"active": 0, "tokens_this_minute": 0})
         self.assertEqual(info["loaded_model"], {"name": "qwen.gguf", "allowed": True, "id": "victor-local"})
         self.assertEqual(info["transport"], {"tls": True, "from": "loopback"})
         self.assertNotIn(b.kid, json.dumps(info))                          # nothing about other devices
@@ -427,6 +458,120 @@ class ModelLinkTest(unittest.TestCase):
         self.assertEqual(st, 200, saved)
         self.assertEqual(app.args, ["model-link", "set", "dev-aabbccddeeff", "--models", "victor-local", "--rpm", "4"])
         self.assertEqual(cc_link.action(app, {"action": "fleet-set", "id": "../x", "models": ["victor-local"]})[0], 400)
+
+    def test_per_device_concurrency_limit_and_slot_release(self):
+        a, b = self.pair_phone("Pixel 8"), self.pair_phone("Galaxy S24")
+        self.owner(action="set", id=a.kid, max_concurrent=1)
+        self.assertEqual(a.chat()[0], 200)                                 # slot released after a completed request
+        FakeLlama.hold = threading.Event()
+        FakeLlama.entered = threading.Event()
+        first = {}
+
+        def run_first():
+            first["resp"] = a.chat("hold-me")
+
+        t = threading.Thread(target=run_first)
+        t.start()
+        self.assertTrue(FakeLlama.entered.wait(5), "first request never reached the fake model")
+        st, body = a.chat("second")
+        self.assertEqual(st, 429)
+        self.assertEqual(body["error"]["code"], "concurrency_limit")
+        self.assertEqual(a.last_headers.get("retry-after"), "1")
+        self.assertEqual(b.chat()[0], 200)                                 # the other phone is unaffected
+        FakeLlama.hold.set()
+        t.join(5)
+        self.assertEqual(first["resp"][0], 200)
+        FakeLlama.hold = FakeLlama.entered = None
+        self.assertEqual(a.chat()[0], 200)
+
+        FakeLlama.fail_text = "please-fail"
+        self.assertEqual(a.chat("please-fail")[0], 500)
+        FakeLlama.fail_text = None
+        self.assertEqual(a.chat()[0], 200)                                 # slot released after an upstream error
+        self.assertEqual(a.call("GET", "/victor/link")[1]["policy"]["max_concurrent"], 1)
+        self.assertEqual(a.call("GET", "/victor/link")[1]["usage"]["active"], 0)
+
+    def test_concurrency_refusal_drains_the_request_body(self):
+        a = self.pair_phone("Pixel 8")
+        self.owner(action="set", id=a.kid, max_concurrent=1)
+        FakeLlama.hold = threading.Event()
+        FakeLlama.entered = threading.Event()
+        t = threading.Thread(target=lambda: a.chat("hold-me"))
+        t.start()
+        self.assertTrue(FakeLlama.entered.wait(5))
+        c = a._conn()
+        try:
+            body = json.dumps({"model": "victor-local", "messages": [{"role": "user", "content": "hi"}]})
+            h = {"Authorization": "Bearer " + a.key, "Content-Type": "application/json"}
+            c.request("POST", "/v1/chat/completions", body=body, headers=h)
+            r = c.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())["error"]["code"]), (429, "concurrency_limit"))
+            c.request("GET", "/victor/link", headers=h)
+            r = c.getresponse()
+            self.assertEqual(r.status, 200)
+            json.loads(r.read())
+        finally:
+            c.close()
+            FakeLlama.hold.set()
+            t.join(5)
+            FakeLlama.hold = FakeLlama.entered = None
+
+    def test_per_device_token_budget_and_window_rollover(self):
+        a, b = self.pair_phone("Pixel 8"), self.pair_phone("Galaxy S24")
+        clock = {"t": 1_000.0}
+        gateway.State.tokens = modellink.TokenBudget(clock=lambda: clock["t"])
+        self.owner(action="set", id=a.kid, max_tokens_per_minute=10)
+        self.assertEqual(a.chat()[0], 200)                                 # 6 tokens from usage.total_tokens
+        self.assertEqual(a.chat()[0], 200)                                 # 12 >= 10 after this request finishes
+        st, body = a.chat()
+        self.assertEqual(st, 429)
+        self.assertEqual(body["error"]["code"], "token_budget")
+        self.assertTrue(a.last_headers.get("retry-after"))
+        self.assertEqual(b.chat()[0], 200)
+        info = a.call("GET", "/victor/link")[1]
+        self.assertEqual(info["policy"]["max_tokens_per_minute"], 10)
+        self.assertGreaterEqual(info["usage"]["tokens_this_minute"], 12)
+        clock["t"] += 61
+        self.assertEqual(a.chat()[0], 200)                                 # window rolled over
+        self.owner(action="set", id=a.kid, max_tokens_per_minute=None)
+        self.assertNotIn("max_tokens_per_minute", a.call("GET", "/victor/link")[1]["policy"])
+        self.assertEqual(a.chat()[0], 200)
+
+        self.owner(action="set", id=a.kid, max_tokens_per_minute=8)
+        gateway.State.tokens = modellink.TokenBudget(clock=lambda: clock["t"])
+        st, streamed = a.call("POST", "/v1/chat/completions",
+                              {"model": "victor-local", "stream": True, "max_tokens": 8,
+                               "messages": [{"role": "user", "content": "stream-me"}]})
+        self.assertEqual(st, 200)
+        self.assertIn("PC says: stream-me", streamed.get("raw", ""))
+        self.assertEqual(a.chat()[0], 429)                                 # streaming fallback charged max_tokens
+
+    def test_control_center_sets_and_clears_optional_limits(self):
+        a = self.pair_phone("Pixel 8")
+        self.owner(action="set", id=a.kid, max_concurrent=2, max_tokens_per_minute=100)
+        st, j = cc_link.status(StubApp(os.path.join(self.tmp, "data", "models", "qwen.gguf")), {})
+        row = {d["name"]: d for d in j["devices"]}["Phone: Pixel 8"]
+        self.assertEqual(row["policy"]["max_concurrent"], 2)
+        self.assertEqual(row["policy"]["max_tokens_per_minute"], 100)
+        self.assertEqual(a.call("GET", "/victor/link")[1]["policy"]["max_concurrent"], 2)
+        for bad in (0, -1, True, 1.5, "2"):
+            self.assertEqual(cc_link.action(StubApp(None), {"action": "set", "id": a.kid, "max_concurrent": bad})[0], 400, bad)
+            self.assertEqual(cc_link.action(StubApp(None), {"action": "set", "id": a.kid, "max_tokens_per_minute": bad})[0], 400, bad)
+        self.assertEqual(a.call("GET", "/victor/link")[1]["policy"]["max_concurrent"], 2)
+        self.owner(action="set", id=a.kid, max_concurrent=None, max_tokens_per_minute="")
+        policy = a.call("GET", "/victor/link")[1]["policy"]
+        self.assertNotIn("max_concurrent", policy)
+        self.assertNotIn("max_tokens_per_minute", policy)
+        with open(os.path.join(LIB, "web", "ext", "link.html")) as f:
+            html = f.read()
+        with open(os.path.join(LIB, "web", "ext", "link.js")) as f:
+            js = f.read()
+        self.assertIn('id="lkConc"', html)
+        self.assertIn('id="lkTok"', html)
+        self.assertIn("max_concurrent", js)
+        self.assertIn("max_tokens_per_minute", js)
+        self.assertNotIn("background:#fff", html.lower())
+        self.assertNotIn("background:white", html.lower())
 
 
 if __name__ == "__main__":

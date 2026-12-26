@@ -21,6 +21,8 @@ It is **not a new protocol**. It is the existing optional OpenAI-compatible gate
 | Per-device revocation | Revoke deletes the key; the next request gets 401 (also after a restart). Pause blocks a device until you resume it. |
 | Per-device model allowlist | `"*"` (all models) or a list of model file names. The model that answers must be on the list. |
 | Per-device rate limit | Requests per minute per device (paired phones start at 60). Over the limit: 429 with `Retry-After: 60`. |
+| Per-device concurrency | Optional `max_concurrent`: maximum simultaneous in-flight inference requests for that key. Omitted or cleared = unlimited. Over the limit: 429 `concurrency_limit` with `Retry-After: 1`. The slot is released when the request finishes, including upstream errors and client disconnects. |
+| Per-device token budget | Optional `max_tokens_per_minute`: rolling 60-second token usage for that key. Counted from upstream `usage.total_tokens` when present, otherwise prompt+completion, otherwise a conservative estimate (or requested `max_tokens` when streaming). Omitted or cleared = unlimited. Exhausted budget: 429 `token_budget` with `Retry-After` until the window rolls. |
 | Least access | Linked devices reach inference paths only. llama.cpp admin and introspection paths (`/props`, `/slots`, `/metrics`, `/tokenize`, the web UI) return 404, because they can reveal file paths. |
 | Admin stays local | The Linked devices screen is part of the Control Center on 127.0.0.1 with its session token. Phones never see it. |
 
@@ -28,11 +30,11 @@ It is **not a new protocol**. It is the existing optional OpenAI-compatible gate
 
 1. Server & Access: turn on remote access, bind the gateway to this PC's **Mesh address** (`tailscale ip -4`, best) or LAN address, turn on HTTPS (`victor-tls-cert`).
 2. Server & Access, then *Pair phone*: scan the QR with the phone app.
-3. **Linked devices** tab: the phone appears with all models allowed, "Mesh or LAN (HTTPS)" and 60 requests per minute. Choose *Edit* to narrow its models, set "Mesh only" or change the limit. *Pause*, *Resume* and *Revoke* are on the same row.
+3. **Linked devices** tab: the phone appears with all models allowed, "Mesh or LAN (HTTPS)" and 60 requests per minute. Concurrency and token budget start unset (unlimited). Choose *Edit* to narrow its models, set "Mesh only", change the request limit, or set/clear max simultaneous requests and tokens per minute. Empty concurrency or token fields mean no extra limit. *Pause*, *Resume* and *Revoke* are on the same row.
 
 Phones paired before Model Link show as **not limited**. *Apply limits* turns them into linked devices; until then they keep their old, unrestricted key behaviour.
 
-Policy is stored next to the key in `config/secrets.json` (`api_key_meta[hash].link`). The gateway re-reads the file when it changes, so every change applies to the device's next request without a restart.
+Policy is stored next to the key in `config/secrets.json` (`api_key_meta[hash].link`). Optional `max_concurrent` and `max_tokens_per_minute` live in that same object. Invalid values (zero, negative, boolean, non-integer) are rejected with HTTP 400. The gateway re-reads the file when it changes, so every change applies to the device's next request without a restart.
 
 ## Client contract (v1) for phone apps
 
@@ -69,11 +71,13 @@ keep the same pin.
  "policy": {"models": "*", "scope": "private", "rpm": 60, "paused": false},
  "loaded_model": {"name": "qwen2.5-7b-instruct-q4_k_m.gguf", "allowed": true, "id": "victor-local"},
  "transport": {"tls": true, "from": "mesh"},
+ "usage": {"active": 0, "tokens_this_minute": 0},
  "endpoints": ["/api/chat", "..."]}
 ```
 
 `policy.models` is `"*"` or a list of file names. `scope` is `private` (Mesh, LAN, or a local tunnel; never public) or `mesh` (Mesh only).
 `transport.from` is `mesh`, `private` or `loopback`.
+When the owner has set them, `policy.max_concurrent` and `policy.max_tokens_per_minute` are positive integers. When unset they are omitted, so a v1 client that only reads the original policy fields keeps working. `usage.active` is the number of inference requests currently in flight for this key. `usage.tokens_this_minute` is the rolling 60-second token count. Neither field contains keys, prompts or other devices.
 
 **Errors** use the OpenAI shape `{"error": {"message", "type", "code"}}`:
 
@@ -87,7 +91,9 @@ keep the same pin.
 | 403 | `encryption_required` | Use the HTTPS address from pairing, or Victorious Mesh. |
 | 403 | `public_address` | Never reachable from the public internet. |
 | 404 | `not_linked_path` | Not part of Model Link. |
-| 429 | `rate_limit_error` type | Over this phone's limit; wait for `Retry-After`. |
+| 429 | `rate_limit_error` type | Over this phone's requests-per-minute limit; wait for `Retry-After`. |
+| 429 | `concurrency_limit` | This phone already has `max_concurrent` inference requests in flight; wait for `Retry-After` (1 second) and retry. |
+| 429 | `token_budget` | This phone's rolling tokens-per-minute budget is exhausted; wait for `Retry-After`. |
 | 503 | `model_switching` / `server_unavailable` type | Retry later. |
 
 The app must never ignore certificate errors, must never fall back to a cloud model on its own, and must say plainly when the PC refused.
@@ -124,11 +130,11 @@ A phone does not receive the PC's model by being the device assigned `inference.
 
 ## What is not done yet
 
-See docs/FLEET_REMAINING_WORK.md (Model Link section): phone apps, one shared allowlist, attributing a PC-executed `inference.run` to the requesting phone, Debian (no gateway), a mesh-only bind helper, a real phone on real Headscale, and per-device concurrency or token budgets.
+See docs/FLEET_REMAINING_WORK.md (Model Link section): phone apps, one shared allowlist, attributing a PC-executed `inference.run` to the requesting phone, Debian (no gateway), a mesh-only bind helper, and a real phone on real Headscale. Per-device concurrency and token budgets on the gateway key are implemented here; fleet `inference.run` still uses only the requests-per-minute policy.
 
 ## Status labels
 
-- [Certain] Gateway half implemented in `modellink.py`, `gateway.py`, `apikeys.py`, `cc_ext/link.py` and `web/ext/link.*`; tested by `fleet/tests/test_model_link.py` with simulated phones over real pinned TLS and a fake llama-server.
+- [Certain] Gateway half implemented in `modellink.py`, `gateway.py`, `apikeys.py`, `cc_ext/link.py` and `web/ext/link.*`; tested by `fleet/tests/test_model_link.py` with simulated phones over real pinned TLS and a fake llama-server, including optional per-device concurrency and token budgets.
 - [Certain] Fleet half implemented in `fleet/victorfleet/model_link.py` (scheduler, admin socket, `victor-fleet model-link`); tested by `fleet/tests/test_fleet_model_link.py` with simulated phones over real pinned TLS and SQLite. An unset policy does not change #133.
 - [Certain] Not tested with any real phone app, real Victorious Mesh, real llama-server or real hardware.
 - [Likely] Works unchanged over Victorious Mesh, because the gateway only sees a 100.64.0.0/10 client address there.

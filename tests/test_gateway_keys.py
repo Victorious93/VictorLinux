@@ -10,6 +10,7 @@ import pytest
 import apikeys
 import control_center as cc
 import gateway
+import modellink
 import qrsvg
 import victorcommon as tc
 from test_control_api import control, request, serving  # noqa: F401  (fixture reuse)
@@ -147,6 +148,55 @@ def test_pairing_api_and_gateway_redeem(control, tmp_path, monkeypatch):  # noqa
     assert oct(os.stat(tmp_path / "data" / "logs" / "api-usage.jsonl").st_mode & 0o777) == "0o600"
     k = json.loads(request(port, "GET", "/api/keys", None, headers)[1])
     assert k["keys"][0]["usage"]["last_24h"] >= 2 and k["recent"]
+
+
+def test_optional_link_limits_validation_and_token_accounting():
+    sec = {}
+    key, pub = apikeys.create(sec, "Phone: Pixel")
+    sec["api_key_meta"][apikeys.sha(key)]["link"] = dict(apikeys.LINK_DEFAULT)
+    kid = pub["id"]
+    pol = modellink.set_policy(sec, kid, max_concurrent=1, max_tokens_per_minute=50)
+    assert pol["max_concurrent"] == 1 and pol["max_tokens_per_minute"] == 50
+    for bad in (0, -3, True, False, 1.2, "4"):
+        with pytest.raises(ValueError):
+            modellink.set_policy(sec, kid, max_concurrent=bad)
+        with pytest.raises(ValueError):
+            modellink.set_policy(sec, kid, max_tokens_per_minute=bad)
+    cleared = modellink.set_policy(sec, kid, max_concurrent=None, max_tokens_per_minute="")
+    assert cleared["max_concurrent"] is None and cleared["max_tokens_per_minute"] is None
+    stored = sec["api_key_meta"][apikeys.sha(key)]["link"]
+    assert "max_concurrent" not in stored and "max_tokens_per_minute" not in stored
+
+    gate = modellink.ConcurrencyGate()
+    assert gate.acquire("k", 1) and not gate.acquire("k", 1)
+    gate.release("k")
+    assert gate.acquire("k", 1)
+    gate.release("k")
+    assert gate.count("k") == 0
+
+    clock = {"t": 10.0}
+    budget = modellink.TokenBudget(clock=lambda: clock["t"])
+    assert budget.allow("k", 10)
+    budget.add("k", 6)
+    assert budget.allow("k", 10)
+    budget.add("k", 6)
+    assert not budget.allow("k", 10)
+    clock["t"] += 61
+    assert budget.allow("k", 10) and budget.used("k") == 0
+
+    assert modellink.tokens_from_usage({"total_tokens": 9, "prompt_tokens": 1, "completion_tokens": 1}) == 9
+    assert modellink.tokens_from_usage({"prompt_tokens": 3, "completion_tokens": 4}) == 7
+    body = {"messages": [{"role": "user", "content": "hello"}], "max_tokens": 12}
+    assert modellink.tokens_for_request(body, b'{"usage":{"total_tokens":11}}') == 11
+    streamed = b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n'
+    assert modellink.tokens_for_request(body, streamed) == modellink.prompt_estimate(body) + 12
+    info = modellink.link_info(kid, sec["api_key_meta"][apikeys.sha(key)], "qwen.gguf", True, "127.0.0.1")
+    assert "max_concurrent" not in info["policy"] and "max_tokens_per_minute" not in info["policy"]
+    modellink.set_policy(sec, kid, max_concurrent=2)
+    info = modellink.link_info(kid, sec["api_key_meta"][apikeys.sha(key)], "qwen.gguf", True, "127.0.0.1",
+                               {"active": 1, "tokens_this_minute": 4})
+    assert info["policy"]["max_concurrent"] == 2 and info["usage"] == {"active": 1, "tokens_this_minute": 4}
+    assert key not in json.dumps(info)
 
 
 def test_gateway_pair_requires_tls_off_loopback(monkeypatch, tmp_path):

@@ -55,6 +55,8 @@ class State:
     sec_lock = threading.Lock()
     sec_cache = {"mtime": None, "sec": {}}
     limiter = apikeys.RateLimiter()
+    concurrency = modellink.ConcurrencyGate()
+    tokens = modellink.TokenBudget()
     usage = None
 
 
@@ -262,9 +264,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _route(self):
         self._status, self._key, self._meta, self._body = 0, None, None, None
         self._body_read = False
+        self._link_slot = False
+        self._record_link_tokens = False
+        self._link_response = b""
         try:
             return self._route_inner()
         finally:
+            if self._link_slot and self._key:
+                State.concurrency.release(self._key[0])
+                self._link_slot = False
+                self._snapshot_link_usage()
             if self._key and State.usage:
                 State.usage.add(self._key[0], self._key[1], self.command, self.path, self._status, self.client_address[0])
 
@@ -301,6 +310,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             done = self._model_link(pol, path)
             if done:
                 return
+            if self.command == "POST" and path in modellink.INFERENCE_PATHS:
+                if not self._admit_link_inference(pol):
+                    return
         if path == "/victor/companion":
             if self.command != "GET":
                 return self._json(405, {"error": {"message": "read-only endpoint"}}, {"Allow": "GET"})
@@ -346,7 +358,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return True
         loaded = modellink.loaded_model(tc.RUN_DIR, self.cfg.get("model_path"))
         if path == "/victor/link":
-            self._json(200, modellink.link_info(self._key[0], self._meta, loaded, self.cfg.get("tls"), self.client_address[0]))
+            kid = self._key[0]
+            usage = {"active": State.concurrency.count(kid), "tokens_this_minute": State.tokens.used(kid)}
+            self._json(200, modellink.link_info(kid, self._meta, loaded, self.cfg.get("tls"), self.client_address[0], usage))
             return True
         if path in modellink.MODEL_LIST_PATHS:
             self._json(200, modellink.models_list(pol, loaded, int(time.time())))
@@ -360,6 +374,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._link_err(d)
                 return True
         return False
+
+    def _admit_link_inference(self, pol):
+        """Token budget then concurrency. False = a 429 was already sent."""
+        kid = self._key[0]
+        budget = pol.get("max_tokens_per_minute")
+        if budget and not State.tokens.allow(kid, budget):
+            self._json(429, {"error": {"message": "This device's token budget for the last minute is exhausted. Try again shortly.",
+                                       "type": "token_budget", "code": "token_budget"}},
+                       {"Retry-After": str(State.tokens.retry_after(kid))})
+            return False
+        conc = pol.get("max_concurrent")
+        if conc:
+            if not State.concurrency.acquire(kid, conc):
+                self._json(429, {"error": {"message": "This device already has the maximum number of inference requests in flight.",
+                                           "type": "concurrency_limit", "code": "concurrency_limit"}},
+                           {"Retry-After": "1"})
+                return False
+            self._link_slot = True
+            self._snapshot_link_usage()
+        self._record_link_tokens = True
+        return True
+
+    def _snapshot_link_usage(self):
+        modellink.snapshot_usage(os.path.join(tc.RUN_DIR, modellink.USAGE_SNAPSHOT), State.concurrency, State.tokens)
+
+    def _charge_link_tokens(self, raw=None):
+        if not self._record_link_tokens or not self._key:
+            return
+        body = {}
+        try:
+            if self._body:
+                body = json.loads(self._body) if isinstance(self._body, (bytes, bytearray)) else self._body
+        except (TypeError, ValueError):
+            body = {}
+        n = modellink.tokens_for_request(body if isinstance(body, dict) else {}, raw if raw is not None else self._link_response)
+        State.tokens.add(self._key[0], n)
+        self._record_link_tokens = False
+        self._snapshot_link_usage()
 
     # ---- Ollama-compatible subset (so Ollama-only clients can use this PC) -------------------------
     # Translated onto llama-server. Deliberately NOT forwarded: tools/functions, images, model pull/push/delete/create.
@@ -467,12 +519,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if r.status != 200:
             err = r.read()[:500].decode("utf-8", "replace")
             c.close()
+            self._charge_link_tokens(err.encode())
             return self._json(r.status if r.status < 500 else 502, {"error": f"upstream {r.status}: {err}"})
         ts = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # noqa: E731
         gen = path == "/api/generate"
+        last = {}
         try:
             if not stream:
-                d = json.loads(r.read())
+                raw = r.read()
+                d = json.loads(raw)
+                self._link_response = raw
+                self._charge_link_tokens(raw)
                 if gen:
                     out = {"model": mdl, "created_at": ts(), "response": d.get("content", ""), "done": True,
                            "prompt_eval_count": d.get("tokens_evaluated"), "eval_count": d.get("tokens_predicted")}
@@ -502,8 +559,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                            eval_count=last.get("completion_tokens"))
             self._ndjson(fin)
             self.wfile.write(b"0\r\n\r\n")
+            self._charge_link_tokens(json.dumps(last).encode() if last else b"")
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            self._charge_link_tokens(json.dumps(last).encode() if last else b"")
         finally:
             c.close()
 
@@ -555,11 +613,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
+        collected = bytearray()
+        inspect_cap = 1 << 20
         try:
             while True:
                 chunk = r.read1(8192) if hasattr(r, "read1") else r.read(8192)
                 if not chunk:
                     break
+                if self._record_link_tokens and len(collected) < inspect_cap:
+                    collected.extend(chunk[:inspect_cap - len(collected)])
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                 self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
@@ -567,6 +629,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass
         finally:
             c.close()
+            if self._record_link_tokens:
+                self._link_response = bytes(collected)
+                self._charge_link_tokens(self._link_response)
 
     do_GET = do_POST = do_OPTIONS = do_DELETE = do_PUT = _route
 
