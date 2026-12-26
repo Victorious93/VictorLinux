@@ -24,7 +24,8 @@ class SimPhone(SimWorker):
         super().__init__(*a, ops=merged, **kw)
         self.marker = marker
         self.home = tempfile.mkdtemp(prefix="simphone-home-")
-        open(os.path.join(self.home, f"{marker}.txt"), "w").write(marker)
+        with open(os.path.join(self.home, f"{marker}.txt"), "w") as f:
+            f.write(marker)
         self.approve = True                 # owner's decision on the phone
         self.decide_draft = "received"      # received | declined | submitted | failed | ignore
         self.tamper_binding = False

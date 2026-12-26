@@ -42,6 +42,42 @@ class TermBase(Base):
     def desk(self, sid, token, out=(), wait_s=0, ack=0):
         return self.T.desktop_exchange(sid, token, {"ack": ack, "chunks": list(out), "wait_s": wait_s})
 
+    def fleet_db_blob(self, worker=None):
+        """Flush WAL under the store lock, then return fleet.db plus WAL/SHM bytes.
+
+        The coordinator, tick loop and simulated phone keep writing while a session
+        winds down. Checkpointing the shared connection without store._lock races
+        those writers and raises sqlite3.OperationalError: database table is locked.
+        """
+        if worker is not None:
+            worker.stop()
+        last = None
+        for _ in range(80):
+            try:
+                with self.svc.store._lock:
+                    row = self.svc.store.db.execute("PRAGMA wal_checkpoint(FULL)").fetchone()
+                if row is not None and row[0] == 0:
+                    last = None
+                    break
+                last = sqlite3.OperationalError("database table is locked")
+            except sqlite3.OperationalError as e:
+                last = e
+                msg = str(e).lower()
+                if "locked" not in msg and "busy" not in msg:
+                    raise
+            time.sleep(0.05)
+        else:
+            if last is not None:
+                raise last
+            self.fail("WAL checkpoint stayed busy")
+        parts = []
+        names = [n for n in os.listdir(self.dir) if n.startswith("fleet.db")]
+        self.assertTrue(any(n == "fleet.db" for n in names), names)
+        for name in names:
+            with open(os.path.join(self.dir, name), "rb") as fh:
+                parts.append(fh.read())
+        return b"".join(parts)
+
 
 class Desk:
     """Tiny desktop client over the in-process hub (the CLI uses the same Relay class over the admin socket)."""
@@ -238,8 +274,7 @@ class TestInteractiveTerminal(TermBase):
         d.send("echo SECRET-TERMINAL-CONTENT-$((9*9))\n")
         self.assertTrue(d.until(lambda x: b"SECRET-TERMINAL-CONTENT-81" in x.text))
         d.send("exit\n"); d.until(lambda x: x.rel.state == "closed")
-        self.svc.store.db.execute("PRAGMA wal_checkpoint(FULL)")
-        blob = b"".join(open(os.path.join(self.dir, f), "rb").read() for f in os.listdir(self.dir) if f.startswith("fleet.db"))
+        blob = self.fleet_db_blob(w)
         self.assertNotIn(b"SECRET-TERMINAL-CONTENT", blob)
         self.assertNotIn(b"SECRET-TERMINAL-CONTENT", json.dumps(self.svc.store.q and [dict(x) for x in self.svc.store.q("SELECT * FROM events")]).encode())
 
@@ -333,8 +368,7 @@ class TestDrafts(TermBase):
         w = self.phone(); w.decide_draft = "submitted"
         r = self.mk(w, "email", body="UNIQUE-BODY-TEXT-777", to=["unique-recipient@example.test"], subject="UNIQUE-SUBJECT-888")
         self.wait(lambda: self.state(r["id"]) == "submitted")
-        self.svc.store.db.execute("PRAGMA wal_checkpoint(FULL)")
-        blob = b"".join(open(os.path.join(self.dir, f), "rb").read() for f in os.listdir(self.dir) if f.startswith("fleet.db"))
+        blob = self.fleet_db_blob(w)
         for needle in (b"UNIQUE-BODY-TEXT-777", b"unique-recipient@example.test", b"UNIQUE-SUBJECT-888"):
             self.assertNotIn(needle, blob)
         self.assertEqual(self.svc.store.one("SELECT COUNT(*) c FROM outbox")["c"], 0)       # not in the durable outbox either
