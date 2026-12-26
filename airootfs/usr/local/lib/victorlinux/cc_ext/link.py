@@ -67,7 +67,8 @@ def status(app, q):
     r = s["remote"]
     names = sorted({m["name"] for m in tc.list_models(s.get("extra_model_dirs") or [])})
     fleet, fleet_error = _fleet_view(app)
-    return 200, {"devices": modellink.devices(sec, apikeys.usage_summary(up) if up else {}, apikeys.recent(up, 200) if up else [], loaded),
+    live = modellink.load_usage_snapshot(os.path.join(tc.RUN_DIR, modellink.USAGE_SNAPSHOT))
+    return 200, {"devices": modellink.devices(sec, apikeys.usage_summary(up) if up else {}, apikeys.recent(up, 200) if up else [], loaded, live=live),
                  "loaded_model": loaded or None, "models": names,
                  "gateway": {"remote": bool(r.get("enabled")), "tls": bool(r.get("tls")), "bind": r.get("bind"), "port": r.get("port"),
                              "bind_kind": modellink.classify(r.get("bind")) if r.get("bind") not in ("0.0.0.0", "::") else "all"},
@@ -114,6 +115,10 @@ def action(app, b):
             extra = {}
             if "fleet_device" in b:
                 extra["fleet_device"] = b.get("fleet_device") or ""
+            if "max_concurrent" in b:
+                extra["max_concurrent"] = b.get("max_concurrent")
+            if "max_tokens_per_minute" in b:
+                extra["max_tokens_per_minute"] = b.get("max_tokens_per_minute")
             pol = modellink.set_policy(sec, kid, models=models, scope=b.get("scope"), rpm=b.get("rpm"), **extra)
             msg = "Saved. It applies to this device's next request."
         elif act in ("pause", "resume"):
