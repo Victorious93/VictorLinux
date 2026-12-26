@@ -203,6 +203,25 @@ class LocalInferenceTest(unittest.TestCase):
         self.assertEqual(("", "cancelled"), (result.text, result.finish))
         self.assertEqual([], self.server.seen)
 
+    def test_odd_stream_events_are_bad_responses(self):
+        for odd in ('{"choices": [null]}', '{"choices": [{"delta": null}]}',
+                    '{"choices": [{"delta": {"content": 5}}]}', '{"choices": {}}', '[]'):
+            self.server.chunks = ["data: %s\n\n" % odd, event("", "stop")]
+            self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")), odd)
+
+    def test_output_cap_counts_utf8_bytes_not_characters(self):
+        # 15,000 euro signs are 45,000 bytes; two events are 90,000 bytes but only 30,000 characters.
+        self.server.chunks = [event("\u20ac" * 15_000), event("\u20ac" * 15_000), event("", "stop")]
+        result = self.model.complete("hi")
+        self.assertEqual(("output_limit", 15_000), (result.finish, len(result.text)))
+
+    def test_cancel_after_the_context_check_never_starts_the_chat(self):
+        answers = iter([False, True])
+        result = self.model.complete("hi", cancelled=lambda: next(answers, True))
+        self.assertEqual(("", "cancelled"), (result.text, result.finish))
+        self.assertEqual(["/apply-template", "/tokenize"], [path for path, _ in self.server.budget])
+        self.assertEqual([], self.server.posted)
+
     def test_nothing_listening_is_unavailable(self):
         self.server.shutdown()
         self.server.server_close()
