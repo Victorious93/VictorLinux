@@ -105,3 +105,12 @@ Planned under the [shared fleet roadmap](https://github.com/Victorious93/fleet-m
 - [ ] **Phase 6.** Start a paired local web dashboard read-only. Show transport, last contact and missing grants. Require separate authorization for actions and close sessions on revocation.
 
 Test three simultaneous phones, a dropped acknowledgment and a revoked browser. Confirm one job receipt, isolation of other sessions and normal standalone boot.
+
+## Mobile AI · VictorRoute and worker comparisons
+
+Planned · 26 December 2026 · [Fleet comparison protocol](https://github.com/Victorious93/fleet-manifest/blob/main/docs/specs/MOBILE_AI.md)
+
+- [ ] Extend the existing [VictorRoute preview](../fleet/victorfleet/victorroute.py) with a reviewed import of task-level counts and timing summaries. Require model revision, runtime, quantization, context, worker class and measurement method. Leave routing unchanged on missing data.
+- [ ] Replay a phone-only request, a pinned PC disconnect, a denied cloud route and a duplicate completion. Enforce eligibility before ranking, preserve pins and prevent duplicate work. Keep prompts, paths and device IDs out of receipts.
+- [ ] Compare llama.cpp with supported alternatives on separate hardware profiles. Separate RSS from PSS and warm from cold. Record unsupported acceleration and thermal throttling. Test optional image generation and upscaling on the PC before assigning Android work.
+- [ ] Keep these trials out of Night School training. Require independent held-out quality review and explicit owner promotion before deployment.
