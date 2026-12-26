@@ -54,3 +54,9 @@ The step-by-step script to run on a real PC and phones is [docs/FLEET_ACCEPTANCE
 - For every new PR, classify it as PROPOSED / IMPLEMENTED / BUILT / CI-TESTED / HARDWARE-VERIFIED / RELEASED. Require passing current-head CI and explicit real-device evidence for hardware claims.
 
 **Not done:** a complete approved Android shell command captured from a real VictorLinux PC and a physical phone. This cannot be verified from GitHub CI alone.
+
+## Victorious Continuity
+
+Planned under the [shared fleet roadmap](https://github.com/Victorious93/fleet-manifest/blob/main/ROADMAP.md#victorious-continuity). Phase numbers follow the fleet plan.
+
+**Phases 1 and 5.** Follow the [VictorLinux backlog](../../docs/FLEET_REMAINING_WORK.md#victorious-continuity). Test independent worker grants with one offline phone and one lost completion response. Reconcile the job ID before reassignment and verify that no second job starts. Record simulated and physical results separately.
