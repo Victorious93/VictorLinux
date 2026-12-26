@@ -19,7 +19,7 @@ and an optional isolated Kali container.
 | Base | Debian trixie, kernel `linux-image-amd64` (6.12 LTS series), `firmware-amd-graphics`, `-linux-free`, `-misc-nonfree`, `-realtek`, `-iwlwifi`, CPU microcode |
 | Desktop | Xorg, Xfce 4.20, LightDM autologin to the unprivileged `victor` user, Firefox ESR; **always dark** (Adwaita-dark GTK, terminal, greeter, rounded Control Center tabs and chat browser). `victor-theme apply` enforces dark at login and ignores older light preferences; `victor-theme status` reports `dark` |
 | Inference | llama.cpp (pinned commit, see `versions.env`): **Vulkan** (Mesa RADV) + **CPU** (all x86-64 variants, chosen at runtime), HTTPS support compiled in, built-in download disabled |
-| Control | `victor-control` (Tk GUI), `victor-ctl` (CLI behind it, including `hw recommend` for estimated model-fit advice), `victor-priv` (single validated root helper), first-run wizard |
+| Control | `victor-control` (Tk GUI, including a **Linked devices** tab for Model Link named keys), `victor-ctl` (CLI behind it, including `hw recommend` for estimated model-fit advice and `link` for local key admin), `victor-priv` (single validated root helper), first-run wizard |
 | Dev/diag | git, Python 3 (+venv, pipx, pip), gcc/make, ADB, Fastboot, Nmap, Wireshark, tcpdump |
 | Containers | rootless Podman for the **optional** Kali environment (no Kali repos on the host) |
 
