@@ -129,7 +129,7 @@ A phone does not receive the PC's model by being the device assigned `inference.
 
 ## What is not done yet
 
-See docs/FLEET_REMAINING_WORK.md (Model Link section): phone apps, one shared allowlist, attributing a PC-executed `inference.run` to the requesting phone, Debian Tk Linked devices, and a real phone on real Headscale. Per-device concurrency and token budgets on the Arch gateway key are merged ([PR #228](https://github.com/Victorious93/VictorLinux/pull/228)). Optional fleet-wide default-deny for `inference.run` is merged and stays off until the owner turns it on ([PR #230](https://github.com/Victorious93/VictorLinux/pull/230)). Debian gateway named keys are merged ([PR #233](https://github.com/Victorious93/VictorLinux/pull/233)). The Arch **Bind to Mesh + HTTPS** helper is in this change and is not a hardware result.
+See docs/FLEET_REMAINING_WORK.md (Model Link section): phone apps, one shared allowlist, attributing a PC-executed `inference.run` to the requesting phone, Debian Tk Linked devices, and a real phone on real Headscale. Per-device concurrency and token budgets on the Arch gateway key are merged ([PR #228](https://github.com/Victorious93/VictorLinux/pull/228)). Optional fleet-wide default-deny for `inference.run` is merged and stays off until the owner turns it on ([PR #230](https://github.com/Victorious93/VictorLinux/pull/230)). Debian gateway named keys are merged ([PR #233](https://github.com/Victorious93/VictorLinux/pull/233)). The Arch **Bind to Mesh + HTTPS** helper is in [PR #235](https://github.com/Victorious93/VictorLinux/pull/235) and is not a hardware result.
 
 ## Status labels
 
