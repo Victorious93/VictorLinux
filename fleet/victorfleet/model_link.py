@@ -4,6 +4,12 @@ A paired device may be given its own model allowlist, request rate and pause swi
 Until the owner sets one, inference.run keeps the behaviour from #133: the worker's
 `--model` flag is the standing consent, and this module adds no extra refusal.
 
+The owner may also turn on a fleet-wide default-deny. That setting is off unless
+the owner enables it. While it is off, a device with no stored policy stays
+permissive. While it is on, `inference.run` is refused unless that device has an
+explicit valid policy. Corrupt JSON still fails closed in either mode. Other
+operations are not gated here.
+
 The policy does not open a port, relay traffic or create a credential. Chat from a
 phone still uses the gateway's OpenAI-compatible API (see docs/model-link.md). This
 module only decides whether the coordinator may assign `inference.run` to a device.
@@ -18,6 +24,8 @@ from .protocol import ID_RE, ProtocolError
 ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 MAX_MODELS = 64
 WINDOW_MS = 60_000
+DEFAULT_DENY_META = "default_deny_inference"
+UNSET_DENY = "inference.run denied: fleet default-deny is on and this device has no model link policy"
 _INVALID = {"models": [], "rpm": 0, "paused": True, "invalid": True}
 
 
@@ -56,10 +64,43 @@ def _raw(row):
         return None
 
 
+def default_deny_enabled(store):
+    """True only when the owner has turned fleet-wide inference default-deny on."""
+    return store.meta(DEFAULT_DENY_META, "0") in ("1", "true", "on")
+
+
+def default_deny_status(store):
+    return {"default_deny_inference": default_deny_enabled(store)}
+
+
+def set_default_deny(store, enabled):
+    """Persist the fleet-wide inference default-deny switch. Survives coordinator restart."""
+    if type(enabled) is not bool:
+        raise ProtocolError("bad_request", "enabled must be true or false")
+    store.set_meta(DEFAULT_DENY_META, "1" if enabled else "0")
+    store.event("model_link_default_deny", detail="on" if enabled else "off")
+    return default_deny_status(store)
+
+
+def apply_default_deny(store, body):
+    """Owner action from the local admin socket. Body key: enabled."""
+    if not isinstance(body, dict) or set(body) - {"enabled"}:
+        raise ProtocolError("bad_request", "default-deny accepts enabled")
+    if "enabled" not in body:
+        raise ProtocolError("bad_request", "enabled is required")
+    return set_default_deny(store, body["enabled"])
+
+
 def allow(device, args, now_ms, store):
-    """Whether `inference.run` may be assigned to this device. Unset policy allows it."""
+    """Whether `inference.run` may be assigned to this device.
+
+    Unset policy allows it unless fleet default-deny is on. Corrupt JSON fails closed
+    in either mode.
+    """
     pol = parse(_raw(device))
     if pol is None:
+        if default_deny_enabled(store):
+            return False, UNSET_DENY
         return True, ""
     if pol.get("invalid"):
         return False, "model link policy on this device is unreadable"

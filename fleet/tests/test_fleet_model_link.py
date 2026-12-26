@@ -6,6 +6,7 @@ path as `victor-fleet model-link`). This is not Android and no phone app was run
 """
 import io
 import json
+from datetime import datetime, timezone
 from unittest.mock import patch
 from types import SimpleNamespace
 import os
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from simworker import SimWorker  # noqa: E402
 from victorfleet import cli, model_link
+from victorfleet.health_placement import recommend
 from victorfleet.store import Store
 from victorfleet.scheduler import Coordinator
 from victorfleet.protocol import envelope
@@ -178,6 +180,136 @@ class FleetModelLinkTest(unittest.TestCase):
         self.coord.tick()
         self.assertEqual(self.assigned(pid), pixel.device_id)
 
+    def deny(self, enabled):
+        status, payload = self.call("POST", "/model-link/default-deny", {"enabled": enabled})
+        self.assertEqual(status, 200, payload)
+        return payload
+
+    def test_default_deny_off_keeps_null_policy_permissive(self):
+        pixel = self.phone("Pixel 8")
+        status, payload = self.call("GET", "/model-link/default-deny")
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload, {"default_deny_inference": False})
+        self.assertFalse(self.svc.status()["default_deny_inference"])
+        pid = self.infer(pixel.device_id, "victor-local")
+        self.coord.tick()
+        self.assertEqual(self.assigned(pid), pixel.device_id)
+        self.assertIsNone(self.svc.store.one("SELECT model_link_json FROM devices WHERE id=?", (pixel.device_id,))["model_link_json"])
+
+    def test_default_deny_on_blocks_null_policy_and_keeps_explicit_allow(self):
+        unset, allowed = self.phone("Pixel 8"), self.phone("Galaxy S24")
+        self.link(allowed.device_id, {"models": ["victor-local"], "rpm": 30})
+        self.deny(True)
+        blocked = self.infer(unset.device_id, "victor-local", "blocked")
+        permitted = self.infer(allowed.device_id, "victor-local", "allowed")
+        self.coord.tick()
+        self.assertIsNone(self.assigned(blocked, "blocked"))
+        self.assertEqual(self.job(blocked, "blocked")["state"], "queued")
+        self.assertEqual(self.reason(unset.device_id, blocked, "blocked"), model_link.UNSET_DENY)
+        self.assertEqual(self.assigned(permitted, "allowed"), allowed.device_id)
+
+    def test_default_deny_on_does_not_block_non_inference_jobs(self):
+        pixel = self.phone("Pixel 8")
+        self.deny(True)
+        digest = self.coord.submit_plan({"jobs": [{"key": "sum", "op": "hash_files", "device": pixel.device_id, "args": {}}]})
+        blocked = self.infer(pixel.device_id, "victor-local")
+        self.coord.tick()
+        self.assertEqual(self.assigned(digest, "sum"), pixel.device_id)
+        self.assertIsNone(self.assigned(blocked))
+        self.assertEqual(self.job(blocked)["state"], "queued")
+        self.assertEqual(self.reason(pixel.device_id, blocked), model_link.UNSET_DENY)
+
+    def test_corrupt_policy_fails_closed_with_default_deny_off_or_on(self):
+        pixel = self.phone("Pixel 8")
+        self.svc.store.db.execute("UPDATE devices SET model_link_json=? WHERE id=?", ("{", pixel.device_id))
+        off = self.infer(pixel.device_id, "victor-local", "off")
+        self.coord.tick()
+        self.assertIsNone(self.assigned(off, "off"))
+        self.assertEqual(self.reason(pixel.device_id, off, "off"), "model link policy on this device is unreadable")
+        self.deny(True)
+        on = self.infer(pixel.device_id, "victor-local", "on")
+        self.coord.tick()
+        self.assertIsNone(self.assigned(on, "on"))
+        self.assertEqual(self.job(on, "on")["state"], "queued")
+        self.assertEqual(self.reason(pixel.device_id, on, "on"), "model link policy on this device is unreadable")
+
+    def test_empty_policy_is_denied_only_when_default_deny_is_on(self):
+        pixel = self.phone("Pixel 8")
+        self.svc.store.db.execute("UPDATE devices SET model_link_json=? WHERE id=?", ("", pixel.device_id))
+        allowed = self.infer(pixel.device_id, "victor-local", "open")
+        self.coord.tick()
+        self.assertEqual(self.assigned(allowed, "open"), pixel.device_id)
+        self.deny(True)
+        blocked = self.infer(pixel.device_id, "victor-local", "shut")
+        self.coord.tick()
+        self.assertIsNone(self.assigned(blocked, "shut"))
+        self.assertEqual(self.reason(pixel.device_id, blocked, "shut"), model_link.UNSET_DENY)
+
+    def test_unpinned_inference_skips_null_policy_when_default_deny_is_on(self):
+        unset, allowed = self.phone("Pixel 8"), self.phone("Galaxy S24")
+        self.link(allowed.device_id, {"models": "*", "rpm": 0})
+        self.deny(True)
+        pid = self.coord.submit_plan({"jobs": [{"key": "run", "op": "inference.run",
+                                                "args": {"model_id": "victor-local", "prompt": "hi"}, "idempotent": True}]})
+        self.coord.tick()
+        self.assertEqual(self.assigned(pid), allowed.device_id)
+        self.assertNotEqual(self.assigned(pid), unset.device_id)
+
+    def test_cli_default_deny_toggle_persists_across_restart(self):
+        pixel = self.phone("Pixel 8")
+        env = dict(os.environ, VICTOR_FLEET_DIR=self.dir, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+        status = subprocess.run([sys.executable, "-m", "victorfleet.cli", "model-link", "default-deny", "status"],
+                                capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(json.loads(status.stdout), {"default_deny_inference": False})
+        turned_on = subprocess.run([sys.executable, "-m", "victorfleet.cli", "model-link", "default-deny", "on"],
+                                   capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(turned_on.returncode, 0, turned_on.stderr)
+        self.assertEqual(json.loads(turned_on.stdout), {"default_deny_inference": True})
+        self.assertNotIn(pixel.token, turned_on.stdout + turned_on.stderr)
+        blocked = self.infer(pixel.device_id, "victor-local", "cli")
+        self.coord.tick()
+        self.assertIsNone(self.assigned(blocked, "cli"))
+        self.svc.stop()
+        self.svc = FleetService(self.dir, {"port": 0, "plan_approval": False}).start()
+        self.coord = self.svc.coord
+        pixel.port, pixel.fpr = self.svc.port, self.svc.fingerprint
+        self.assertEqual(pixel.hello()[0], 200)
+        persisted = subprocess.run([sys.executable, "-m", "victorfleet.cli", "model-link", "default-deny", "status"],
+                                   capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(persisted.returncode, 0, persisted.stderr)
+        self.assertEqual(json.loads(persisted.stdout), {"default_deny_inference": True})
+        still = self.infer(pixel.device_id, "victor-local", "restart")
+        self.coord.tick()
+        self.assertIsNone(self.assigned(still, "restart"))
+        self.assertEqual(self.reason(pixel.device_id, still, "restart"), model_link.UNSET_DENY)
+        turned_off = subprocess.run([sys.executable, "-m", "victorfleet.cli", "model-link", "default-deny", "off"],
+                                    capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(turned_off.returncode, 0, turned_off.stderr)
+        self.assertEqual(json.loads(turned_off.stdout), {"default_deny_inference": False})
+        self.coord.tick()
+        self.assertEqual(self.assigned(still, "restart"), pixel.device_id)
+
+    def test_startup_config_enables_default_deny(self):
+        pixel = self.phone("Pixel 8")
+        self.svc.stop()
+        self.svc = FleetService(self.dir, {"port": 0, "plan_approval": False, "default_deny_inference": True}).start()
+        self.coord = self.svc.coord
+        pixel.port, pixel.fpr = self.svc.port, self.svc.fingerprint
+        self.assertEqual(pixel.hello()[0], 200)
+        self.assertTrue(self.call("GET", "/model-link/default-deny")[1]["default_deny_inference"])
+        pid = self.infer(pixel.device_id, "victor-local")
+        self.coord.tick()
+        self.assertIsNone(self.assigned(pid))
+        self.assertEqual(self.reason(pixel.device_id, pid), model_link.UNSET_DENY)
+
+    def test_default_deny_admin_rejects_bad_body(self):
+        status, payload = self.call("POST", "/model-link/default-deny", {"enabled": "yes"})
+        self.assertEqual(status, 400, payload)
+        status, payload = self.call("POST", "/model-link/default-deny", {})
+        self.assertEqual(status, 400, payload)
+        self.assertFalse(self.call("GET", "/model-link/default-deny")[1]["default_deny_inference"])
+
 
 class VictorRouteTest(unittest.TestCase):
     """Exercise CLI parsing, admin dispatch and SQLite in-process without binding sockets."""
@@ -253,6 +385,40 @@ class VictorRouteTest(unittest.TestCase):
         job = self.store.one("SELECT * FROM jobs WHERE id=?", (pid + ".run",))
         device = self.store.one("SELECT * FROM devices WHERE id=?", (row["device"],))
         self.assertEqual(self.coord._eligible(device, job), (False, "worker offers a different model"))
+
+    def test_victorroute_honours_default_deny(self):
+        unset = self.candidate("unset", 99)
+        allowed = self.candidate("allowed", 97)
+        model_link.apply(self.store, allowed["device"], {"models": ["allowed"], "rpm": 0})
+        spec = dict(app="VictorSMS", task="draft", candidates=[unset, allowed])
+        self.assertEqual(self.call("POST", "/victorroute", spec)[1]["selected"], unset)
+        model_link.set_default_deny(self.store, True)
+        result = self.call("POST", "/victorroute", spec)[1]
+        self.assertEqual(result["selected"], allowed)
+        self.assertEqual(result["rejected"][0]["device"], "unset")
+        self.assertEqual(result["rejected"][0]["reason"], model_link.UNSET_DENY)
+
+    def test_recommend_honours_default_deny_for_local_inference(self):
+        unset = self.candidate("unset")
+        allowed = self.candidate("allowed")
+        model_link.apply(self.store, allowed["device"], {"models": ["allowed"], "rpm": 0})
+        sampled = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for alias, queued in (("unset", 0), ("allowed", 1)):
+            summary = {"schema": "victorlinux_fleet_health_v1", "version": 1, "sampled_at": sampled,
+                       "battery_pct": 80, "charging": True, "thermal_status": "nominal",
+                       "available_memory_bytes": 2048, "models_available": ["unset", "allowed"], "queued_work": queued}
+            self.store.set_device_health_opt_in(alias, True)
+            self.store.cache_device_health(alias, summary, self.coord.now(), True)
+        open_pick = recommend(self.coord, "local_inference", "unset")
+        self.assertEqual(open_pick["chosen"], unset["device"])
+        model_link.set_default_deny(self.store, True)
+        denied = recommend(self.coord, "local_inference", "unset")
+        self.assertIsNone(denied["chosen"])
+        self.assertIn(model_link.UNSET_DENY, denied["devices"][0]["reasons"] + denied["devices"][1]["reasons"])
+        permitted = recommend(self.coord, "local_inference", "allowed")
+        self.assertEqual(permitted["chosen"], allowed["device"])
+        automation = recommend(self.coord, "automation")
+        self.assertIn(unset["device"], automation["ranked"])
 
     def test_victorroute_rejects_malformed_input(self):
         row = self.candidate("test")
