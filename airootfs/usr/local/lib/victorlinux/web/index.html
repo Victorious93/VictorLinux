@@ -171,7 +171,9 @@ footer{color:var(--mut);font-size:11px;text-align:center;padding:14px 24px 28px;
   <div><label>Port</label><input id="rPort" type="number" style="width:90px"></div>
   <div><label><input type="checkbox" id="rEn"> Allow remote access (needs API key)</label></div>
   <div><label><input type="checkbox" id="rTls"> HTTPS (self-signed)</label></div></div>
-  <div class="row"><button class="b" id="bRem">Apply</button><button class="b s" id="bKey">Rotate: replace all keys</button><button class="b d" id="bRev">Revoke all remote access</button></div>
+  <div class="row"><button class="b" id="bRem">Apply</button><button class="b" id="bMeshBind">Bind to Mesh + HTTPS</button><button class="b s" id="bKey">Rotate: replace all keys</button><button class="b d" id="bRev">Revoke all remote access</button></div>
+  <p class="mut" id="meshBindHelp">Bind to Mesh + HTTPS reads this PC's Victorious Mesh address (100.64.0.0/10), turns on remote access, and enables HTTPS. It does not move the Control Center off 127.0.0.1.</p>
+  <div id="meshBindState" class="mut" aria-live="polite"></div>
   <div id="keyBox"></div>
   <div class="row"><input id="tlsHost" placeholder="hostname or IP for certificate"><button class="b s" id="bTls">Generate TLS certificate</button></div>
   <div id="conn" class="mut"></div>
@@ -496,6 +498,7 @@ function fillRemote(s){const r=s.settings.remote;if(!remoteDirty){$("rBind").val
  const sc=r.tls?"https":"http";$("conn").innerHTML=`Base URL: <code>${sc}://&lt;this-pc-address&gt;:${r.port}/v1</code> · Health: <code>/victor/health</code> · Capabilities: <code>/victor/capabilities</code> · Header: <code>Authorization: Bearer &lt;key&gt;</code>`;
  const x=s.ssh;$("sshState").innerHTML=x&&!x.error?`<div class="banner ${x.active?"warn":"ok"}">SSH ${x.active?"RUNNING on "+esc(x.listen):"stopped"} · ${x.authorized_keys} authorized key(s)${x.keys_persistent?" (saved on storage)":""} · key authentication only</div>`:`<span class="bad">${esc(x&&x.error)}</span>`}
 $("bRem").onclick=async()=>{const en=$("rEn").checked;if(en&&!confirm("This exposes inference on "+$("rBind").value+". Only do this on networks you trust or over a VPN. Continue?"))return;if(res(await api("/api/remote",{enabled:en,bind:$("rBind").value,port:+$("rPort").value,tls:$("rTls").checked}),"Applied")){remoteDirty=false;refresh()}};
+$("bMeshBind").onclick=async()=>{if(!confirm("Bind the gateway to this PC's Victorious Mesh address and turn on HTTPS? Remote access will be enabled. The Control Center stays on 127.0.0.1."))return;const j=await api("/api/remote/mesh-bind",{});if(j&&(j.ok===false||j.error)){$("meshBindState").innerHTML=`<div class="banner bad"><span>${esc(j.error||"Mesh bind failed. Remote access was left unchanged.")}</span></div>`;toast(j.error||"Mesh bind failed","bad");return}$("meshBindState").innerHTML=`<div class="banner ok"><span>${esc(j.message||"Gateway bound to Mesh with HTTPS.")}${j.fingerprint_sha256?" Certificate SHA-256: <code>"+esc(j.fingerprint_sha256)+"</code>":""}</span></div>`;toast(j.message||"Bound to Mesh with HTTPS");remoteDirty=false;refresh()};
 $("bKey").onclick=async()=>{if(!confirm("Replace ALL API keys with one new key? Every existing key, including named and phone keys, stops working."))return;const j=await api("/api/remote/new-key",{});if(res(j,"Key created")){$("keyBox").innerHTML=`<div class="banner warn">New API key (shown once): <code>${esc(j.api_key)}</code></div>`;refresh()}};
 $("bRev").onclick=async()=>{if(confirm("Delete the API key and return to local-only?")&&res(await api("/api/remote/revoke",{}),"Remote access revoked")){$("keyBox").innerHTML="";remoteDirty=false;refresh()}};
 $("bTls").onclick=async()=>{res(await api("/api/remote/tls-cert",{host:$("tlsHost").value}))};
@@ -631,7 +634,7 @@ document.addEventListener("click",e=>{
   const u=e.target.closest("[data-btun]"); if(u){if(!confirm("Unpair this phone? It will no longer control this PC over Bluetooth."))return;api("/api/bluetooth",{action:"unpair",mac:u.dataset.btun}).then(j=>{if(j.error)toast(j.error,"bad");else{toast(j.message||"Unpaired");loadBt()}})}
 });
 
-for(const id of ["bStart","bStop","bSave","bEst","bImp","bDir","bDs","bTemp","bRem","bKey","bRev","bTls","bCap","bSshAdd","bSshOn","bSshOff","bSshReset","bLog","bDiag","bAdvice","bReboot","bOff","bAsk","bDocSearch","bDocAdd","bDocIndex","bDocEmb","bPc","bSpeed","bHealth","bBackup","bInspect","bRestore","bKNew","bPair","bPairStop","bInOn","bInOff","bInPair","bInPairStop","bBtStart","bBtConfirm","bBtCancel"]){const el=$(id),f=el.onclick;if(f)el.onclick=e=>busy(el,()=>f.call(el,e))}
+for(const id of ["bStart","bStop","bSave","bEst","bImp","bDir","bDs","bTemp","bRem","bMeshBind","bKey","bRev","bTls","bCap","bSshAdd","bSshOn","bSshOff","bSshReset","bLog","bDiag","bAdvice","bReboot","bOff","bAsk","bDocSearch","bDocAdd","bDocIndex","bDocEmb","bPc","bSpeed","bHealth","bBackup","bInspect","bRestore","bKNew","bPair","bPairStop","bInOn","bInOff","bInPair","bInPairStop","bBtStart","bBtConfirm","bBtCancel"]){const el=$(id),f=el.onclick;if(f)el.onclick=e=>busy(el,()=>f.call(el,e))}
 document.addEventListener("click",e=>{if(e.target.closest("#bRetry"))busy(e.target.closest("#bRetry"),refresh)});
 show(sessionStorage.tab||"dash");refresh();loadStorage();setInterval(refresh,4000);
 </script><!--VICTOR-EXT-SCRIPTS--></body></html>
