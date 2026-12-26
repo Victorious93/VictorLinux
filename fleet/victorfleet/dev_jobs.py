@@ -51,6 +51,17 @@ GITHUB_TOKEN_RE = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}\b")
 SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
 GITHUB_PAT_RE = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{8,}\b")
 AWS_KEY_ID_RE = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
+# Other well-known token shapes: Slack (xox?-), GitLab personal access (glpat-), npm (npm_ + 36), Google API key (AIza + 35),
+# and a JSON Web Token (three dot-separated base64url parts, the first two starting "eyJ" = '{"').
+SERVICE_TOKEN_RE = re.compile(
+    r"\bxox[abeoprs]-[A-Za-z0-9-]{8,}"
+    r"|\bglpat-[A-Za-z0-9_-]{8,}"
+    r"|\bnpm_[A-Za-z0-9]{36}\b"
+    r"|\bAIza[A-Za-z0-9_-]{35}\b"
+    r"|\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"
+)
+# "Authorization: Basic <base64 of user:password>"; the header name is required so the plain words "Basic usage" are left alone.
+BASIC_AUTH_RE = re.compile(r"(?i)(\bAuthorization\s*:\s*Basic\s+)[A-Za-z0-9+/=_-]+")
 # A password or token placed before the host in a URL ("https://user:secret@host/...").
 URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*:[^\s/@]+@")
 BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+=/]+")
@@ -69,7 +80,7 @@ PRIVATE_KEY_RE = re.compile(
 # Output is capped before it is sanitized, so a key block or token can be cut off at the cap.
 # An unterminated key block is redacted to the end of the text; a token prefix at the very end is too.
 PRIVATE_KEY_OPEN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*\Z", re.DOTALL)
-TRAILING_TOKEN_RE = re.compile(r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_|sk-)[A-Za-z0-9_-]*\Z")
+TRAILING_TOKEN_RE = re.compile(r"\b(?:(?:ghp|gho|ghu|ghs|ghr)_|sk-|glpat-|xox[abeoprs]-)[A-Za-z0-9_-]*\Z")
 
 PYTEST_FLAGS = frozenset({
     "-q", "-v", "-vv", "-x", "-s",
@@ -515,6 +526,8 @@ def sanitize_output(data):
     text = SK_TOKEN_RE.sub("[REDACTED TOKEN]", text)
     text = GITHUB_PAT_RE.sub("[REDACTED TOKEN]", text)
     text = AWS_KEY_ID_RE.sub("[REDACTED TOKEN]", text)
+    text = SERVICE_TOKEN_RE.sub("[REDACTED TOKEN]", text)
+    text = BASIC_AUTH_RE.sub(r"\1[REDACTED]", text)
     text = URL_CREDENTIALS_RE.sub(r"\1[REDACTED]@", text)
     text = BEARER_RE.sub("Bearer [REDACTED]", text)
     text = SECRET_ASSIGNMENT_RE.sub(r"\1[REDACTED]", text)
