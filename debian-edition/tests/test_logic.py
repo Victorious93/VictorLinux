@@ -4,6 +4,7 @@ sys.path.insert(0, LIB)
 from victorlib import hw, storage, models, llama
 from victorlib.common import VictorError
 from victorlib.ctl_ext import chats as chat_cli
+from victorlib.tk_ext import link as linked_devices
 
 
 def lsblk_fixture(parts):
@@ -212,6 +213,80 @@ class VisionChat(unittest.TestCase):
                                 "victorlinux", "victorlib", "ctl_ext", "chats.py")).read()
         self.assertIn("--image", cli)
         self.assertNotIn("urlopen", cli)
+
+
+class LinkedDevicesLogic(unittest.TestCase):
+    def test_helpers_import_without_tkinter(self):
+        self.assertEqual(linked_devices.TAB_TITLE, "Linked devices")
+        with open(os.path.join(LIB, "victorlib", "tk_ext", "link.py")) as fh:
+            src = fh.read()
+        self.assertNotIn("import tkinter", src.split("def build")[0])
+        self.assertIn("from tkinter import", src.split("def build")[1])
+
+    def test_parse_name_models_scope_and_rpm(self):
+        self.assertEqual(linked_devices.parse_name(" Phone: Pixel 8 "), "Phone: Pixel 8")
+        self.assertEqual(linked_devices.parse_models("*"), "*")
+        self.assertEqual(linked_devices.parse_models("a.gguf, b.gguf, a.gguf"), ["a.gguf", "b.gguf"])
+        self.assertEqual(linked_devices.parse_scope("MESH"), "mesh")
+        self.assertEqual(linked_devices.parse_rpm("0"), 0)
+        self.assertEqual(linked_devices.parse_rpm(60), 60)
+        for bad in ("", "bad/name", "x" * 49):
+            with self.assertRaises(ValueError):
+                linked_devices.parse_name(bad)
+        for bad in ("", "model.bin", "../secret.gguf", "*,a.gguf", "a.gguf,/tmp/b.gguf"):
+            with self.assertRaises(ValueError):
+                linked_devices.parse_models(bad)
+        with self.assertRaises(ValueError):
+            linked_devices.parse_scope("lan")
+        for bad in ("", "lots", "60.5", "-1", "100001"):
+            with self.assertRaises(ValueError):
+                linked_devices.parse_rpm(bad)
+
+    def test_create_and_set_args_and_device_line(self):
+        self.assertEqual(
+            linked_devices.create_args("Pixel", "model.gguf, other.gguf", "private", "60"),
+            ["link", "create", "Pixel", "--models", "model.gguf,other.gguf", "--scope", "private", "--rpm", "60"])
+        self.assertEqual(
+            linked_devices.set_args("abc123def456", "*", "mesh", "0"),
+            ["link", "set", "abc123def456", "--models", "*", "--scope", "mesh", "--rpm", "0"])
+        line = linked_devices.format_device_line({
+            "id": "abc123def456", "name": "Pixel", "models": ["model.gguf"], "scope": "mesh",
+            "rpm": 30, "paused": True, "status": "paused"})
+        self.assertIn("Pixel", line)
+        self.assertIn("paused", line)
+        self.assertIn("abc123def456", line)
+        self.assertIn("model.gguf", line)
+        self.assertIn("mesh", line)
+        self.assertNotIn("victor-", line)
+
+    def test_list_payload_strips_secrets_and_create_shows_key_once(self):
+        payload = {"devices": [{"id": "abc123def456", "name": "Pixel", "models": "*", "scope": "private",
+                                "rpm": 60, "paused": False, "status": "active", "api_key": "victor-secret",
+                                "hash": "deadbeef"}],
+                   "keys": []}
+        rows = linked_devices.devices_from_list(payload)
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("api_key", rows[0])
+        self.assertNotIn("hash", rows[0])
+        self.assertNotIn("victor-secret", linked_devices.summary_text(rows))
+        key = linked_devices.minted_key_from_create({"api_key": "victor-" + ("a" * 32), "created": {"id": "abc"}})
+        self.assertTrue(key.startswith("victor-"))
+        with self.assertRaises(ValueError):
+            linked_devices.minted_key_from_create({"created": {"id": "abc"}})
+        text = linked_devices.revoke_confirm_text({"name": "Pixel", "id": "abc123def456"})
+        self.assertIn("Pixel", text)
+        self.assertIn("stops working immediately", text)
+
+    def test_tab_source_keeps_dark_palette_and_never_persists_plaintext_keys(self):
+        with open(os.path.join(LIB, "victorlib", "tk_ext", "link.py")) as fh:
+            src = fh.read()
+        for needle in ("Linked devices", "Add linked device", "Save policy", "Pause", "Resume", "Revoke",
+                       "Copy this key now", "askyesno(\"Revoke linked device\"", "#0b0f1a", "#00e5ff", "#ff2bd6"):
+            self.assertIn(needle, src)
+        self.assertNotIn("#ffffff", src.lower())
+        self.assertNotIn("#fff", src.lower())
+        self.assertNotIn("open(", src)
+        self.assertIn("never written to the key store", src)
 
 
 if __name__ == "__main__":
