@@ -53,6 +53,8 @@ class Coordinator:
         self.mics = MicOfferHub(self, store, clock)
         from .remotewipe import WipeHub
         self.wipes = WipeHub(self, store, clock)
+        from .continuity import ContinuityHub
+        self.continuity = ContinuityHub(self)
 
     def now(self):
         return int(self.clock() * 1000)
@@ -809,6 +811,7 @@ class Coordinator:
         with self._ephemeral_lock:
             self.ephemeral.pop(device_id, None)
         self.terminals.close_for_device(device_id, "device revoked by the owner")     # revocation ends a live shell at once
+        self.continuity.on_device_revoked(device_id)     # Continuity grants and outstanding requests end with the device
 
     # ----------------------------------------------------------------- report
     def report(self, pid):
