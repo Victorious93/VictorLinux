@@ -90,6 +90,20 @@ class LocalInferenceTest(unittest.TestCase):
         self.assertEqual("rejected", self.code(lambda: self.model.complete("hi", max_tokens=8)))
         self.assertEqual([], self.server.posted)
 
+    def test_context_boundary_is_exact_and_odd_types_are_refused(self):
+        # 4 prompt tokens + 8 new tokens: one token of room left is accepted, none is refused.
+        self.server.props["default_generation_settings"]["n_ctx"] = 13
+        self.assertEqual("stop", self.model.complete("hi", max_tokens=8).finish)
+        self.server.props["default_generation_settings"]["n_ctx"] = 12
+        self.assertEqual("rejected", self.code(lambda: self.model.complete("hi", max_tokens=8)))
+        # True is an int in Python; a boolean context size and a non-text template are not real answers.
+        for props, templated in (({"default_generation_settings": {"n_ctx": True}}, {"prompt": "x"}),
+                                 ({"default_generation_settings": {"n_ctx": 4096}}, {"prompt": 5}),
+                                 ({"default_generation_settings": {"n_ctx": 4096}}, {"prompt": None})):
+            self.server.props, self.server.templated = props, templated
+            self.assertEqual("bad_response", self.code(lambda: self.model.complete("hi")))
+        self.assertEqual(1, len(self.server.posted))
+
     def test_unknown_context_is_refused_not_guessed(self):
         good = (self.server.props, self.server.templated, self.server.tokenized)
         for props, templated, tokenized in (({}, good[1], good[2]),
