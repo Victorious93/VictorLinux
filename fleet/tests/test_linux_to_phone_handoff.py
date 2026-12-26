@@ -84,5 +84,26 @@ class LinuxResultToPhoneTests(Base):
         self.assertNotIn(DATA[:32], body if isinstance(body, bytes) else str(body).encode())
 
 
+    def test_a_phone_upload_into_a_store_the_linux_copy_filled_is_refused_and_the_copy_survives(self):
+        """The artifact quota is shared by every platform: the Linux worker's stored copy counts against a phone."""
+        pid = self.run_chain()
+        asg = self.b.take("assignment")[0]["payload"]
+        ref = asg["inputs"][0]
+        used = self.svc.store.one("SELECT COALESCE(SUM(size),0) u FROM artifacts")["u"]
+        self.assertGreaterEqual(used, 2 * len(DATA))  # phone A's file plus the Linux copy
+        self.svc.cfg["artifact_quota_bytes"] = used + 10  # room for 10 more bytes only
+        self.b.exchange([self.b.msg("ack", {"job_id": asg["job_id"], "attempt": asg["attempt"]})])
+        st, body, _ = self.b.upload(asg["job_id"], asg["attempt"], "report", b"R" * 4096)
+        self.assertEqual(st, 413, body)
+        self.assertEqual(body["error"]["code"], "quota_exceeded")
+        # Nothing was stored for the refused file, and the Linux copy is still there, byte for byte.
+        self.assertEqual(self.svc.store.one("SELECT COALESCE(SUM(size),0) u FROM artifacts")["u"], used)
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) c FROM artifacts WHERE name='report'")["c"], 0)
+        st, got = self.b.download(ref["artifact_id"])
+        self.assertEqual(st, 200)
+        self.assertEqual(got, DATA)
+        self.assertEqual(self.job(pid, "copy")["state"], "succeeded")
+
+
 if __name__ == "__main__":
     unittest.main()
