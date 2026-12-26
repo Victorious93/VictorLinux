@@ -90,10 +90,11 @@ jobs:
         run: python3 -m unittest discover -s fleet/tests -p 'test_draft_offers.py' -v
       - name: Signed remote wipe of Island (protocol 1.3, simulated phones)
         run: python3 -m unittest discover -s fleet/tests -p 'test_remote_wipe.py' -v
-      - name: Fleet tests with no step of their own (retention, backoff, mic offer, terminal, VOS resources)
+      - name: Fleet tests with no step of their own (retention, backoff, mic offer, terminal, VOS resources, VictorRoute)
         run: |
           for t in test_journal_retention test_linux_worker_backoff test_mic_offer test_terminal_final_input \
-                   test_terminal_messaging test_vos_coordinator_integration test_vos_resources; do
+                   test_terminal_messaging test_vos_coordinator_integration test_vos_resources \
+                   test_victorroute; do
             python3 -m unittest discover -s fleet/tests -p "$t.py" -v
           done
       - name: Every fleet test file is run by some workflow
