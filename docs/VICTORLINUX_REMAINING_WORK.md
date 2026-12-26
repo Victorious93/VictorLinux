@@ -182,3 +182,7 @@ Security audit status (see [SECURITY_AUDIT.md](SECURITY_AUDIT.md)): F-12 (#79), 
 6. Verified release artifacts and manuals.
 
 This roadmap is intentionally specific to VictorLinux. It is not a complete audit of every Victorious Framework repository.
+
+## Mobile AI comparisons · 26 December 2026
+
+The [VictorRoute checklist](FLEET_REMAINING_WORK.md#mobile-ai--victorroute-and-worker-comparisons) covers the proposed worker comparisons. The current preview ranks owner-supplied evidence. It does not dispatch prompts or activate a worker. Paired hardware results remain open.

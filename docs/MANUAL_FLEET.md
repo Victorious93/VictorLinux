@@ -48,3 +48,7 @@ no password, key or server setting is ever put in the link; rustdeskV keeps your
 ## 10. What is NOT done (honest list)
 No phone has run any of this. Not built: Android pairing/worker UI, Keystore identity, real capability probes, foreground-service/WorkManager lifecycle, APK-test and file/log operations on phones, model-assisted planning,
 the screen-control I/O, the desktop-handoff Android glue, Arch-edition prompt-cache RAM setting. No APK or ISO was built here (no Android SDK / container daemon / live-build).
+
+## Mobile AI comparisons · 26 December 2026
+
+The [VictorRoute checklist](FLEET_REMAINING_WORK.md#mobile-ai--victorroute-and-worker-comparisons) covers the proposed worker comparisons. The current preview ranks owner-supplied evidence. It does not dispatch prompts or activate a worker. Paired hardware results remain open.
