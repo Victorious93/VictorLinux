@@ -20,10 +20,14 @@ GIB = 1 << 30
 class Model:
     model = "victor-local"
 
+    def __init__(self):
+        self.calls = 0
+
     def available(self):
         pass
 
     def complete(self, prompt, max_tokens, seconds, cancelled):
+        self.calls += 1
         return lw.local_inference.InferenceResult("ok", "stop", self.model)
 
 
@@ -165,6 +169,37 @@ class MixedLinuxFleet(Base):
         self.assertIsNone(self.device_of(refused))
         self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=? AND device_id=?",
                                             (f"{refused}.run", capped.device)))
+
+    def test_coordinator_restart_with_two_leased_jobs_keeps_each_on_its_worker_and_runs_each_once(self):
+        small, large = (self.workers[n].device for n in ("small", "large"))
+        big = self.submit(6)
+        mid = self.submit(1)
+        self.tick()
+        self.assertEqual(self.device_of(big), large)
+        self.assertEqual(self.device_of(mid), small)
+        self.assertEqual(self.job(big, "run")["state"], "assigned")
+        self.assertEqual(self.job(mid, "run")["state"], "assigned")
+        fp = self.svc.fingerprint
+        self.svc.stop()
+        self.svc = FleetService(self.dir, {"port": 0, "plan_approval": False}).start()  # same state directory
+        self.assertEqual(self.svc.fingerprint, fp)
+        self.url = f"https://127.0.0.1:{self.svc.port}"
+        for w in self.workers.values():  # enrollment and pin are kept; only the port changed
+            w.transport = lw.Transport(self.url, fp, w.j.identity()["credential"])
+        # Neither lease moved across the restart.
+        self.assertEqual(self.device_of(big), large)
+        self.assertEqual(self.device_of(mid), small)
+        for _ in range(6):
+            self.cycle("large")
+            self.cycle("small")
+        for pid in (big, mid):
+            self.assertEqual(self.job(pid, "run")["state"], "succeeded")
+            self.assertEqual(json.loads(self.job(pid, "run")["result_json"])["output"], "ok")
+        self.assertEqual(self.device_of(big), large)
+        self.assertEqual(self.device_of(mid), small)
+        # One execution per job: each worker's model ran exactly once, so nothing was replayed or run on the other worker.
+        self.assertEqual(self.workers["large"].model.calls, 1)
+        self.assertEqual(self.workers["small"].model.calls, 1)
 
 
 if __name__ == "__main__":
