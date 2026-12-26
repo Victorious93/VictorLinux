@@ -4,12 +4,14 @@ from . import persistence, tlsutil
 from .protocol import (ProtocolError, envelope, new_id, validate_envelope, validate_worker_payload, MAX_MESSAGE_BYTES, MAX_BATCH)
 from .scheduler import Coordinator
 from .client_api import ClientAPI, MAX_BODY, RequestConflict, parse_body, token_hash
-from .model_link import apply as apply_model_link, listing as model_link_listing, parse as parse_model_link
+from .model_link import (apply as apply_model_link, apply_default_deny, default_deny_status,
+                         listing as model_link_listing, parse as parse_model_link, set_default_deny)
 from .store import Store, sha256_hex
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
                   "max_artifact_bytes": 256 << 20, "artifact_quota_bytes": 2 << 30, "plan_approval": True,
-                  "share_plan_with_phones": False, "max_devices": 4, "long_poll_max_s": 25, "health_ttl_s": 120}
+                  "share_plan_with_phones": False, "max_devices": 4, "long_poll_max_s": 25, "health_ttl_s": 120,
+                  "default_deny_inference": False}
 # Per-request socket timeout for reading headers and the body (F-15). Long-poll waits are
 # time.sleep loops, not socket reads, so they are not cut short by this value.
 REQUEST_READ_TIMEOUT = 15
@@ -51,6 +53,8 @@ class FleetService:
         self.cfg = load_config(self.dir)
         self.cfg.update(cfg_override or {})
         self.store = Store(self.dir)
+        if self.cfg.get("default_deny_inference"):
+            set_default_deny(self.store, True)
         self.coord = Coordinator(self.store, {"plan_approval": self.cfg["plan_approval"],
                                            "share_plan_with_phones": self.cfg["share_plan_with_phones"],
                                            "health_ttl_s": int(self.cfg.get("health_ttl_s", 120))}, clock=clock)
@@ -170,6 +174,7 @@ class FleetService:
                 "fingerprint_sha256": self.fingerprint, "spki_sha256": self.spki, "persistence": self.persistence, "data_dir": self.dir,
                 "devices": devs, "job_counts": counts, "plan_approval_required": self.cfg["plan_approval"],
                 "share_plan_with_phones": self.cfg["share_plan_with_phones"],
+                "default_deny_inference": default_deny_status(self.store)["default_deny_inference"],
                 "durability_warning": None if self.persistence.get("durable") in (True, None) else
                     "State is NOT durable: " + self.persistence["reason"]}
 
@@ -513,6 +518,8 @@ class AdminHandler(Base):
             from .victorroute import preview
             return preview(c, body)
         if k == ("GET", "model-link") and len(parts) == 1: return model_link_listing(s.store)
+        if k == ("GET", "model-link") and parts[1:] == ["default-deny"]: return default_deny_status(s.store)
+        if k == ("POST", "model-link") and parts[1:] == ["default-deny"]: return apply_default_deny(s.store, body)
         if k == ("GET", "clients") and len(parts) == 1: return s.clients.list()
         if k == ("POST", "clients") and len(parts) == 1: return s.clients.create(body)
         if k == ("POST", "clients") and len(parts) == 3 and parts[2] == "revoke": return s.clients.revoke(parts[1])

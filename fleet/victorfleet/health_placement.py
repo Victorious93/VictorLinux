@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 from .health import HEALTH_TTL_S_DEFAULT, health_freshness
+from .model_link import UNSET_DENY, allow as model_link_allow, default_deny_enabled, parse as parse_model_link
 from .protocol import ProtocolError
 
 WORKLOADS = ("local_inference", "automation", "rest", "maintenance")
@@ -112,6 +113,24 @@ def _rank_key(view, workload):
     return (THERMAL_REST_RANK.get(thermal, 3), float(battery), charging, queued, -int(memory), view["id"])
 
 
+def _default_deny_reasons(coord, device, model):
+    """When fleet default-deny is off, recommend keeps its existing health-only filter."""
+    if not default_deny_enabled(coord.s):
+        return []
+    if model:
+        ok, why = model_link_allow(device, {"model_id": model}, coord.now(), coord.s)
+        return [] if ok else [why]
+    raw = device["model_link_json"] if "model_link_json" in device.keys() else None
+    pol = parse_model_link(raw)
+    if pol is None:
+        return [UNSET_DENY]
+    if pol.get("invalid"):
+        return ["model link policy on this device is unreadable"]
+    if pol["paused"]:
+        return ["model link paused on this device"]
+    return []
+
+
 def recommend(coord, workload, model=None, min_memory_bytes=None):
     """Filter, then rank. Never assigns work."""
     if workload not in WORKLOADS:
@@ -124,12 +143,15 @@ def recommend(coord, workload, model=None, min_memory_bytes=None):
     now_ms = coord.now()
     ttl_s = _ttl_s(coord)
     pin_id = coord.s.placement_pin()
-    views = [_device_health_view(coord, row, now_ms, ttl_s, pin_id)
-             for row in coord.s.q("SELECT * FROM devices ORDER BY created_ms")]
+    device_rows = list(coord.s.q("SELECT * FROM devices ORDER BY created_ms"))
+    by_id = {row["id"]: row for row in device_rows}
+    views = [_device_health_view(coord, row, now_ms, ttl_s, pin_id) for row in device_rows]
     reports = []
     eligible = []
     for view in views:
         reasons = _exclusion_reasons(view, workload, model, min_memory_bytes)
+        if workload == "local_inference":
+            reasons.extend(_default_deny_reasons(coord, by_id[view["id"]], model))
         entry = {
             "id": view["id"],
             "name": view["name"],
