@@ -131,6 +131,7 @@ jobs:
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker_resources.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_worker_budget_e2e.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_fleet_mixed.py' -v
+          python3 -m unittest discover -s fleet/tests -p 'test_scoped_proposal_e2e.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_android_mixed.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_linux_to_phone_handoff.py' -v
           python3 -m unittest discover -s fleet/tests -p 'test_health_placement.py' -v
