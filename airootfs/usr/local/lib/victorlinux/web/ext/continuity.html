@@ -1,0 +1,24 @@
+<section id="t-continuity" data-tab="continuity" data-icon="fleet" data-label="Continuity">
+ <div class="hero"><div><div class="eyebrow">Victorious Continuity</div><h2>Directional grants, <em>checked at the source.</em></h2><p>Continuity lets paired phones share files, clipboard, notifications, tabs and documents with this PC, one direction and one capability at a time. Pairing alone gives no Continuity access. Everything is decided on this PC: no cloud relay, no wireless debugging. This page stays on this PC only.</p></div><span class="hero-badge" id="ctBadge">● Sharing off</span></div>
+ <div id="ctWarn"></div>
+ <div class="card"><h2><svg><use href="#i-fleet"/></svg>Continuity sharing</h2>
+  <p class="mut">Sharing is <b>off by default</b>. While it is off, every Continuity request is refused and the PC keeps working standalone: boot, local AI and fleet jobs do not depend on Continuity. Turning sharing off cancels outstanding Continuity requests. Grants never carry root, shell, sending or capture privileges.</p>
+  <div class="row"><span class="pill mut" id="ctShareState">Sharing off</span><button class="b" id="ctShareOn">Turn sharing on</button><button class="b s" id="ctShareOff">Turn sharing off</button><button class="b s" id="ctRefresh">Refresh</button></div>
+  <div id="ctStatus" class="mut" aria-live="polite"></div></div>
+ <div class="card"><h2><svg><use href="#i-cube"/></svg>New directional grant</h2>
+  <p class="mut">A grant allows one paired peer to use one capability in one direction until it expires. Every grant needs an expiry.</p>
+  <div class="row"><div><label for="ctPeer">Peer</label><select id="ctPeer"></select></div>
+   <div><label for="ctDir">Direction</label><select id="ctDir"><option value="phone_to_pc">Phone to PC</option><option value="pc_to_phone">PC to phone</option><option value="phone_to_phone">Phone to phone</option></select></div>
+   <div><label for="ctCap">Capability</label><select id="ctCap"><option value="files">Files</option><option value="sms">SMS</option><option value="clipboard">Clipboard</option><option value="notifications">Notifications</option><option value="tabs">Tabs</option><option value="documents">Documents</option><option value="workspace">Workspace</option></select></div>
+   <div><label for="ctTtl">Expires after</label><input id="ctTtl" type="number" min="1" value="60" style="width:100px"></div>
+   <div><label for="ctUnit">Unit</label><select id="ctUnit"><option value="60">minutes</option><option value="3600">hours</option><option value="86400">days</option></select></div></div>
+  <div class="row"><button class="b" id="ctGrant">Create grant</button></div>
+  <div id="ctGrantErr" class="mut" aria-live="polite"></div></div>
+ <div class="card"><h2><svg><use href="#i-fleet"/></svg>Active directional grants</h2>
+  <div class="table-wrap"><table id="ctGrants"></table></div></div>
+ <div class="card"><h2><svg><use href="#i-fleet"/></svg>Outstanding Continuity requests</h2>
+  <div class="table-wrap"><table id="ctRequests"></table></div></div>
+ <div class="card"><h2><svg><use href="#i-log"/></svg>Decision log (metadata only)</h2>
+  <p class="mut">Newest first. Only the time, peer, direction, capability, decision and reason are kept. Payloads, SMS bodies, file contents, tokens and pairing secrets are never logged.</p>
+  <div class="table-wrap"><table id="ctDecisions"></table></div></div>
+</section>
