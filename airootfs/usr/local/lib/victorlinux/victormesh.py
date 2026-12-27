@@ -39,6 +39,10 @@ RUN = os.environ.get("VICTOR_RUN", "/run/victor")
 SSH_DROPIN = "/etc/ssh/sshd_config.d/15-victor-mesh.conf"
 TS_DROPIN_DIR = "/run/systemd/system/tailscaled.service.d"
 NFT_SET = ("inet", "victor", "mesh_tcp")
+# The official Tailscale coordination server (run by Tailscale, not self-hostable). Joining it is the same `tailscale up`
+# with this login server; everything else (tags, toggles, share) works the same way.
+TAILSCALE_URL = "https://controlplane.tailscale.com"
+SERVICES = ("headscale", "tailscale")
 MESH_V4 = ipaddress.ip_network("100.64.0.0/10")            # Headscale/Tailscale defaults
 MESH_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 DEFAULTS = {"control_url": "", "hostname": "", "tag": "", "exit_node": False, "wol": False, "taildrop": False,
@@ -80,11 +84,30 @@ def normalize_url(url):
     return urllib.parse.urlunsplit((p.scheme, p.netloc, p.path.rstrip("/"), "", ""))
 
 
+def join_url(service, url=""):
+    """The login server for a join: your own Headscale URL, or the official Tailscale server (no URL needed)."""
+    if service == "tailscale":
+        if (url or "").strip() and normalize_url(url) != TAILSCALE_URL:
+            raise MeshError("For Tailscale, leave the server address empty (it is always " + TAILSCALE_URL + ").")
+        return TAILSCALE_URL
+    if service != "headscale":
+        raise MeshError("Choose Headscale (your own server) or Tailscale.")
+    return normalize_url(url)
+
+
+def service_of(control_url):
+    """Which kind of server a joined PC uses, for the status display."""
+    if not control_url:
+        return ""
+    return "tailscale" if control_url.rstrip("/") == TAILSCALE_URL else "headscale"
+
+
 def valid_authkey(key):
     key = (key or "").strip()
     if not KEY_RE.match(key):
         raise MeshError("That pre-auth key does not look right (letters, digits, - and _ only). Create one with "
-                        "`headscale preauthkeys create --user <you> --tags tag:victorlinux`.")
+                        "`headscale preauthkeys create --user <you> --tags tag:victorlinux`, or for Tailscale an auth "
+                        "key tagged tag:victorlinux in the Tailscale admin console.")
     return key
 
 
@@ -592,7 +615,7 @@ def summarize(settings, st, p, services):
     ip4 = mesh_ipv4(st) if st else None
     return {"installed": tailscale_installed(), "joined": bool(settings.get("control_url")),
             "running": services.get("tailscaled", False), "backend": (st or {}).get("BackendState"),
-            "control_url": settings.get("control_url"), "hostname": settings.get("hostname") or self_.get("HostName"),
+            "control_url": settings.get("control_url"), "service": service_of(settings.get("control_url")), "hostname": settings.get("hostname") or self_.get("HostName"),
             "tag": settings.get("tag"), "mesh_ips": mesh_ips(st) if st else [],
             "share_url": f"http://{ip4}:{SHARE_PORT}/" if ip4 and settings.get("share") else None,
             "toggles": {k: settings.get(k, False) for k in TOGGLES},
