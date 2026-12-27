@@ -34,7 +34,7 @@ import uuid
 import zlib
 
 RESULTS = []
-INSTALL_TIMEOUT = 150 * 60
+INSTALL_TIMEOUT = 60 * 60
 BOOT_TIMEOUT = 20 * 60
 OVMF_CODE = ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd")
 OVMF_VARS = ("/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/OVMF/OVMF_VARS.fd")
@@ -117,6 +117,8 @@ def test_preseed(shipped, password_hash, firmware):
     lines = [
         "",
         "# ---- TEST-ONLY answers appended by debian-edition/tests/install_auto_vm.py (throwaway CI VM disk) ----",
+        # Diagnostics for the CI log: copy the installer's syslog (with debconf questions) to the second serial port.
+        "d-i preseed/early_command string sh -c 'tail -n +1 -f /var/log/syslog > /dev/ttyS1 2>&1 &'",
         "d-i debian-installer/locale string en_US.UTF-8",
         "d-i keyboard-configuration/xkb-keymap select us",
         "d-i netcfg/enable boolean false",
@@ -215,10 +217,12 @@ def install(iso, work, firmware, password):
     disk = work / "target.qcow2"
     subprocess.run(["qemu-img", "create", "-f", "qcow2", str(disk), "32G"], check=True, capture_output=True)
     log = work / "install.serial.log"
+    syslog = work / "install.syslog.log"
     cmd = base_qemu(work, firmware, disk) + [
         "-kernel", str(kernel), "-initrd", str(combined),
-        "-append", "auto=true priority=critical preseed/file=/preseed.cfg DEBIAN_FRONTEND=text console=ttyS0,115200n8",
-        "-drive", f"file={iso},media=cdrom,readonly=on,if=ide", "-serial", f"file:{log}"]
+        "-append", "auto=true priority=critical preseed/file=/preseed.cfg locale=en_US.UTF-8 keymap=us DEBCONF_DEBUG=5 "
+                   "DEBIAN_FRONTEND=text console=ttyS0,115200n8",
+        "-drive", f"file={iso},media=cdrom,readonly=on,if=ide", "-serial", f"file:{log}", "-serial", f"file:{syslog}"]
     t0 = time.time()
     with open(work / "install.qemu.err", "w") as err:
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err)
@@ -227,11 +231,25 @@ def install(iso, work, firmware, password):
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
-            tail = log.read_text(errors="replace")[-1500:] if log.exists() else ""
-            rec("unattended install finished and powered off", False, "timed out; serial tail: " + tail)
+            print_syslog_tail(syslog)
+            rec("unattended install finished and powered off", False, f"timed out after {INSTALL_TIMEOUT}s")
             return None
+    if code != 0:
+        print_syslog_tail(syslog)
     rec("unattended install finished and powered off", code == 0, f"exit {code} after {time.time() - t0:.0f}s")
     return disk if code == 0 else None
+
+
+def print_syslog_tail(path, lines=120):
+    """The installer's last syslog lines, for the CI log. Lines that carry a password value are left out."""
+    if not path.exists():
+        print("no installer syslog was captured", flush=True)
+        return
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", path.read_text(errors="replace"))
+    kept = [l for l in text.splitlines() if "password" not in l.lower() and "$6$" not in l]
+    print("---- installer syslog (last %d lines) ----" % lines, flush=True)
+    print("\n".join(kept[-lines:]), flush=True)
+    print("---- end installer syslog ----", flush=True)
 
 
 class SerialGuest:
