@@ -1,0 +1,179 @@
+{
+  "schema_version": 1,
+  "id": "victorious-partner-setup",
+  "title": "Victorious Partner Setup",
+  "description": "Step-by-step offline guide for setting up and testing the Victorious stack on the partner PC. Shared contract for VictorLinux Control Center Setup Buddy and the companion phone guide bot.",
+  "target_hardware": {
+    "os": "Ubuntu 24.04",
+    "cpu": "Ryzen 5 5500",
+    "gpu": "Radeon RX 6800 XT 16GB (gfx1030)",
+    "ram_gb": 16,
+    "primary_gpu_backend": "vulkan",
+    "experimental_gpu_backend": "rocm"
+  },
+  "rules": {
+    "rocm_warning_rule": "A failed ROCm/gfx1030 check is reported as WARNING (not FAIL) when both the Vulkan check and the local model answer check pass. If Vulkan or the model answer fails, a failed ROCm check remains FAIL.",
+    "no_automatic_downloads": "Never download models, install packages, or clone repositories until the user clicks and explicitly confirms after seeing the exact command.",
+    "no_disk_formatting": "Never format, wipe, or partition drives, and never flash a phone or unlock a bootloader.",
+    "offline_brain": "Interactive guidance runs only on a local llama.cpp model on 127.0.0.1 with no cloud fallback and no telemetry. When no local model is running, Setup Buddy uses deterministic built-in guidance from this file."
+  },
+  "steps": [
+    {
+      "id": "pc_checks",
+      "order": 1,
+      "title": "PC checks",
+      "short_label": "PC checks",
+      "summary": "Confirm the PC OS, memory, CPU, and graphics card before installing anything.",
+      "plain_english": "This first step checks what computer you are using. It looks for Ubuntu 24.04, 16 GB of memory, and the Radeon RX 6800 XT graphics card. Nothing is changed or downloaded during this check.",
+      "what_you_should_see": "PASS for ubuntu (Ubuntu 24.04) and PASS for gpu (Radeon RX 6800 XT detected).",
+      "check_ids": [
+        "ubuntu",
+        "gpu"
+      ],
+      "command_preview": "bash tools/partner-setup/verify.sh",
+      "mutates_or_downloads": false,
+      "requires_confirmation": false,
+      "troubleshooting": {
+        "ubuntu": "The PC is not running Ubuntu 24.04. Stop and tell the owner before changing the operating system.",
+        "gpu": "The RX 6800 XT was not detected. Make sure the monitor cable is plugged into the graphics card (not the motherboard), restart once, and re-run checks."
+      }
+    },
+    {
+      "id": "amd_gpu_rocm",
+      "order": 2,
+      "title": "AMD driver, Vulkan & ROCm",
+      "short_label": "AMD GPU + ROCm",
+      "summary": "Check the AMD graphics driver, Vulkan (primary path), and ROCm (experimental).",
+      "plain_english": "Your Radeon RX 6800 XT runs local AI models through Vulkan first. ROCm is also installed as an experimental second path. If ROCm does not see gfx1030, that is only a WARNING as long as Vulkan passes and the local model answers.",
+      "what_you_should_see": "PASS for amdgpu and PASS for vulkan. ROCm may show PASS or WARNING (if Vulkan + model test pass).",
+      "check_ids": [
+        "amdgpu",
+        "vulkan",
+        "rocm"
+      ],
+      "command_preview": "bash tools/partner-setup/install.sh",
+      "mutates_or_downloads": true,
+      "requires_confirmation": true,
+      "troubleshooting": {
+        "amdgpu": "The amdgpu kernel driver is not loaded. Restart the PC once and run checks again; if it still fails, run install.sh after confirming.",
+        "vulkan": "Vulkan did not see the AMD card. Confirm mesa-vulkan-drivers and vulkan-tools are installed, restart the PC, and check again.",
+        "rocm": "ROCm/gfx1030 is experimental on RX 6800 XT. If Vulkan and the local model answer both pass, this is a WARNING and you can continue. If Vulkan or the model test also failed, restart once or re-run the driver install after confirming."
+      }
+    },
+    {
+      "id": "python_env",
+      "order": 3,
+      "title": "Python environment",
+      "short_label": "Python",
+      "summary": "Verify Python 3 and the isolated partner virtual environment.",
+      "plain_english": "Victorious helper tools and verification scripts use Python 3 inside a dedicated folder so they do not disturb the rest of your computer.",
+      "what_you_should_see": "PASS for python (Python environment works).",
+      "check_ids": [
+        "python"
+      ],
+      "command_preview": "bash tools/partner-setup/install.sh",
+      "mutates_or_downloads": true,
+      "requires_confirmation": true,
+      "troubleshooting": {
+        "python": "The Python virtual environment is missing or incomplete. Confirm and run install.sh to create it cleanly."
+      }
+    },
+    {
+      "id": "llama_cpp",
+      "order": 4,
+      "title": "Model runtime (llama.cpp)",
+      "short_label": "llama.cpp",
+      "summary": "Check that the local llama-server binary is built and ready.",
+      "plain_english": "llama.cpp is the local engine that runs AI models right on your PC with no internet needed. Building it takes a few minutes the first time and uses Vulkan for the RX 6800 XT.",
+      "what_you_should_see": "PASS for llama (Model runtime llama-server is present).",
+      "check_ids": [
+        "llama"
+      ],
+      "command_preview": "bash tools/partner-setup/install.sh",
+      "mutates_or_downloads": true,
+      "requires_confirmation": true,
+      "troubleshooting": {
+        "llama": "llama-server was not found. Confirm and run install.sh to build llama.cpp locally with Vulkan enabled."
+      }
+    },
+    {
+      "id": "clone_repos",
+      "order": 5,
+      "title": "Clone Victorious repos",
+      "short_label": "Clone repos",
+      "summary": "Clone the 5 public Victorious repositories listed in repos.txt.",
+      "plain_english": "This downloads the five public Victorious code repositories (VictorLinux, VictorBots, victorsms, droidcommand-AI, VictorSuite). No password or owner token is needed because only public repositories are cloned.",
+      "what_you_should_see": "PASS for each public repository (VictorLinux, VictorBots, victorsms, droidcommand-AI, VictorSuite).",
+      "check_ids": [
+        "repo-VictorLinux",
+        "repo-VictorBots",
+        "repo-victorsms",
+        "repo-droidcommand-AI",
+        "repo-VictorSuite"
+      ],
+      "command_preview": "bash tools/partner-setup/install.sh",
+      "mutates_or_downloads": true,
+      "requires_confirmation": true,
+      "troubleshooting": {
+        "repos": "One or more public repositories are missing. Check your internet connection, then confirm and run install.sh to finish cloning."
+      }
+    },
+    {
+      "id": "download_model",
+      "order": 6,
+      "title": "Download small local model",
+      "short_label": "Download model",
+      "summary": "Download and SHA-256 verify the small Apache-2.0 Qwen3 GGUF model.",
+      "plain_english": "This downloads the small offline chat model (default: Qwen3-0.6B-Q8_0.gguf, optional: Qwen3-1.7B-Q8_0.gguf, Apache-2.0) and verifies its SHA-256 checksum. VictorLinux never downloads models automatically; you must click and confirm first.",
+      "what_you_should_see": "PASS for model-file (Model file present and checksum matched).",
+      "check_ids": [
+        "model-file"
+      ],
+      "command_preview": "VICTORIOUS_BASE_MODEL=0.6b bash tools/partner-setup/install.sh",
+      "mutates_or_downloads": true,
+      "requires_confirmation": true,
+      "troubleshooting": {
+        "model-file": "The GGUF model file is missing or its SHA-256 checksum did not match. Confirm to re-download the official Qwen3 GGUF file."
+      }
+    },
+    {
+      "id": "phone_pairing",
+      "order": 7,
+      "title": "Phone pairing (USB debugging)",
+      "short_label": "Phone pairing",
+      "summary": "Enable USB debugging on the Android phone and verify adb sees it.",
+      "plain_english": "Turn on USB debugging on your phone (under Developer options), plug it into the PC with a USB cable, unlock the phone, and tap Allow when asked 'Allow USB debugging?'. This verifies the USB link only — it does not flash the phone or claim full Model Link pairing yet.",
+      "what_you_should_see": "PASS for phone (Phone is connected over USB and allowed).",
+      "check_ids": [
+        "phone"
+      ],
+      "command_preview": "adb devices",
+      "mutates_or_downloads": false,
+      "requires_confirmation": false,
+      "troubleshooting": {
+        "phone": "If adb says unauthorized, unlock the phone and tap Allow on the USB debugging prompt. If no device appears, try another USB data cable or port and verify USB debugging is on."
+      }
+    },
+    {
+      "id": "self_test",
+      "order": 8,
+      "title": "Run self-test & report",
+      "short_label": "Self-test",
+      "summary": "Verify the local model answers on 127.0.0.1 and generate a redacted report.",
+      "plain_english": "This final step asks the local model a short test prompt on 127.0.0.1, applies the ROCm WARNING rule, and summarizes every check as PASS, WARNING, or FAIL. Reports never include passwords, tokens, or phone serial numbers.",
+      "what_you_should_see": "PASS for model-answer and model-link-local, and Overall: PASS (a ROCm WARNING is allowed when Vulkan and model-answer both pass).",
+      "check_ids": [
+        "model-answer",
+        "model-link-local",
+        "rocm"
+      ],
+      "command_preview": "bash tools/partner-setup/verify.sh && bash tools/partner-setup/report.sh",
+      "mutates_or_downloads": false,
+      "requires_confirmation": false,
+      "troubleshooting": {
+        "model-answer": "The local model did not answer on 127.0.0.1. Start a local model on the Dashboard (or run llama-server on 127.0.0.1:8080) and re-run the self-test.",
+        "model-link-local": "The local model service is not reachable on 127.0.0.1. Start the local llama-server first. Note: local reachability does not claim phone Model Link pairing."
+      }
+    }
+  ]
+}

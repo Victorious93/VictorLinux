@@ -1,0 +1,83 @@
+<section id="t-setup_buddy" data-tab="setup_buddy" data-icon="chip" data-label="Setup Buddy">
+ <div class="hero">
+  <div>
+   <div class="eyebrow">Victorious Setup Buddy</div>
+   <h2>Step-by-step partner setup, <em>100% offline.</em></h2>
+   <p>Walks through PC checks, AMD Vulkan/ROCm drivers, Python, llama.cpp, public repos, the small local model, phone USB debugging, and the self-test. No automatic downloads, no cloud fallback, and no telemetry. Stays on 127.0.0.1 only.</p>
+  </div>
+  <span class="hero-badge" id="sbBadge">● Setup Buddy off</span>
+ </div>
+
+ <div class="card">
+  <h2><svg><use href="#i-chip"/></svg>Setup Buddy switch</h2>
+  <p class="mut">Setup Buddy is <b>off by default</b> and standalone. Turn it on when you want guided setup, live check interpretation, and offline troubleshooting. Turn it off anytime to hide and stop it.</p>
+  <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
+   <span class="pill mut" id="sbStatePill">Off</span>
+   <button class="b" id="sbOn">Turn Setup Buddy on</button>
+   <button class="b s" id="sbOff" disabled>Turn Setup Buddy off</button>
+   <span class="mut" id="sbHwLine">Target: Ubuntu 24.04 · Ryzen 5 5500 · RX 6800 XT 16GB · 16 GB RAM · Vulkan primary / ROCm experimental</span>
+  </div>
+  <div id="sbOffNote" class="banner info" style="margin-top:12px"><span>Setup Buddy is currently off. Turn it on above to open the 8-step walkthrough, PASS/WARNING/FAIL checks, and local offline helper.</span></div>
+ </div>
+
+ <div id="sbBody" hidden>
+  <div id="sbBrainBanner"></div>
+  <div class="grid">
+   <div class="card">
+    <h2><svg><use href="#i-log"/></svg>Setup steps (1–8)</h2>
+    <p class="mut">Pick a step to read what it does in plain English, see what PASS looks like, and check its status.</p>
+    <div id="sbSteps" style="display:flex;flex-direction:column;gap:8px"></div>
+   </div>
+
+   <div class="card">
+    <h2 id="sbStepTitle"><svg><use href="#i-play"/></svg>Step 1: PC checks</h2>
+    <p id="sbStepSummary" class="mut"></p>
+    <div class="banner info" id="sbPlainBox"><span id="sbPlainText"></span></div>
+    <p style="font-size:13px"><b>What you should see:</b> <span id="sbExpect"></span></p>
+    <div style="margin:12px 0;padding:12px;border-radius:14px;background:#0b0f1a;border:1px solid var(--bd2)">
+     <div class="mut" style="font-size:11.5px;margin-bottom:6px">Exact command preview (nothing runs automatically):</div>
+     <code id="sbCmd" style="color:var(--cyan);word-break:break-all"></code>
+    </div>
+    <div id="sbConfirmRow" style="margin:10px 0;padding:10px 12px;border-radius:12px;background:#1a1026;border:1px solid #ff2bd644" hidden>
+     <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;font-size:13px">
+      <input type="checkbox" id="sbConfirm" style="margin-top:3px"/>
+      <span>I reviewed the exact command above and confirm I want to proceed (no background downloads or drive formatting).</span>
+     </label>
+    </div>
+    <div class="row" style="gap:10px;flex-wrap:wrap;margin-top:10px">
+     <button class="b" id="sbRunChecks">Run PC &amp; stack checks</button>
+     <button class="b s" id="sbAction">Confirm step command</button>
+     <button class="b s" id="sbPrev">Previous</button>
+     <button class="b s" id="sbNext">Next</button>
+    </div>
+    <div id="sbActionOut" class="mut" style="margin-top:10px;font-size:13px"></div>
+   </div>
+  </div>
+
+  <div class="card">
+   <h2><svg><use href="#i-doc"/></svg>Self-test results (PASS / WARNING / FAIL)</h2>
+   <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+    <span class="pill mut" id="sbOverallPill">Not run yet</span>
+    <span class="mut" id="sbSummaryCounts">Run checks to see PASS, WARNING, and FAIL details.</span>
+   </div>
+   <div id="sbRocmBanner"></div>
+   <div style="overflow-x:auto"><table id="sbChecksTable"><tr><td class="mut">No checks run yet. Click "Run PC &amp; stack checks" above.</td></tr></table></div>
+  </div>
+
+  <div class="card">
+   <h2><svg><use href="#i-chat"/></svg>Ask Setup Buddy (local offline brain)</h2>
+   <p class="mut" id="sbBrainMeta"></p>
+   <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+    <button class="b s" type="button" data-sb-q="Explain this step in plain English">Explain this step</button>
+    <button class="b s" type="button" data-sb-q="Why did a check fail and how do I fix it?">Why did a check fail?</button>
+    <button class="b s" type="button" data-sb-q="Explain the ROCm warning rule on RX 6800 XT">ROCm warning rule?</button>
+   </div>
+   <div class="row" style="gap:10px;flex-wrap:wrap">
+    <input id="sbQuestion" type="text" placeholder="Ask a plain-English setup or troubleshooting question..." style="flex:1;min-width:220px"/>
+    <button class="b" id="sbAsk">Ask Setup Buddy</button>
+   </div>
+   <div id="sbAnswerNotice" style="margin-top:10px"></div>
+   <pre id="sbAnswer" style="margin-top:10px;padding:14px;border-radius:14px;background:#0b0f1a;border:1px solid var(--bd2);color:var(--fg);white-space:pre-wrap;font:13px/1.55 system-ui,sans-serif" hidden></pre>
+  </div>
+ </div>
+</section>

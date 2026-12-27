@@ -1,0 +1,8 @@
+# name  clone-url
+# v1 scope: PC + phone + models. Public repos only, so the partner does not need the owner's login.
+# Private repos are left out on purpose.
+VictorLinux https://github.com/Victorious93/VictorLinux.git
+VictorBots https://github.com/Victorious93/VictorBots.git
+victorsms https://github.com/Victorious93/victorsms.git
+droidcommand-AI https://github.com/Victorious93/droidcommand-AI.git
+VictorSuite https://github.com/Victorious93/VictorSuite.git
