@@ -118,7 +118,10 @@ def test_preseed(shipped, password_hash, firmware):
         "",
         "# ---- TEST-ONLY answers appended by debian-edition/tests/install_auto_vm.py (throwaway CI VM disk) ----",
         # Diagnostics for the CI log: copy the installer's syslog (with debconf questions) to the second serial port.
-        "d-i preseed/early_command string sh -c 'tail -n +1 -f /var/log/syslog > /dev/ttyS1 2>&1 &'",
+        # The copy must not keep any of the installer's descriptors open (stdin or the debconf pipes), or the installer
+        # waits for it forever.
+        "d-i preseed/early_command string sh -c 'exec </dev/null >/dev/ttyS1 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; "
+        "tail -n +1 -f /var/log/syslog &'",
         "d-i debian-installer/locale string en_US.UTF-8",
         "d-i keyboard-configuration/xkb-keymap select us",
         "d-i netcfg/enable boolean false",
