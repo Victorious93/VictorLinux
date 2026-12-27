@@ -57,3 +57,10 @@ grub2-common
 grub-pc-bin
 grub-efi-amd64-bin
 cryptsetup-initramfs
+# Optional remote storage (victor-ctl remote): SMB, NFS, SSHFS, WebDAV and rclone clouds. Never used at boot,
+# never for AI inference; a missing tool only shows that protocol as unavailable. Nothing is downloaded at runtime.
+cifs-utils
+nfs-common
+sshfs
+rclone
+fuse3
