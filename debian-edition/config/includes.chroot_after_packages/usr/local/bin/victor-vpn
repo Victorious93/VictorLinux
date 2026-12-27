@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""victor-vpn: connect to a WireGuard VPN you run elsewhere (your Pi, a phone, a server). Nothing connects by itself.
+
+  victor-vpn list [--json]
+  victor-vpn import FILE.conf --name pi        (a WireGuard config from your server; asks for the owner password)
+  victor-vpn import-qr PICTURE --name pi       (a photo or screenshot of the server's QR code; needs zbarimg)
+  victor-vpn up|down|remove wg-pi
+"""
+import argparse
+import getpass
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ.get("VICTOR_LIB", "/usr/local/lib/victorlinux"))
+import victorvpn as vv  # noqa: E402
+
+PRIV = os.environ.get("VICTOR_VPN_PRIV", "/usr/local/lib/victorlinux/victor-vpn-priv")
+
+
+def priv(*args, stdin=""):
+    cmd = [PRIV, *args] if os.geteuid() == 0 else ["sudo", "-n", PRIV, *args]
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=180)
+    if r.returncode != 0:
+        raise vv.VPNError(vv.redact((r.stderr or r.stdout).strip()) or f"victor-vpn-priv failed ({r.returncode})")
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {"ok": True, "message": r.stdout.strip()}
+
+
+def read_qr(path):
+    if not shutil.which("zbarimg"):
+        raise vv.VPNError("Reading QR codes needs zbarimg (package zbar-tools), which is not in this image.")
+    r = subprocess.run(["zbarimg", "--quiet", "--raw", "-Sdisable", "-Sqrcode.enable", path],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise vv.VPNError("No QR code could be read from that picture. Try a sharper, straight-on photo or screenshot.")
+    return r.stdout
+
+
+def read_file(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read(vv.MAX_CONFIG + 1)
+    except (OSError, UnicodeDecodeError) as e:
+        raise vv.VPNError(f"Could not read {os.path.basename(path)}: {e.__class__.__name__}")
+
+
+def listing():
+    r = subprocess.run(["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show"], capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise vv.VPNError("NetworkManager is not running, so VPNs cannot be listed.")
+    return vv.parse_list(r.stdout)
+
+
+def owner_has_password():
+    """The owner cannot read /etc/shadow; assume a password unless `passwd -S` says the account has none."""
+    try:
+        r = subprocess.run(["passwd", "-S", "victor"], capture_output=True, text=True, timeout=10)
+        f = r.stdout.split()
+        if r.returncode == 0 and len(f) > 1 and f[1] in ("L", "NP"):
+            return False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="victor-vpn", description="WireGuard VPN client for VictorLinux")
+    ap.add_argument("--json", action="store_true")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("list")
+    for verb in ("import", "import-qr"):
+        p = sp.add_parser(verb)
+        p.add_argument("path")
+        p.add_argument("--name", required=True, help="short name, e.g. pi (the connection is called wg-pi)")
+        p.add_argument("--password-stdin", action="store_true", help="read the owner password from stdin (Control Center)")
+    for verb in ("up", "down", "remove"):
+        sp.add_parser(verb).add_argument("name")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "list":
+            res = {"ok": True, "vpns": listing()}
+            print(json.dumps(res) if a.json else ("\n".join(f"{v['name']}: {'connected' if v['active'] else 'off'}"
+                                                            for v in res["vpns"]) or "No VPNs yet."))
+            return 0
+        if a.cmd in ("import", "import-qr"):
+            name = vv.valid_name(a.name)
+            text = read_qr(a.path) if a.cmd == "import-qr" else read_file(a.path)
+            summary = vv.parse(text)                     # refuse early, before anything privileged
+            pw = ""
+            if owner_has_password():
+                pw = sys.stdin.readline().rstrip("\n") if a.password_stdin else getpass.getpass("Owner password: ")
+            res = priv("import", name, stdin=pw + "\n" + text)
+            del pw
+            del text
+            res.setdefault("summary", summary)
+        else:
+            res = priv(a.cmd, vv.valid_name(a.name))
+        if a.json:
+            print(json.dumps(res))
+        else:
+            print(res.get("message", ""))
+            s = res.get("summary")
+            if s and any(p["full_tunnel"] for p in s["peers"]):
+                print("Note: this VPN carries ALL internet traffic while connected (AllowedIPs 0.0.0.0/0).")
+        return 0
+    except vv.VPNError as e:
+        print(json.dumps({"ok": False, "error": str(e)}) if a.json else str(e), file=sys.stdout if a.json else sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
