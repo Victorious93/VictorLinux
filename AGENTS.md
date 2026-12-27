@@ -54,9 +54,13 @@ Another agent is pushing fleet-terminal work today (`auto/` branches): check ope
 
 Keep this section current: check off or remove items when they ship, and add new ones as they come up.
 
+- 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
+
 ## Changelog
 
 Running dated log. Newest at top. Add an entry every time a feature ships, new code lands, or a PR merges.
+
+- 2026-12-27 — Victorious: prepared scheduler recovery fix, with normal regression tests and explicit CI; merge pending green checks.
 
 - 2026-12-27 — Victorious: merged the earlier separate agent files (Claude tasks, ChatGPT tasks, and the shared handoff log) into this single AGENTS.md. The earlier handoff notes are kept below.
 

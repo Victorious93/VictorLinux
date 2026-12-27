@@ -135,6 +135,7 @@ run a job.**
   foreground UI job on that phone. Pinned jobs never move to another phone. Least-loaded eligible phone wins.
 * **Leases and fencing:** each dispatch creates attempt *n* with a lease refreshed by that phone's heartbeats/progress. Results are
   accepted only for the *current* attempt from the *same* phone; anything else is rejected `stale_attempt` and the old worker is told to stop.
+  The fence is monotonic across retained attempts; refunding a never-started assignment returns a retry-budget unit, not its identity.
 * **No exactly-once claim.** Delivery is at-least-once with persisted de-duplication by `(sender, msg_id)`.
 * Lost phone: *assigned but never acked* → requeued, retry not consumed (nothing ran). *Running* and `idempotent` with attempts left →
   requeued. *Running* and not idempotent → **`needs_review`**, never replayed automatically. Revocation behaves the same.
