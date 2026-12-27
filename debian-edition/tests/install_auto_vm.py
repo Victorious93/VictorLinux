@@ -510,7 +510,8 @@ def upgrade_boot(work, firmware, disk, password, name, upd_iso, old, new):
         guest.login(password)
         rc, o = guest.sh("unset HISTFILE; dpkg-query -W -f='${Version}' victorlinux-core")
         rec(f"{name}: the installed PC has the build's victorlinux-core", o.strip().endswith(old), o[-200:])
-        rc, o = guest.sh("dpkg --verify victorlinux-core victorlinux-installed")
+        # as root: some packaged files are root-only (victor-owner-setup is 0700), and dpkg reports '?' for what it cannot read
+        rc, o = guest.sudo_sh("dpkg --verify victorlinux-core victorlinux-installed", password)
         rec(f"{name}: before the upgrade, dpkg finds no changed or missing packaged file", verify_clean(rc, o), o[-400:])
         keep = "/var/lib/victorlinux/installed-data/documents/upgrade-keep.txt"
         guest.sh(f"printf 'owner data %s\\n' {uuid.uuid4().hex} > {keep}; sha256sum {keep} > /tmp/keep.sum")
@@ -524,7 +525,8 @@ def upgrade_boot(work, firmware, disk, password, name, upd_iso, old, new):
         rec(f"{name}: a file only the new package has is in place", o.strip().endswith(new), o[-200:])
         rc, o = guest.sh("sha256sum -c /tmp/keep.sum")
         rec(f"{name}: the owner's data is untouched by the upgrade", rc == 0, o[-200:])
-        rc, o = guest.sh("dpkg --verify victorlinux-core victorlinux-installed")
+        # as root: some packaged files are root-only (victor-owner-setup is 0700), and dpkg reports '?' for what it cannot read
+        rc, o = guest.sudo_sh("dpkg --verify victorlinux-core victorlinux-installed", password)
         rec(f"{name}: after the upgrade, dpkg finds no changed or missing packaged file", verify_clean(rc, o), o[-400:])
         rc, o = guest.sh("/usr/local/lib/victorlinux/victor-installed-verify", 120)
         result = verify_json(o)
