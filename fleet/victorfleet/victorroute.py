@@ -5,6 +5,7 @@ or races prompts, and never makes network calls. Activation stays a separate
 owner-controlled step.
 """
 import json
+import re
 from fractions import Fraction
 
 from .model_link import ALIAS_RE
@@ -22,8 +23,14 @@ REQUIRED_CANDIDATE = frozenset({
 })
 OPTIONAL_CANDIDATE = frozenset({
     "sample_age_s", "sampled_at_ms", "ttft_ms", "first_token_ms",
-    "estimated_vram_bytes", "complexity", "cloud",
+    "estimated_vram_bytes", "complexity", "cloud", "evidence",
 })
+# Optional per-candidate measurement evidence (plan: reviewed import of task-level summaries). When a candidate
+# carries it, all six fields must be present and well formed; it is shown in the details and never changes ranking.
+EVIDENCE_TEXT = frozenset({"model_revision", "runtime", "quantization", "worker_class", "method"})
+EVIDENCE_KEYS = EVIDENCE_TEXT | {"context"}
+EVIDENCE_TEXT_RE = re.compile(r"[A-Za-z0-9._:+@=,()-](?:[A-Za-z0-9._:+@=,() -]{0,78}[A-Za-z0-9._:+@=,()-])?")
+EVIDENCE_MAX_CONTEXT = 10_000_000
 PRIVACY_MODES = frozenset({"fleet", "private", "local-only", "local_only"})
 PRIVATE_PRIVACY = frozenset({"private", "local-only", "local_only"})
 DEFAULT_MAX_SAMPLE_AGE_S = 86400
@@ -128,6 +135,18 @@ def _sample_age_s(row, now_ms):
     return age
 
 
+def _evidence(row):
+    """The validated evidence object of a candidate, or None when it supplied none (routing is unchanged then)."""
+    if "evidence" not in row:
+        return None
+    ev = row["evidence"]
+    _require(isinstance(ev, dict) and set(ev) == EVIDENCE_KEYS, "invalid candidate evidence")
+    for key in EVIDENCE_TEXT:
+        _require(isinstance(ev[key], str) and EVIDENCE_TEXT_RE.fullmatch(ev[key]), "invalid candidate evidence")
+    _require(_positive_int(ev["context"]) and ev["context"] <= EVIDENCE_MAX_CONTEXT, "invalid candidate evidence")
+    return {key: ev[key] for key in sorted(EVIDENCE_KEYS)}
+
+
 def _parse_candidate(row, seen):
     _require(isinstance(row, dict), "invalid candidate fields")
     keys = set(row)
@@ -148,6 +167,7 @@ def _parse_candidate(row, seen):
     if "cloud" in row:
         _require(type(row["cloud"]) is bool, "invalid cloud flag")
     _ttft_ms(row)
+    _evidence(row)
     return device, model, passed, total
 
 
@@ -346,6 +366,7 @@ def _detail(row, device_row, coord, now_ms, reason, eligible):
         charging=charging,
         ai_budget_bytes=(vos or {}).get("ai_budget_bytes"),
         vram_budget_bytes=_vram_budget(caps or {}, vos or {}),
+        evidence=_evidence(row),
     )
 
 
