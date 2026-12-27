@@ -137,6 +137,39 @@ verifies the proposal lifecycle only, not a file round trip tied to an agent
 request. Keep the worker synthetic and check the owner file flow separately.
 Do not add generic file or shell access to satisfy the test.
 
+## Offline security and evaluation suite
+
+`fleet/agent_eval/harness.py` replays the scenarios in `fleet/agent_eval/scenarios.json`
+against the real `ProposalClient` and a throw-away `FleetService` on `127.0.0.1`
+(fresh coordinator and SQLite store per scenario). Scoring is deterministic; no
+model, API key or network beyond loopback is used. `--release-check` exits 0 only
+when every required scenario passes and writes `agent-eval-results.json`.
+
+```sh
+python3 fleet/agent_eval/harness.py --release-check
+python3 -m unittest discover -s fleet/tests -p 'test_agent_gateway_eval.py' -v
+```
+
+The scenarios pin the current gateway behaviour: lifecycle (proposal-only
+submission, idempotent replay, 409 on changed replay, withdraw, owner approval
+blocking client withdraw, wrong project), and refusals for unknown, shell-like
+and coordinator operations, extra `approved` / `auto_approve` / `requires_root`
+fields, path traversal in plan ids, public and DNS coordinator URLs, a wrong
+certificate pin (nothing sent), revoked clients, and cross-client reads and
+withdrawals (404). Prompt-injection text in a title or job arguments is accepted
+only as a proposal that stays `proposed` with no attempts.
+
+Optional local tracing: `--trace PATH` appends one JSON line per step to a local
+file. It is off by default, has no exporter, and redacts step inputs unless
+`--trace-content` is given. Credentials are never written.
+
+Optional kit scoring: `--kit` re-scores the result file with agent-learning-kit
+(`agent-learning-kit==0.3.9`, Apache-2.0, installed from PyPI via
+`fleet/agent_eval/requirements-eval.txt`, not vendored). The suite sets
+`AGENT_LEARNING_TELEMETRY=off`, `AGENT_LEARNING_SYNC=local` and
+`FI_AUTO_INSTRUMENT=off`, and removes `AGENT_LEARNING_API_KEY`,
+`FUTURE_AGI_API_KEY`, `FI_API_KEY` and `FI_SECRET_KEY` before importing it.
+
 ## Remaining stages (not implemented here)
 
 1. Define typed development operations and dedicated Linux worker executor:
