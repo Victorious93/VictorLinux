@@ -1,6 +1,8 @@
 # The owner may run ONLY the validated helper without a password. Everything else requires the owner password
 # (sudo group membership is granted by first-run setup, not by default).
 victor ALL=(root) NOPASSWD: /usr/local/lib/victorlinux/victor-priv
+# VPN client: fixed verbs only (import/up/down/remove wg-NAME); the WireGuard config is read from stdin and checked first.
+victor ALL=(root) NOPASSWD: /usr/local/lib/victorlinux/victor-vpn-priv
 # Victorious Mesh root half: fixed verbs only (join/up/down/leave/set/share-password/apply).
 victor ALL=(root) NOPASSWD: /usr/local/lib/victorlinux/victor-mesh-priv
 # RustDeskV host: fixed verbs only (setup/disable/reset/status); the password is read from stdin.
