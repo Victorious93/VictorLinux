@@ -203,7 +203,7 @@ The admin Control Center must still be on 127.0.0.1 after you enable the remote 
 Off by default. `tailscaled` is installed (Debian/Pi: from a build-time hook; if that hook skipped tailscale, the Mesh screen says so) and disabled until you join. **Never tested against a real Headscale.**
 
 1. On Headscale, make a short-lived key:
-   - PCs: `headscale preauthkeys create --user don --expiration 1h --tags tag:victorlinux`
+   - PCs: `headscale preauthkeys create --user alex --expiration 1h --tags tag:victorlinux`
    - Pi: same with `tag:victorlinux-pi`
 2. Arch: Control Center → **Mesh** → URL, key, optional name → **Join mesh**. Debian/Pi desktop: the Mesh tab. Headless: `victor-mesh join --url https://headscale.example.com [--name my-pc]` (the key is prompted, hidden).
 3. URL must be `https://` unless it is a private/loopback IP or a `.local` / `.lan` / `.home.arpa` name.

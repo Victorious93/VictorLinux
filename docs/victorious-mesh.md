@@ -22,8 +22,8 @@ Labels: **[Certain]** = in the code and covered by tests; **[Likely]** = reasone
 Make the key on your Headscale server:
 
 ```sh
-headscale preauthkeys create --user don --expiration 1h --tags tag:victorlinux      # PCs
-headscale preauthkeys create --user don --expiration 1h --tags tag:victorlinux-pi   # Raspberry Pi edition
+headscale preauthkeys create --user alex --expiration 1h --tags tag:victorlinux      # PCs
+headscale preauthkeys create --user alex --expiration 1h --tags tag:victorlinux-pi   # Raspberry Pi edition
 ```
 
 What happens [Certain]:
@@ -73,17 +73,17 @@ Same contract as the app's *Mesh file share* (`MeshShareModels.kt`) [Certain]:
 ## Proposed Headscale ACL
 
 Victorious's phones may reach VictorLinux machines on SSH (22), the inference gateway (8080) and the file share (8090). The
-machines themselves can't reach the phones unless you add that. Replace `don@` with your Headscale user.
+machines themselves can't reach the phones unless you add that. Replace `alex@` with your Headscale user.
 
 ```json
 {
   "tagOwners": {
-    "tag:victorlinux":    ["don@"],
-    "tag:victorlinux-pi": ["don@"]
+    "tag:victorlinux":    ["alex@"],
+    "tag:victorlinux-pi": ["alex@"]
   },
   "acls": [
     { "action": "accept",
-      "src": ["don@"],
+      "src": ["alex@"],
       "dst": ["tag:victorlinux:22,8080,8090", "tag:victorlinux-pi:22,8080,8090"] }
   ]
 }
