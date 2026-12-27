@@ -8,6 +8,8 @@ import finetune_dataset as dataset
 import finetune_export as export
 import finetune_job as job
 import finetune_presets as presets
+import model_package as package
+import task_adapter as adapter
 
 
 class CliError(ValueError):
@@ -67,6 +69,43 @@ def add_commands(subparsers):
     ex.add_argument("--convert-cmd", nargs="+")
     ex.add_argument("--quantize-cmd", nargs="+")
     ex.add_argument("--no-register", action="store_true")
+
+    ad = subparsers.add_parser("adapter", help="build a LoRA task adapter package (sms-reply, urgency, file-category)")
+    ads = ad.add_subparsers(dest="adapter_cmd", required=True)
+    ab = ads.add_parser("build", help="dataset -> task adapter package; --dry-run needs no GPU or downloads")
+    ab.add_argument("--task", required=True)
+    ab.add_argument("--dataset", required=True)
+    ab.add_argument("--output", required=True)
+    ab.add_argument("--base-model-id", choices=sorted(adapter.BASE_CANDIDATES))
+    ab.add_argument("--base-model", help="local base model file or folder to hash")
+    ab.add_argument("--base-config", help="JSON with shared_base_model")
+    ab.add_argument("--dry-run", action="store_true")
+    ab.add_argument("--trainer")
+    ab.add_argument("--trainer-arg", action="append", default=[])
+    ab.add_argument("--license", dest="license_id")
+    ab.add_argument("--min-ram-mb", type=int, default=adapter.DEFAULT_MIN_RAM_MB)
+    ab.add_argument("--eval-score", action="append", default=[])
+    ab.add_argument("--sign-key", help="Ed25519 private key PEM kept outside the repo")
+    ab.add_argument("--vram-total-mib", type=int)
+    ab.add_argument("--vram-free-mib", type=int)
+    ab.add_argument("--ram-total-mib", type=int)
+    ab.add_argument("--ram-available-mib", type=int)
+    ab.add_argument("--disk-free-mib", type=int)
+    ab.add_argument("--backend", default=None)
+    ac = ads.add_parser("config", help="show the shared base model config")
+    ac.add_argument("--base-config")
+    ads.add_parser("tasks", help="list known tasks")
+
+    pk = subparsers.add_parser("package", help="sign or validate a model package")
+    pks = pk.add_subparsers(dest="package_cmd", required=True)
+    ps = pks.add_parser("sign", help="sign manifest.json with an Ed25519 private key")
+    ps.add_argument("dir")
+    ps.add_argument("--sign-key", required=True)
+    pv = pks.add_parser("validate", help="check manifest, hashes, license and signature")
+    pv.add_argument("dir")
+    pv.add_argument("--trusted-key", help="trusted Ed25519 public (or private) key PEM")
+    pv.add_argument("--allow-unsigned", action="store_true")
+    pv.add_argument("--refuse-synthetic", action="store_true")
 
 
 def _mib(value):
@@ -140,6 +179,30 @@ def handle(args):
             base_model=args.base_model, merge_cmd=args.merge_cmd, convert_cmd=args.convert_cmd,
             quantize_cmd=args.quantize_cmd, library_path=library, register=not args.no_register,
         )
+    if cmd == "adapter":
+        if args.adapter_cmd == "config":
+            return adapter.load_base_config(args.base_config)
+        if args.adapter_cmd == "tasks":
+            return {"tasks": adapter.KNOWN_TASKS}
+        return adapter.build_task_adapter(
+            args.task, args.dataset, args.output, base_model_id=args.base_model_id,
+            base_model_path=args.base_model, base_config=args.base_config, dry_run=args.dry_run,
+            trainer=args.trainer, trainer_args=args.trainer_arg, license_id=args.license_id,
+            host_facts=host_from_args(args) if any(getattr(args, n, None) is not None for n in (
+                "vram_total_mib", "vram_free_mib", "ram_total_mib", "ram_available_mib", "disk_free_mib", "backend"
+            )) else None,
+            min_ram_mb=args.min_ram_mb, eval_scores=adapter.parse_scores(args.eval_score), sign_key=args.sign_key,
+        )
+    if cmd == "package":
+        if args.package_cmd == "sign":
+            return package.sign_package(args.dir, args.sign_key)
+        report = package.validate_package(
+            args.dir, public_key_path=args.trusted_key, require_signature=not args.allow_unsigned,
+            allow_synthetic=not args.refuse_synthetic,
+        )
+        if not report["ok"]:
+            raise package.PackageError("Package invalid: " + "; ".join(report["errors"]))
+        return report
     raise CliError(f"unknown command {cmd}")
 
 
@@ -155,7 +218,7 @@ def main(argv=None, prog="victor-finetune"):
     args = build_parser(prog).parse_args(argv)
     try:
         result = handle(args)
-    except (CliError, dataset.DatasetError, presets.PreflightError, job.JobError, export.ExportError, ValueError) as e:
+    except (CliError, dataset.DatasetError, presets.PreflightError, job.JobError, export.ExportError, adapter.AdapterError, package.PackageError, ValueError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
     if args.json or not isinstance(result, str):

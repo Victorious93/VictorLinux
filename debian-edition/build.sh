@@ -84,7 +84,7 @@ install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/luksunlock.py" \
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/nodestatus.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/nodestatus.py
 # owner-local small-LLM LoRA/QLoRA pipeline, shared with the Arch edition
-for f in finetune_dataset.py finetune_presets.py finetune_job.py finetune_export.py finetune_cli.py training_receipt.py; do
+for f in finetune_dataset.py finetune_presets.py finetune_job.py finetune_export.py finetune_cli.py training_receipt.py model_package.py task_adapter.py; do
   install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/$f" \
     "config/includes.chroot_after_packages/usr/local/lib/victorlinux/$f"
 done
