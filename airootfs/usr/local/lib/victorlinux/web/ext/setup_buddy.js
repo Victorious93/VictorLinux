@@ -1,4 +1,4 @@
-// Setup Buddy tab: toggleable offline partner setup guide + local small-model troubleshooter.
+// Setup Buddy tab: toggleable offline VictorLinux setup guide + local small-model troubleshooter.
 (()=>{
 let S=null;
 const PILL=st=>st==="PASS"?"ok":st==="WARNING"?"warn":st==="FAIL"?"bad":"mut";
@@ -69,7 +69,7 @@ function renderChecks(){
  $("sbOverallPill").className="pill "+(sum.overall==="PASS"?"ok":"bad");
  $("sbSummaryCounts").textContent="Passed: "+(sum.passed||0)+" · Warnings: "+(sum.warnings||0)+" · Failed: "+(sum.failed||0)+(S.last_checked_at?" · "+S.last_checked_at:"");
  $("sbRocmBanner").innerHTML=sum.rocm_warning_applied
-  ?'<div class="banner warn"><span><b>ROCm WARNING rule active:</b> Vulkan passed and the local model answered, so the ROCm/gfx1030 check is a WARNING rather than a FAIL.</span></div>'
+  ?'<div class="banner warn"><span><b>ROCm WARNING rule active:</b> Vulkan passed and the local model answered, so the ROCm check is a WARNING rather than a FAIL.</span></div>'
   :"";
  $("sbChecksTable").innerHTML="<tr><th>Status</th><th>Check</th><th>Result</th></tr>"+rep.checks.map(c=>
   '<tr data-sb-check="'+esc(c.id)+'"><td><span class="pill '+PILL(c.status)+'">'+esc(c.status)+'</span></td><td><code>'+esc(c.id)+'</code></td><td>'+esc(c.message)+'</td></tr>'

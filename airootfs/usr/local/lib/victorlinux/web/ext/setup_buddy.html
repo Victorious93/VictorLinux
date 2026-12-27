@@ -2,8 +2,8 @@
  <div class="hero">
   <div>
    <div class="eyebrow">Victorious Setup Buddy</div>
-   <h2>Step-by-step partner setup, <em>100% offline.</em></h2>
-   <p>Walks through PC checks, AMD Vulkan/ROCm drivers, Python, llama.cpp, public repos, the small local model, phone USB debugging, and the self-test. No automatic downloads, no cloud fallback, and no telemetry. Stays on 127.0.0.1 only.</p>
+   <h2>Step-by-step VictorLinux setup, <em>100% offline.</em></h2>
+   <p>Walks through PC and hardware checks, the GPU driver with Vulkan and ROCm, the llama.cpp runtime, choosing a local model, and the self-test. No automatic downloads, no cloud fallback, and no telemetry. Stays on 127.0.0.1 only.</p>
   </div>
   <span class="hero-badge" id="sbBadge">● Setup Buddy off</span>
  </div>
@@ -15,16 +15,16 @@
    <span class="pill mut" id="sbStatePill">Off</span>
    <button class="b" id="sbOn">Turn Setup Buddy on</button>
    <button class="b s" id="sbOff" disabled>Turn Setup Buddy off</button>
-   <span class="mut" id="sbHwLine">Target: Ubuntu 24.04 · Ryzen 5 5500 · RX 6800 XT 16GB · 16 GB RAM · Vulkan primary / ROCm experimental</span>
+   <span class="mut" id="sbHwLine">GPU backends: Vulkan primary · ROCm/HIP experimental</span>
   </div>
-  <div id="sbOffNote" class="banner info" style="margin-top:12px"><span>Setup Buddy is currently off. Turn it on above to open the 8-step walkthrough, PASS/WARNING/FAIL checks, and local offline helper.</span></div>
+  <div id="sbOffNote" class="banner info" style="margin-top:12px"><span>Setup Buddy is currently off. Turn it on above to open the 5-step walkthrough, PASS/WARNING/FAIL checks, and local offline helper.</span></div>
  </div>
 
  <div id="sbBody" hidden>
   <div id="sbBrainBanner"></div>
   <div class="grid">
    <div class="card">
-    <h2><svg><use href="#i-log"/></svg>Setup steps (1–8)</h2>
+    <h2><svg><use href="#i-log"/></svg>Setup steps (1–5)</h2>
     <p class="mut">Pick a step to read what it does in plain English, see what PASS looks like, and check its status.</p>
     <div id="sbSteps" style="display:flex;flex-direction:column;gap:8px"></div>
    </div>
@@ -70,7 +70,7 @@
    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
     <button class="b s" type="button" data-sb-q="Explain this step in plain English">Explain this step</button>
     <button class="b s" type="button" data-sb-q="Why did a check fail and how do I fix it?">Why did a check fail?</button>
-    <button class="b s" type="button" data-sb-q="Explain the ROCm warning rule on RX 6800 XT">ROCm warning rule?</button>
+    <button class="b s" type="button" data-sb-q="Explain the ROCm warning rule">ROCm warning rule?</button>
    </div>
    <div class="row" style="gap:10px;flex-wrap:wrap">
     <input id="sbQuestion" type="text" placeholder="Ask a plain-English setup or troubleshooting question..." style="flex:1;min-width:220px"/>

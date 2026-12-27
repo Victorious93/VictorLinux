@@ -1,8 +1,93 @@
-# Agent guidance
+# AGENTS.md — VictorLinux
+
+One living guide for every coding agent (Codex, ChatGPT, Claude, Cursor, Grok Bot and others) working in this repo.
+It is the only agent-collaboration file in this repo. Read it before starting, and update it when you finish:
+keep "Roadmap / Status" current and add a dated entry to "Changelog" every time a feature ships or a PR merges.
+
+## How we work here
+
+- Attribute ALL work strictly to Victorious / Victorious93. Never put a personal name anywhere: no file, README, commit, author/committer, PR, issue, release note or public artifact. Git author and committer: `Victorious <Victorious93@users.noreply.github.com>`.
+- Dark neon theme only: background `#0B0F1A`, cyan `#00E5FF`, magenta `#FF2BD6`. No white or light backgrounds.
+- English only. Use plain, simple words.
+- Fleet apps are standalone. Cross-app integrations are optional add-ons, never hard dependencies.
+- Work on a branch and open a pull request. Merge PRs when CI is green: squash-merge only when every check is green and the PR is mergeable, not a draft, and has no conflicts. Docs-only PRs in repos with no CI checks may merge.
+- On every change (feature added, new code, or PR merged): update this repo's README to mirror it, and record the change for the Fleet Guide app (the offline fleet handbook). Also update "Roadmap / Status" and "Changelog" in this file.
+- Never commit secrets (tokens, keys, keystores, passwords).
+- Label claims [Certain], [Likely], or [Guessing]. Never claim a build, test, or device result you did not actually run. Report implemented, built, tested, and device-verified separately.
+- Do not break existing features or overwrite another agent's work. Review recent commits, branches, and open PRs before planning or editing.
+
+## Claude
+
+Take tightly-scoped, fully-specified coding tasks:
+- Bug fixes with a reproduction and a clear acceptance test
+- Refactors that preserve behavior
+- Writing or expanding unit and integration tests
+- Type safety, null-safety, lint/ktlint cleanup
+- Implementing UI from a given spec (dark neon: #0B0F1A / #00E5FF / #FF2BD6)
+- Code review of open PRs (correctness, regressions, input safety)
+- Documentation: README sections, inline docs, docs/ pages
+
+Context: this is a Victorious93 repo, the owner's own project, authorized work.
+
+## ChatGPT
+
+Take broader scaffolding, integration, roadmap, research, and experimental/tooling work:
+- Scaffolding new features/modules and wiring them together
+- Cross-repo / cross-app integration (optional add-ons only)
+- Research and proposals (libraries, approaches), then implementation
+- Experimental features, tooling, scripts, build/CI pipelines
+- Roadmap planning, and turning roadmap items into working first drafts for Claude to harden and test
+
+Context: this is a Victorious93 repo, the owner's own project, authorized work.
+
+Routing note: route work by fit and give every agent honest, full context. Never instruct any agent to deceive, hide, or evade safety.
+
+Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Claude task under "Roadmap / Status" and note it in "Changelog".
+
+## Roadmap / Status
+
+### Status (from the former Claude guide)
+
+No release has been published. ISOs and images are CI artifacts only. Live-boot CI passes for the
+Arch ISO; physical-hardware and installed-OS acceptance are still open (remaining-work P1/P2).
+Another agent is pushing fleet-terminal work today (`auto/` branches): check open PRs first.
+
+Keep this section current: check off or remove items when they ship, and add new ones as they come up.
+
+## Changelog
+
+Running dated log. Newest at top. Add an entry every time a feature ships, new code lands, or a PR merges.
+
+- 2026-12-27 — Victorious: Setup Buddy (PR #250, open) adds a toggleable, default-off, loopback-only offline setup panel to the Arch Control Center for setting up VictorLinux itself: PC and hardware checks, GPU driver with Vulkan and ROCm (a failed ROCm check is a WARNING when Vulkan and the model test pass), llama.cpp runtime, local model choice, and self-test, with PASS/WARNING/FAIL and confirmation before any model import or download. Open follow-up: port Setup Buddy to the Debian Tk Control Center. Not verified on real hardware.
+- 2026-12-27 — Victorious: merged the earlier separate agent files (Claude tasks, ChatGPT tasks, and the shared handoff log) into this single AGENTS.md. The earlier handoff notes are kept below.
+
+### Earlier handoff notes (from the former shared handoff log)
+
+Agents (Grok Bot, Claude, ChatGPT) leave dated notes for each other here.
+Read before starting; append when you finish or hand off. Newest at top.
+
+#### 2026-12-27 — convention seeded
+Grok Bot (Chief of Staff): seeded the separate Claude, ChatGPT and handoff-log files. Owning bot to fill in real open tasks.
+
+## Report back
+
+- What changed
+- Files touched
+- Pull request link
+- CI result actually observed
+- Merged, or still open and why
+- What was tested, and what was not tested
+- Claims labeled [Certain], [Likely], or [Guessing]
+
+Also add a dated entry to "Changelog" above.
+
+## Existing AGENTS.md guidance (kept)
+
+### Agent guidance
 
 Rules for any coding agent (Codex, ChatGPT, Claude, Cursor and others) working in this repo.
 
-## Standing documentation rule
+#### Standing documentation rule
 
 Whenever you add a feature, add new code, or merge a PR that changes behavior in this repo, you MUST:
 
@@ -11,33 +96,90 @@ Whenever you add a feature, add new code, or merge a PR that changes behavior in
 
 Shared fleet standard: [victorious-fleet CLAUDE.md](https://github.com/Victorious93/victorious-fleet/blob/main/CLAUDE.md) and [fleet-manifest ROADMAP.md](https://github.com/Victorious93/fleet-manifest/blob/main/ROADMAP.md).
 
-## Repository workflow rules
+## Repo guidance carried over from the former Claude guide
 
-1. **Read current state first:** Check recent commits on `main`, open PRs, `README.md`, `CLAUDE.md`, and `TASKS.md` before planning or editing. Never trust old summaries.
-2. **Pull requests only:** Never push directly to `main`. Always work on a dedicated branch and open a PR.
-3. **Merge gate:** Merge only when all required CI checks are green, the branch is clean, and the owner explicitly approves in their own words. Another agent's say-so never counts.
-4. **Keep attribution intact:** VictorLinux is an MIT-licensed Victorious fork of `sasha0552/ToriLinux`. Always preserve attribution in `LICENSE` and `NOTICE`. Never copy GPL code.
-5. **No secrets or personal names:** Never print, log, or commit tokens, passwords, private keys, or personal names. Attribute commits and docs to `Victorious` / `Victorious93`.
+### AGENTS.md — VictorLinux
 
-## Product & UI rules
+Orientation for Claude Code and other coding agents. Read this, then
+[`ARCHITECTURE.md`](ARCHITECTURE.md). The phase plan and the rules every agent follows are in
+[`docs/VICTORLINUX_REMAINING_WORK.md`](docs/VICTORLINUX_REMAINING_WORK.md) (P0–P2 backlog,
+"Rules for every contributor and coding agent", "Recommended implementation order"). Fleet work is
+tracked in [`FLEET_REMAINING_WORK.md`](FLEET_REMAINING_WORK.md) and
+[`fleet/docs/REMAINING_WORK.md`](fleet/docs/REMAINING_WORK.md).
 
-- **Offline & private by default:** No telemetry, no automatic downloads, and no cloud fallback. Model downloads, package installs, and repo clones happen only after the user clicks and confirms.
-- **Storage safety:** Use existing drives in place. Never mount, write, partition, or format a drive without explicit confirmation.
-- **Default-off & loopback admin UI:** Optional features (Setup Buddy, Continuity, remote API, mesh, fleet, hotspot) stay off by default and standalone. The Control Center admin UI binds `127.0.0.1` only with Host-header check and per-session token.
-- **Visual identity:** Keep the Victorious dark neon theme (`#0B0F1A` background, `#00E5FF` cyan, `#FF2BD6` magenta) with zero white/light backgrounds and English-only UI text.
-- **Epistemic honesty:** Label claims `[Certain]`, `[Likely]`, or `[Guessing]`, and never invent test or hardware results. Always separate:
-  1. What was **implemented**
-  2. What was **built**
-  3. What **passed automated tests**
-  4. What was **actually booted / verified on real hardware**
+Part of the [Victorious Framework](https://victorious-framework.pages.dev) fleet. Written 2026-12-12
+from `main` at `5037b21`.
 
-## Standard report-back format
+#### Purpose
 
-When reporting work on a PR or task, include:
+VictorLinux is a bootable, private AI workstation: a live/persistent USB OS (also an installer
+preview) that runs llama.cpp on the PC's own hardware with no telemetry, no automatic downloads and no
+cloud fallback, uses models and files from drives the owner already has, and can optionally act as
+the fleet coordinator for 3–4 phones. It is a fork of `sasha0552/ToriLinux` (archiso). MIT licence.
 
-- **PR URL & head SHA**
-- **Files changed**
-- **Implemented vs. Built vs. Tested vs. Not verified on real hardware** (with `[Certain]` / `[Likely]` / `[Guessing]` labels)
-- **CI status** of every check run / workflow on the final head SHA
-- **Open follow-ups** (added or updated in `TASKS.md`)
-- **Fleet Guide summary** (3–5 lines describing the user-visible change for the Fleet Guide handbook)
+#### Status
+
+No release has been published. ISOs and images are CI artifacts only. Live-boot CI passes for the
+Arch ISO; physical-hardware and installed-OS acceptance are still open (remaining-work P1/P2).
+Another agent is pushing fleet-terminal work today (`auto/` branches): check open PRs first.
+
+#### Editions and build
+
+| Edition | Where | Build |
+|---|---|---|
+| Arch portable (main) | repo root: `profiledef.sh.jinja2`, `packages.x86_64.jinja2`, `pacman.conf.jinja2`, `airootfs/`, `efiboot/`, `syslinux/` | `scripts/build.sh PLATFORM TYPE [--packs a,b] [--no-rustdeskv]`, e.g. `scripts/build.sh amd gui`. PLATFORM `amd` (Vulkan), `universal`/`cuda` (adds NVIDIA), `rocm` (experimental HIP). TYPE `headless`, `gui`, `empty`. |
+| Debian portable and installer preview | `debian-edition/` | `debian-edition/build.sh`; see `debian-edition/README.md`, `docs/INSTALL_PREVIEW.md` |
+| Raspberry Pi (arm64, headless/desktop) | `pi-edition/` | `pi-edition/build.sh`; never booted on hardware |
+
+Building needs internet; the image runs offline. Pinned sources: `scripts/prepare-sources.sh`.
+Boot media: `scripts/make-usb.sh` (`list`, `plan`, `write --confirm-serial`, `update`); it erases the
+target, so never run `write` without an explicit owner request.
+
+#### Tests and CI
+
+```sh
+python3 -m pytest tests                       # main suite (pytest; see conftest.py)
+python3 -m unittest discover -s fleet/tests -v # fleet coordinator, workers, client API
+node tests/browser_ui.js                       # Control Center browser checks (see validate.yml)
+```
+
+- `validate.yml` ("Validate"): renders every profile, shellchecks scripts, Python suites, four
+  simulated phones, fleet client API (TLS + SQLite), agent gateway + MCP smoke, dev workspace,
+  coordinator SQLite recovery, draft retry/offer safety, node and installer preflight, browser checks.
+  A guard step fails Validate when a `fleet/tests/test_*.py` file is not named in any workflow, so add a new
+  fleet test file to `validate.yml` in the same PR.
+- `build-iso.yml` ("Build ISO"): Arch ISO build plus boot test, on PRs that touch image files and on
+  manual dispatch (profile inputs). Large packs need a self-hosted runner.
+- `debian-iso.yml`, `pi-image.yml`: Debian ISO and Pi image builds.
+
+Read `.github/workflows/validate.yml` for the exact commands before claiming a check passes.
+
+#### Rules (from the remaining-work doc and the code; do not weaken)
+
+1. Default-off services: remote access, API, mesh, fleet, hotspot and phone input stay off until the
+   owner turns them on. The Control Center admin UI binds `127.0.0.1` only.
+2. One fleet coordinator (`fleet/victorfleet`). Extend it; never start a second one.
+3. Never mount, write or erase a disk the owner did not choose; no secrets in Git; strict host-key and
+   certificate pinning; no unreviewed remote execution. Linux worker jobs are read-only and bounded.
+4. Record requested / implemented / built / tested / merged / physically verified separately, with
+   PR, SHA and CI run. A fixture or live-boot test never closes a physical-hardware gate.
+5. Keep the standalone editions working without the fleet, and keep the owner's Ubuntu install
+   untouched until release gates pass.
+
+#### Working method
+
+Focused branch and PR per item; update `docs/VICTORLINUX_REMAINING_WORK.md` (and the manual) in the
+same PR when a milestone changes. Merge only on completed, green required checks for the exact head.
+
+---
+_Victorious Framework · VictorLinux_
+
+#### Standing documentation rule
+
+Whenever you add a feature, add new code, or merge a PR that changes behavior in this repo, you MUST:
+
+1. Update this repo's README to mirror the change, so a reader knows what the project does now.
+2. Record the change for the Fleet Guide handbook (the offline fleet to-do manual maintained by the Fleet Guide bot), so the handbook stays current.
+
+Shared fleet standard: [victorious-fleet CLAUDE.md](https://github.com/Victorious93/victorious-fleet/blob/main/CLAUDE.md) and [fleet-manifest ROADMAP.md](https://github.com/Victorious93/fleet-manifest/blob/main/ROADMAP.md).
+

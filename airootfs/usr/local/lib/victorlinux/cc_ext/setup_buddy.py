@@ -1,4 +1,4 @@
-"""Setup Buddy tab: toggleable offline step-by-step partner setup guide and troubleshooter.
+"""Setup Buddy tab: toggleable offline step-by-step setup guide and troubleshooter for VictorLinux.
 
 Runs in the Arch Control Center (127.0.0.1 only, Host-header check, per-session token).
 - Default-off and standalone: turning Setup Buddy off hides it and stops all activity.
@@ -11,6 +11,7 @@ Runs in the Arch Control Center (127.0.0.1 only, Host-header check, per-session 
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import urllib.error
@@ -34,8 +35,6 @@ BROKER_NOTE = (
     "Task-adapter build and signed model package validation (PR #247) are installed; "
     "a separate multi-adapter broker daemon is not yet built."
 )
-
-PUBLIC_REPOS = ("VictorLinux", "VictorBots", "victorsms", "droidcommand-AI", "VictorSuite")
 
 
 def load_steps_contract():
@@ -101,7 +100,7 @@ def classify_checks(raw_checks):
     """Classify raw probe dicts ({id, ok, message}) into PASS / WARNING / FAIL.
 
     ROCm WARNING rule:
-    A failed ROCm/gfx1030 check is reported as WARNING (not FAIL) when both
+    A failed ROCm check is reported as WARNING (not FAIL) when both
     the Vulkan check and the local model answer check pass. Otherwise a failed
     ROCm check remains FAIL.
     """
@@ -174,13 +173,6 @@ def step_statuses_from_checks(contract, check_report):
     return out
 
 
-def _partner_root():
-    return os.environ.get(
-        "VICTORIOUS_PARTNER_HOME",
-        os.path.join(os.path.expanduser("~"), ".local", "share", "victorious-partner"),
-    )
-
-
 def _run_cmd(args, timeout=5, env=None):
     try:
         p = subprocess.run(
@@ -249,12 +241,20 @@ def _probe_local_model_answer(app):
         return False, "Local model did not answer on 127.0.0.1"
 
 
-def probe_system(app):
-    """Run read-only local probes matching tools/partner-setup/verify.sh. Never mutates or downloads."""
-    raw = []
-    root = _partner_root()
+def _loaded_modules():
+    try:
+        with open("/proc/modules", encoding="utf-8") as fh:
+            return {line.split()[0] for line in fh if line.split()}
+    except OSError:
+        rc, out, _ = _run_cmd(["lsmod"])
+        return {line.split()[0] for line in out.splitlines()[1:] if line.split()} if rc == 0 else set()
 
-    # 1. OS
+
+def probe_system(app):
+    """Run read-only local probes of this PC. Never mutates, installs, or downloads."""
+    raw = []
+
+    # 1. OS (any Linux; VictorLinux itself is Arch-based)
     os_ok, os_msg = False, "Could not read /etc/os-release"
     try:
         kv = {}
@@ -263,42 +263,39 @@ def probe_system(app):
                 if "=" in line:
                     k, v = line.strip().split("=", 1)
                     kv[k] = v.strip('"')
-        if kv.get("ID") == "ubuntu" and kv.get("VERSION_ID") == "24.04":
-            os_ok, os_msg = True, "Ubuntu 24.04"
-        else:
-            os_msg = f"Expected Ubuntu 24.04, found {kv.get('PRETTY_NAME') or 'unknown'}"
+        name = kv.get("PRETTY_NAME") or kv.get("NAME")
+        if name:
+            os_ok, os_msg = True, f"Operating system detected: {name}"
     except OSError:
         pass
-    raw.append({"id": "ubuntu", "ok": os_ok, "message": os_msg})
+    raw.append({"id": "os", "ok": os_ok, "message": os_msg})
 
-    # 2. GPU
+    # 2. GPU (any vendor)
     rc, out, _ = _run_cmd(["lspci", "-nn"])
     gpu_lines = [l for l in out.splitlines() if any(t in l.lower() for t in ("vga", "display", "3d"))]
-    gpu_text = " ".join(gpu_lines).lower()
-    if rc == 0 and ("6800 xt" in gpu_text or "73bf" in gpu_text):
-        raw.append({"id": "gpu", "ok": True, "message": "Radeon RX 6800 XT detected"})
+    if rc == 0 and gpu_lines:
+        names = "; ".join(l.split(": ", 1)[-1].strip() for l in gpu_lines[:3])
+        raw.append({"id": "gpu", "ok": True, "message": f"Graphics hardware detected: {names}"})
     else:
-        raw.append({"id": "gpu", "ok": False, "message": "RX 6800 XT not detected"})
+        raw.append({"id": "gpu", "ok": False, "message": "No graphics card detected (models can still run on the CPU)"})
 
-    # 3. amdgpu driver
-    amd_ok = os.path.isdir("/sys/module/amdgpu")
-    if not amd_ok:
-        rc, out, _ = _run_cmd(["lsmod"])
-        amd_ok = rc == 0 and any(line.split()[:1] == ["amdgpu"] for line in out.splitlines())
+    # 3. GPU driver
+    mods = _loaded_modules()
+    drivers = sorted(m for m in ("amdgpu", "radeon", "nvidia", "i915", "xe", "nouveau") if m in mods)
     raw.append({
-        "id": "amdgpu",
-        "ok": amd_ok,
-        "message": "AMD graphics driver is loaded" if amd_ok else "AMD graphics driver is not loaded",
+        "id": "gpu_driver",
+        "ok": bool(drivers),
+        "message": ("Graphics driver loaded: " + ", ".join(drivers)) if drivers else "No graphics driver is loaded",
     })
 
-    # 4. Vulkan (primary path)
+    # 4. Vulkan (primary GPU path)
     if shutil.which("vulkaninfo"):
         rc, out, _ = _run_cmd(["vulkaninfo", "--summary"])
-        vk_ok = rc == 0 and any(tok in out.upper() for tok in ("6800", "AMD", "RADV"))
+        vk_ok = rc == 0 and "devicename" in out.lower().replace(" ", "")
         raw.append({
             "id": "vulkan",
             "ok": vk_ok,
-            "message": "Vulkan sees an AMD graphics device" if vk_ok else "Vulkan did not report an AMD graphics device",
+            "message": "Vulkan sees a graphics device" if vk_ok else "Vulkan did not report a graphics device",
         })
     else:
         raw.append({"id": "vulkan", "ok": False, "message": "vulkaninfo is not installed"})
@@ -306,100 +303,55 @@ def probe_system(app):
     # 5. ROCm (experimental; classified after vulkan + model-answer)
     rocminfo = shutil.which("rocminfo") or ("/opt/rocm/bin/rocminfo" if os.access("/opt/rocm/bin/rocminfo", os.X_OK) else None)
     if not rocminfo:
-        raw.append({"id": "rocm", "ok": False, "message": "rocminfo is not installed"})
+        raw.append({"id": "rocm", "ok": False, "message": "rocminfo is not installed (ROCm/HIP is optional)"})
     else:
-        env = dict(os.environ)
-        env["HSA_OVERRIDE_GFX_VERSION"] = "10.3.0"
-        rc, out, _ = _run_cmd([rocminfo], env=env)
-        if rc == 0 and "gfx1030" in out.lower():
-            raw.append({"id": "rocm", "ok": True, "message": "ROCm sees gfx1030"})
+        rc, out, _ = _run_cmd([rocminfo])
+        targets = sorted(set(re.findall(r"\bgfx[0-9a-f]+\b", out.lower())))
+        targets = [t for t in targets if t != "gfx000"]
+        if rc == 0 and targets:
+            raw.append({"id": "rocm", "ok": True, "message": "ROCm sees a GPU (" + ", ".join(targets) + ")"})
         else:
-            raw.append({"id": "rocm", "ok": False, "message": "ROCm did not report gfx1030"})
+            raw.append({"id": "rocm", "ok": False, "message": "ROCm did not report a GPU"})
 
-    # 6. Python
-    venv_py = os.path.join(root, "venv", "bin", "python")
-    if os.access(venv_py, os.X_OK):
-        raw.append({"id": "python", "ok": True, "message": "Partner Python environment works"})
-    elif shutil.which("python3"):
-        raw.append({"id": "python", "ok": True, "message": "System python3 is available (partner venv not created yet)"})
-    else:
-        raw.append({"id": "python", "ok": False, "message": "Python environment is missing"})
-
-    # 7. llama.cpp runtime
-    llama_bin = os.path.join(root, "bin", "llama-server")
-    llama_ok = os.access(llama_bin, os.X_OK) or bool(shutil.which("llama-server"))
+    # 6. llama.cpp runtime shipped with VictorLinux
+    try:
+        builds = sorted(k for k, v in tc.backends().items() if v)
+    except Exception:  # noqa: BLE001
+        builds = []
+    llama_ok = bool(builds) or bool(shutil.which("llama-server"))
     raw.append({
         "id": "llama",
         "ok": llama_ok,
-        "message": "Model runtime llama-server is present" if llama_ok else "Model runtime llama-server is missing",
+        "message": (
+            "Model runtime llama-server is present" + (f" ({', '.join(builds)})" if builds else "")
+            if llama_ok else "Model runtime llama-server is missing"
+        ),
     })
 
-    # 8. Public repos
-    for name in PUBLIC_REPOS:
-        present = os.path.isdir(os.path.join(root, "repos", name, ".git"))
-        raw.append({
-            "id": f"repo-{name}",
-            "ok": present,
-            "message": f"{name} is downloaded" if present else f"{name} is not downloaded",
-        })
-
-    # 9. Model file
-    model_dir = os.path.join(root, "models")
+    # 7. Local model file (models already on this PC or its drives)
     ggufs = []
-    if os.path.isdir(model_dir):
-        ggufs = [f for f in os.listdir(model_dir) if f.endswith(".gguf")]
-    if not ggufs:
-        try:
-            ggufs = [m.get("name") for m in tc.list_models() if m.get("name")]
-        except Exception:  # noqa: BLE001
-            ggufs = []
+    try:
+        ggufs = [m.get("name") for m in tc.list_models() if m.get("name")]
+    except Exception:  # noqa: BLE001
+        ggufs = []
     raw.append({
         "id": "model-file",
         "ok": bool(ggufs),
         "message": f"Local GGUF model found ({ggufs[0]})" if ggufs else "No local GGUF model file found",
     })
 
-    # 10. Model answer + local reachability
+    # 8. Model answer + local reachability
     ans_ok, ans_msg = _probe_local_model_answer(app)
     raw.append({"id": "model-answer", "ok": ans_ok, "message": ans_msg})
-
-    # 11. Phone USB debugging (never includes serial numbers)
-    if not shutil.which("adb"):
-        raw.append({"id": "phone", "ok": False, "message": "adb is not installed"})
-    else:
-        rc, out, _ = _run_cmd(["adb", "devices"])
-        lines = [l.strip().split() for l in out.splitlines()[1:] if l.strip()]
-        has_dev = any(len(p) >= 2 and p[1] == "device" for p in lines)
-        has_unauth = any(len(p) >= 2 and p[1] == "unauthorized" for p in lines)
-        if has_dev:
-            raw.append({"id": "phone", "ok": True, "message": "Phone is connected over USB and allowed"})
-        elif has_unauth:
-            raw.append({"id": "phone", "ok": False, "message": "Phone is plugged in but has not tapped Allow"})
-        else:
-            raw.append({"id": "phone", "ok": False, "message": "No phone is connected over USB"})
-
-    # 12. Local model service reachable
     raw.append({
-        "id": "model-link-local",
+        "id": "model-local",
         "ok": ans_ok,
         "message": (
-            "Local model service is reachable on 127.0.0.1 only (not phone Model Link pairing)"
+            "Local model service is reachable on 127.0.0.1"
             if ans_ok
             else "Local model service is not reachable on 127.0.0.1"
         ),
     })
-    return raw
-
-
-def read_verify_tsv(path=None):
-    tsv_path = path or os.path.join(_partner_root(), "state", "last-verify.tsv")
-    raw = []
-    with open(tsv_path, encoding="utf-8") as fh:
-        for line in fh:
-            parts = line.rstrip("\n").split("\t", 2)
-            if len(parts) == 3:
-                status, cid, msg = parts
-                raw.append({"id": cid, "ok": status == "PASS", "message": msg})
     return raw
 
 
@@ -458,7 +410,7 @@ def deterministic_guidance(contract, step_id, check_report, question=""):
     fixes = []
     for c in step_checks:
         if c["status"] in ("FAIL", "WARNING"):
-            hint = trouble.get(c["id"]) or (trouble.get("repos") if c["id"].startswith("repo-") else None)
+            hint = trouble.get(c["id"])
             if hint:
                 fixes.append(f"- Fix ({c['id']}): {hint}")
 
@@ -474,19 +426,14 @@ def deterministic_guidance(contract, step_id, check_report, question=""):
             if c["id"] == "rocm":
                 lines.append(
                     "Note on ROCm WARNING: Vulkan passed and the local model answered, "
-                    "so a ROCm/gfx1030 warning does not fail your setup."
+                    "so a ROCm warning does not fail your setup."
                 )
 
     q_low = (question or "").lower()
     if "rocm" in q_low or "gfx1030" in q_low:
         lines.append(
-            "ROCm rule: Vulkan is the primary GPU path on RX 6800 XT. "
-            "ROCm is experimental and counts as WARNING (not FAIL) when Vulkan and model-answer both pass."
-        )
-    elif "phone" in q_low or "adb" in q_low or "usb" in q_low:
-        lines.append(
-            "Phone tip: Enable USB debugging under Developer options, unlock the phone, "
-            "plug in a data USB cable, and tap Allow on 'Allow USB debugging?'."
+            "ROCm rule: Vulkan is the primary GPU path. "
+            "ROCm/HIP is experimental and counts as WARNING (not FAIL) when Vulkan and model-answer both pass."
         )
     elif "download" in q_low or "model" in q_low:
         lines.append(
@@ -527,7 +474,7 @@ def get_state(app, q):
         "enabled": st["enabled"],
         "current_step": st["current_step"],
         "schema_version": contract["schema_version"],
-        "target_hardware": contract["target_hardware"],
+        "gpu_backends": contract["gpu_backends"],
         "rules": contract["rules"],
         "steps": contract["steps"],
         "step_statuses": step_statuses_from_checks(contract, checks),
@@ -569,14 +516,7 @@ def run_check(app, b):
     st = load_state()
     if not st["enabled"]:
         return 400, {"error": "Setup Buddy is off. Turn it on before running checks."}
-    b = b or {}
-    if b.get("use_tsv"):
-        try:
-            raw = read_verify_tsv()
-        except OSError:
-            return 404, {"error": "No partner-setup verify report (last-verify.tsv) found yet."}
-    else:
-        raw = probe_system(app)
+    raw = probe_system(app)
     report = classify_checks(raw)
     checked_at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     st["last_checks"] = report
@@ -652,15 +592,15 @@ def ask(app, b):
         sys_prompt = (
             "You are VictorLinux Setup Buddy, an offline setup assistant for a non-technical user. "
             "Use plain English, one step at a time. Never suggest formatting disks, flashing phones, "
-            "unlocking bootloaders, or entering secrets. Remember: Vulkan is primary on RX 6800 XT; "
-            "a failed ROCm/gfx1030 check is a WARNING when Vulkan and model-answer both pass."
+            "unlocking bootloaders, or entering secrets. Remember: Vulkan is the primary GPU path; "
+            "a failed ROCm check is a WARNING when Vulkan and model-answer both pass."
         )
         check_lines = []
         if checks and isinstance(checks.get("checks"), list):
             for c in checks["checks"]:
                 check_lines.append(f"{c['status']}: {c['id']} — {c['message']}")
         user_prompt = (
-            f"Current step ({step['order']}/8): {step['title']}\n"
+            f"Current step ({step['order']}/{len(steps)}): {step['title']}\n"
             f"Step summary: {step['plain_english']}\n"
             f"Latest checks:\n" + ("\n".join(check_lines) if check_lines else "Not run yet.") + "\n\n"
             f"User question: {question}"
