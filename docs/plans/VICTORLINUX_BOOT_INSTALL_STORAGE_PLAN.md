@@ -1,8 +1,22 @@
 # Plan: phone boot drive, USB writer, install-to-disk, phone boost, and remote storage
 
-**Status: plan only.** Nothing in this document is implemented. No installer, gadget, USB-writer, disk or flashing code is added by this change. Implementation waits for the owner's approval of the approach.
+**Status: plan only.** Nothing in this document is implemented. No installer, gadget, USB-writer, disk or flashing code is added by this change. The owner approved this plan on Dec 27, 2026 (see Decisions below). Implementation still follows the hard safeguard in that section.
 
 Labels: **[Certain]** = read in the current code or documents named here. **[Likely]** = follows from that evidence but has not been tried on hardware. **[Guessing]** = plausible, not confirmed.
+
+## Decisions (Dec 27, 2026)
+
+The owner approved this plan and decided:
+
+1. **Install-to-disk:** Debian installer preview first, Arch later.
+2. **v1 installer target:** only erases a spare or throwaway disk. Dual boot with Ubuntu comes later.
+3. **First phone-boot test phone:** OnePlus Nord 5G.
+4. **USB writer:** allow external drives not reported as USB, behind an extra explicit confirmation.
+5. **Remote storage:** includes cloud providers alongside NAS/self-hosted, for user-chosen file storage only. Opt-in, credentials in a local owner-only file, never logged, no telemetry, never used for AI inference or model fallback. Remotes may hold model files only if the owner puts them there; inference stays local or on the mesh.
+6. **First phone boost:** compute offload through Model Link over Victorious Mesh, one model first.
+7. **Encrypted root:** LUKS2 encrypted root is offered from the first installer version.
+
+**Hard safeguard:** all testing happens in QEMU or on loop devices. No writes, installs or flashes to real hardware until the owner picks a specific PC and spare disk and approves that install.
 
 ## Baseline reviewed
 
@@ -85,7 +99,7 @@ Nothing here writes to the PC's disks. The risks are on the phone's USB state an
 
 ### Open questions
 
-- Which phone should be the first test device? (Recommend the OnePlus 7T.)
+- ~~Which phone should be the first test device?~~ **Answered:** OnePlus Nord 5G.
 - Is a separate writable data drive available for persistence during phone-boot tests?
 
 ---
@@ -149,10 +163,10 @@ The live path stays unchanged and stays the default. [Certain] that the Debian p
 
 ### Open questions
 
-- Debian first, Arch later? (Recommended.)
-- Should encrypted root be offered in the first version or after the plain install passes?
-- Is dual boot with the existing Ubuntu needed, or is "erase a spare disk" enough at first?
-- Which PC and which spare disk can be used for the first physical install?
+- ~~Debian first, Arch later?~~ **Answered:** Debian installer preview first, Arch later.
+- ~~Should encrypted root be offered in the first version or after the plain install passes?~~ **Answered:** LUKS2 encrypted root is offered from the first installer version.
+- ~~Is dual boot with the existing Ubuntu needed, or is "erase a spare disk" enough at first?~~ **Answered:** v1 only erases a spare or throwaway disk; dual boot with Ubuntu comes later.
+- Which PC and which spare disk can be used for the first physical install? **Still open.** Until the owner picks both and approves that install, testing stays in QEMU and on loop devices.
 
 ---
 
@@ -196,7 +210,7 @@ Note: `v4l2loopback` does not appear in `packages.x86_64.jinja2` or the Debian p
 
 ### Open questions
 
-- Which boost matters most first? (Recommend the panel over existing mic/keyboard/mirroring.)
+- ~~Which boost matters most first?~~ **Answered:** compute offload through Model Link over Victorious Mesh, one model first.
 - Should the phone ever send its cellular data to the PC by default when plugged in? (Recommend no.)
 - Do VictorModem and VictorCam have documented protocols to reuse?
 
@@ -247,7 +261,7 @@ Writing boot media **erases the whole target drive**.
 
 ### Open questions
 
-- Should external drives that do not report `usb` transport be allowed with an extra confirmation? (Recommend yes, opt-in.)
+- ~~Should external drives that do not report `usb` transport be allowed with an extra confirmation?~~ **Answered:** yes, behind an extra explicit confirmation.
 - Is multi-ISO Ventoy needed, given its UEFI problem with the Arch ISO?
 
 ---
@@ -295,8 +309,8 @@ None of rclone, sshfs, cifs-utils, smbclient or davfs2 is in the package lists t
 ### Open questions
 
 - Which protocols first? (Recommend SMB and NFS for a home NAS, then SSHFS.)
-- Should cloud providers be included at all, or only self-hosted/NAS remotes?
-- May a remote hold model files, or only documents and backups?
+- ~~Should cloud providers be included at all, or only self-hosted/NAS remotes?~~ **Answered:** cloud providers are included alongside NAS/self-hosted, for user-chosen file storage only.
+- ~~May a remote hold model files, or only documents and backups?~~ **Answered:** a remote may hold model files only if the owner puts them there; inference stays local or on the mesh, never a fallback.
 
 ---
 
