@@ -30,6 +30,14 @@ autologin-user=
 autologin-user-timeout=0
 user-session=xfce
 CONF
+# These live-only units ship as real files in /etc/systemd/system, where `systemctl mask` cannot put its /dev/null link
+# ("File ... already exists"). Disable and remove the live copy on the installed target, then mask.
+for unit in victor-owner-console.service victor-access.service; do
+    if [ -f "/etc/systemd/system/$unit" ] && [ ! -L "/etc/systemd/system/$unit" ]; then
+        systemctl --root=/ disable "$unit" 2>/dev/null || true
+        rm -f "/etc/systemd/system/$unit"
+    fi
+done
 systemctl --root=/ mask victor-owner-console.service victor-access.service
 systemctl --root=/ disable ssh.service ssh.socket tailscaled.service victor-input.service 2>/dev/null || true
 # Installed owners use standard Debian security update tools, not live RAM-only policy.
