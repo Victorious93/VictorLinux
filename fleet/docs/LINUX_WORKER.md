@@ -166,6 +166,8 @@ Optional candidate fields may include `sample_age_s` or `sampled_at_ms`, `ttft_m
 
 When those extra fields or live worker reports are present, the preview also excludes stale scores, unavailable workers, missing VRAM data, thermally throttled or overheating workers, low-battery discharging peers, private tasks aimed at disallowed or cloud peers, unsupported task complexity, and pinned models or workers that are disconnected or ineligible. A failed pin returns no selection instead of falling back to another worker. There is no cloud fallback. Each candidate is listed in `details` with availability, sample age, first-token latency and the rejection reason when excluded.
 
+A candidate may also carry an `evidence` object describing how its numbers were measured: `model_revision`, `runtime`, `quantization`, `worker_class`, `method` (each 1–80 characters of letters, digits and `. _ : + @ = , ( ) -` and inner spaces, no paths) and `context` (a whole number from 1 to 10000000). All six fields are required when `evidence` is present, and an incomplete or malformed object rejects the whole request. It is shown in that candidate's details and never changes eligibility or ranking; a candidate without it is handled exactly as before. Added 2026-12-27; synthetic tests only.
+
 `fleet/tests/test_victorroute.py` compares these recommendations with current scheduler placement on fixed synthetic tasks. Those tests report quality, latency and failure rate. They are software simulations only and are not measurements from paired hardware.
 
 Linux workers advertise their configured alias when available. Normal scheduling skips workers advertising a different alias. Older workers without an alias retain their previous scheduling behavior and are excluded from previews.
