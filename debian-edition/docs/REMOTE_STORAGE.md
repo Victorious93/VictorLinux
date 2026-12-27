@@ -24,6 +24,8 @@ shared module, \`victorremote.py\` (copied in from the Arch edition at build tim
   folder. Saving them needs an explicit confirmation. They are never logged, never printed by \`victor-ctl\`, never shown
   again, and never placed on a command line or in a URL. A credentials file readable by other accounts is refused.
 - **Read-only by default.** Untick "Mount read-only" only when you want to save to the remote.
+- **Nothing listens at boot.** `nfs-common` brings `rpcbind`, which would listen on port 111 on all addresses, so
+  `rpcbind.service` and `rpcbind.socket` are masked. NFSv4 mounts do not need it; an NFSv3-only server may not mount.
 - No automatic sync or download, no telemetry, no runtime downloads. The helper tools (\`cifs-utils\`, \`nfs-common\`,
   \`sshfs\`, \`rclone\`, \`fuse3\`) ship in the image; a missing tool only shows that protocol as unavailable.
 - Removing a remote disconnects it and deletes its saved credentials. Turning remote storage off disconnects every remote.
