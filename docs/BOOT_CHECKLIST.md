@@ -77,6 +77,34 @@ For a headless Pi with no screen, copy `victor-firstboot.conf.example` on the FA
 
 Neither Flash path has been re-verified against current Flash source in this repository. Treat firmware and gadget quirks as **[Guessing]** until you try them.
 
+#### Phone boot drive: OnePlus Nord 5G (first test phone)
+
+Step-by-step guide: [PHONE_BOOT.md](PHONE_BOOT.md). The phone side is Victorious Flash for Android; VictorLinux adds no gadget code. Nothing here writes to the PC's disks.
+
+| Step | Success | Result |
+|---|---|---|
+| Flash capability check on the Nord 5G reports it can act as a USB disk | A works verdict, with the backend it found (configfs expected) | |
+| ISO SHA-256 matches before exposing | Flash accepts the image; a wrong hash keeps Expose blocked | |
+| Exposed in **disk mode** (not CD-ROM) | The PC firmware lists the phone as a USB disk | |
+| PC boots VictorLinux from the phone, UEFI | Login or desktop reached | |
+| PC boots VictorLinux from the phone, legacy BIOS | Login or desktop reached | |
+| CD-ROM mode (only if disk mode did not boot) | Login or desktop reached | |
+| `victor-boot-source` output recorded | Shows the live medium disk, transport and USB maker/product strings | |
+| Persistence from a separate writable drive (`victor-storage state DRIVE`) | Settings survive a reboot; nothing written to the phone | |
+| Phone unplugged only after PC shutdown; Flash restores USB | Phone USB (MTP/ADB) works again | |
+
+Device expectation for the Nord 5G: configfs mass storage is enabled in the public OnePlus kernel defconfig, so disk mode is **[Likely]**; whether the installed kernel matches is **[Guessing]**. No phone-hosted boot has been recorded yet.
+
+#### External drive that does not report USB transport
+
+| Step | Success | Result |
+|---|---|---|
+| `make-usb.sh plan` without `--allow-non-usb-external` on the external drive | Refused, drive untouched | |
+| `plan --allow-non-usb-external` | Preview plus WARNING; nothing written | |
+| `write` with the opt-in but without `--confirm-external 'EXTERNAL SERIAL'` | Refused, drive untouched | |
+| `write` with both confirmations | ISO read back and matched; `VICTORDATA` present | |
+| Boot from that external drive | Login or desktop reached | |
+
 ## BIOS, UEFI and Secure Boot
 
 - **UEFI is recommended** for the Arch raw stick ([docs/usb.md](usb.md)). Legacy BIOS is also an intended mode for that layout and for Debian's Ventoy stick.
@@ -244,6 +272,7 @@ After the checks you care about (at least: boot, storage, hardware/backend, and 
 ```sh
 victor-hardware > /tmp/victor-hardware.json
 victor-diag     > /tmp/victor-diag.txt
+victor-boot-source   # read-only: which disk this session booted from (stick, phone, internal)
 # optional, if a model is loaded:
 victor-check    > /tmp/victor-check.txt
 ```

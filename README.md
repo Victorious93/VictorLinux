@@ -158,6 +158,7 @@ FAT32 refuses single files of 4 GiB or more *before* a copy starts. Details, beh
 | **USB stick, raw hybrid image + `VICTORDATA`** (`make-usb.sh`, default; `--encrypt` makes the new data partition LUKS2) | UEFI + BIOS; layout planner and GPT path tested on loop devices and in QEMU with a generic test image; the VictorLinux ISO on real hardware is **not** verified |
 | **USB stick written by [Victorious Flash](https://github.com/Victorious93/victorious-flash)** (desktop or Android OTG) | Raw ISO write only; Flash does **not** create `VICTORDATA` and does not support targets above 2 TiB. Use the native VictorLinux media tool for persistent boot media ([comparison](docs/BOOT_CHECKLIST.md#victorious-flash-writing-a-stick-or-booting-from-a-phone)). |
 | **Phone as read-only boot medium** (rooted Android, USB gadget) | Unchanged. Persistence comes from a **separate** writable drive; any ext4/btrfs/xfs volume can be the state drive |
+| **External drive not reported as USB** (`make-usb.sh --allow-non-usb-external`) | Opt-in plus a second confirmation `--confirm-external 'EXTERNAL SERIAL'`; system, boot and mounted disks stay refused ([details](docs/usb.md#external-drives-that-do-not-report-usb-transport)) |
 | Ventoy (`--layout ventoy`) | Optional. An earlier UEFI boot failure with this ISO is **unresolved** |
 | Flash's no-root HTTP/EFI path | Ubuntu/casper only; **not supported** for VictorLinux |
 
@@ -218,7 +219,7 @@ Import a model with `victor-model-import FILE.gguf` (or `--to-storage` for a cho
 ## Documentation
 
 [User manual](docs/MANUAL.md) · [Boot checklist](docs/BOOT_CHECKLIST.md) · [Fleet acceptance checklist](docs/FLEET_ACCEPTANCE.md) · [Security audit](docs/SECURITY_AUDIT.md) ·
-[Storage](docs/storage.md) · [Boot media / USB](docs/usb.md) · [Build](docs/build.md) · [Hardware & models](docs/hardware-and-models.md) · [AMD GPU](docs/amd-gpu.md) · [Remote access](docs/remote-access.md) ·
+[Storage](docs/storage.md) · [Boot media / USB](docs/usb.md) · [Phone boot drive](docs/PHONE_BOOT.md) · [Build](docs/build.md) · [Hardware & models](docs/hardware-and-models.md) · [AMD GPU](docs/amd-gpu.md) · [Remote access](docs/remote-access.md) ·
 [Security](docs/security.md) · [Maintenance](docs/maintenance.md) · [Fleet integration](docs/fleet-integration.md) · [Companion API](docs/companion-api.md) · [Model Link](docs/model-link.md) · [Flash companion changes](docs/flash-companion-changes.md) ·
 [Task adapters](docs/TASK_ADAPTERS.md) · [Phone mirroring](docs/phone-mirroring.md) · [Phone as keyboard](docs/phone-as-keyboard.md) · [Victorious Mesh](docs/victorious-mesh.md) · [Debian edition](debian-edition/README.md) · [Raspberry Pi edition](docs/raspberry-pi.md)
 [Fleet integration plan](docs/FLEET_INTEGRATION_PLAN.md) · [Clients](docs/clients.md) · [Security backend (SET/Metasploit)](docs/security-backend.md)
