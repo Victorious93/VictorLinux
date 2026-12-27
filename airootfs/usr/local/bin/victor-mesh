@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""victor-mesh: join this PC to your own Headscale mesh (Victorious Mesh) from a terminal. Off by default.
+"""victor-mesh: join this PC to your own Headscale mesh, or to Tailscale (Victorious Mesh), from a terminal. Off by default.
 
   victor-mesh join --url https://headscale.example.com [--name my-pc]   (asks for the pre-auth key, hidden)
+  victor-mesh join --tailscale [--name my-pc]                           (official Tailscale; asks for an auth key)
   victor-mesh status [--json] | up | down | leave
   victor-mesh set exit-node|wol|taildrop|share|ssh on|off
   victor-mesh share list | add FILE... | remove NAME | password | serve
@@ -47,7 +48,7 @@ def show(obj, as_json):
         print(f"Mesh: {'connected' if obj['backend'] == 'Running' else ('joined, not connected' if obj['joined'] else 'not joined')}")
         if not obj["installed"]:
             print("  tailscale is not installed in this image")
-        for k in ("control_url", "hostname", "tag"):
+        for k in ("service", "control_url", "hostname", "tag"):
             if obj.get(k):
                 print(f"  {k.replace('_', ' ')}: {obj[k]}")
         if obj["mesh_ips"]:
@@ -70,8 +71,10 @@ def main():
     ap = argparse.ArgumentParser(prog="victor-mesh", description="Victorious Mesh (your own Headscale) for VictorLinux")
     ap.add_argument("--json", action="store_true")
     sp = ap.add_subparsers(dest="cmd", required=True)
-    j = sp.add_parser("join", help="join your Headscale mesh with a pre-auth key")
-    j.add_argument("--url", required=True, help="your Headscale URL, e.g. https://headscale.example.com")
+    j = sp.add_parser("join", help="join your Headscale mesh (or Tailscale) with a pre-auth key")
+    where = j.add_mutually_exclusive_group(required=True)
+    where.add_argument("--url", help="your Headscale URL, e.g. https://headscale.example.com")
+    where.add_argument("--tailscale", action="store_true", help="join the official Tailscale service instead")
     j.add_argument("--name", default="", help="device name on the mesh (default: this hostname)")
     j.add_argument("--key-stdin", action="store_true", help="read the pre-auth key from stdin instead of prompting")
     sp.add_parser("status"); sp.add_parser("up"); sp.add_parser("down"); sp.add_parser("leave")
@@ -90,7 +93,7 @@ def main():
         if a.cmd == "status":
             return show(status(), a.json)
         if a.cmd == "join":
-            url = vm.normalize_url(a.url)
+            url = vm.join_url("tailscale" if a.tailscale else "headscale", a.url or "")
             name = vm.valid_hostname(a.name)
             key = sys.stdin.readline() if a.key_stdin else getpass.getpass("Pre-auth key (hidden): ")
             key = vm.valid_authkey(key)

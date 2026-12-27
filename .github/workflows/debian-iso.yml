@@ -28,7 +28,7 @@ jobs:
           ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || github.sha }}
       - name: Static checks and unit tests
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck gdisk dosfstools e2fsprogs cryptsetup
           cd debian-edition
           python3 -I -m compileall -q config scripts tests
           for f in build.sh scripts/*.sh tests/*.sh config/hooks/live/*.chroot; do bash -n "$f"; done
@@ -40,6 +40,8 @@ jobs:
           python3 -I -m unittest discover -s tests -p 'test_*.py' -v
           # Restoring as root sets owners; that test is skipped unprivileged, so run the backup tests once as root too.
           sudo python3 -I -m unittest discover -s tests -p 'test_installed_backup.py' -v
+          # Real /tmp loop-device execution test for Debian install-to-disk v1 (plain + LUKS2 argon2id).
+          sudo python3 -I -m unittest discover -s tests -p 'test_disk_installer_loop.py' -v
 
   iso:
     needs: checks
