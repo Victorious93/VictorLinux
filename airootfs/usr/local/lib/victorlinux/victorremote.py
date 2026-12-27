@@ -694,16 +694,18 @@ def privileged_mount(rid, root=None, runner=None, owner="victor"):
     except (KeyError, ImportError):
         uid, gid = None, None
     argv, _stdin, files = build_mount(e, secrets, mp, rd, uid=uid, gid=gid)
-    _write_files(files)
     tool = find_tool(argv[2] == "cifs" and "mount.cifs" or "mount.nfs")
     if not tool:
-        return 1, "Unavailable: mount helper missing."
-    r = (runner or _run)(argv, None)
-    for p in files:
-        try:
-            os.unlink(p)                               # the credentials file is needed only during the mount call
-        except OSError:
-            pass
+        return 1, "Unavailable: mount helper missing."   # checked first, so no credentials file is written
+    _write_files(files)
+    try:
+        r = (runner or _run)(argv, None)
+    finally:
+        for p in files:
+            try:
+                os.unlink(p)                           # the credentials file is needed only during the mount call
+            except OSError:
+                pass
     return r.returncode, redact((r.stderr or r.stdout or "").strip(),
                                 extra=[v for v in secrets.values() if isinstance(v, str)])
 

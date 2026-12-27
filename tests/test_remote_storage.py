@@ -234,9 +234,11 @@ def test_missing_tool_degrades_gracefully(root, monkeypatch):
     assert vr.status()["remotes"][0]["state"] == "unavailable"
 
 
-def test_privileged_mount_uses_credentials_file_and_removes_it(root):
+def test_privileged_mount_uses_credentials_file_and_removes_it(root, monkeypatch):
     enable()
     add_smb()
+    # CI runners may not ship mount.cifs; the helper check must not depend on the host.
+    monkeypatch.setattr(vr, "find_tool", lambda name: "/usr/sbin/" + name)
     calls = []
 
     def fake(argv, stdin=None, timeout=60):
@@ -248,6 +250,29 @@ def test_privileged_mount_uses_credentials_file_and_removes_it(root):
     rc, out = vr.privileged_mount("home-nas", runner=fake)
     assert rc == 32 and PW not in out and "[hidden]" in out
     assert PW not in " ".join(calls[0][0]) and calls[0][1] is None
+    assert not os.path.exists(os.path.join(vr.config_dir(), "runtime", "home-nas.cifs"))
+
+
+def test_privileged_mount_without_helper_writes_no_credentials_file(root, monkeypatch):
+    enable()
+    add_smb()
+    monkeypatch.setattr(vr, "find_tool", lambda name: None)
+    calls = []
+    rc, out = vr.privileged_mount("home-nas", runner=lambda *a, **k: calls.append(a))
+    assert rc == 1 and "mount helper missing" in out and calls == []
+    assert not os.path.exists(os.path.join(vr.config_dir(), "runtime", "home-nas.cifs"))
+
+
+def test_privileged_mount_removes_credentials_file_when_runner_raises(root, monkeypatch):
+    enable()
+    add_smb()
+    monkeypatch.setattr(vr, "find_tool", lambda name: "/usr/sbin/" + name)
+
+    def boom(argv, stdin=None, timeout=60):
+        raise RuntimeError("runner failed")
+
+    with pytest.raises(RuntimeError):
+        vr.privileged_mount("home-nas", runner=boom)
     assert not os.path.exists(os.path.join(vr.config_dir(), "runtime", "home-nas.cifs"))
 
 
