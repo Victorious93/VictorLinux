@@ -1400,7 +1400,7 @@ class App:
             return 200, self.mesh_status()
         if act == "join":
             try:
-                url = vm.normalize_url(str(b.get("url", "")))
+                url = vm.join_url(str(b.get("service", "headscale")), str(b.get("url", "")))
                 name = vm.valid_hostname(str(b.get("name", "")))
                 key = vm.valid_authkey(str(b.get("key", "")))
             except vm.MeshError as e:
