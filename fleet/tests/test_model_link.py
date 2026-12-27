@@ -574,5 +574,28 @@ class ModelLinkTest(unittest.TestCase):
         self.assertNotIn("background:white", html.lower())
 
 
+class ConcurrencyGateGraceTest(unittest.TestCase):
+    """The gateway releases a slot after the response has been sent, so a phone's next request can arrive first."""
+
+    def test_a_slot_released_within_the_grace_wait_is_taken(self):
+        gate = modellink.ConcurrencyGate()
+        self.assertTrue(gate.acquire("k", 1))
+        timer = threading.Timer(0.1, gate.release, args=("k",))
+        timer.start()
+        try:
+            self.assertTrue(gate.acquire("k", 1, wait=2.0))
+        finally:
+            timer.join()
+        self.assertEqual(gate.count("k"), 1)
+
+    def test_a_full_gate_still_refuses_and_never_exceeds_the_limit(self):
+        gate = modellink.ConcurrencyGate()
+        self.assertTrue(gate.acquire("k", 1))
+        self.assertFalse(gate.acquire("k", 1))                  # no wait: refused at once, as before
+        self.assertFalse(gate.acquire("k", 1, wait=0.2))        # nothing released within the wait
+        self.assertTrue(gate.acquire("other", 1))               # other phones are unaffected
+        self.assertEqual((gate.count("k"), gate.count("other")), (1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

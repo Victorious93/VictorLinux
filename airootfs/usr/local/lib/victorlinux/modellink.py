@@ -334,16 +334,25 @@ class ConcurrencyGate:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.freed = threading.Condition(self.lock)
         self.active = {}
 
-    def acquire(self, kid, limit):
+    def acquire(self, kid, limit, wait=0.0):
+        """Take a slot. With `wait`, a full gate waits that many seconds for a slot to be released before refusing.
+
+        The gateway releases a slot in the request handler's `finally`, after the response has reached the phone, so a
+        phone that sends its next request at once can arrive before that release. A short wait keeps that sequential
+        phone from a spurious 429 without ever letting more than `limit` requests run at the same time."""
         if not limit:
             return True
+        deadline = time.monotonic() + max(0.0, wait)
         with self.lock:
-            n = self.active.get(kid, 0)
-            if n >= limit:
-                return False
-            self.active[kid] = n + 1
+            while self.active.get(kid, 0) >= limit:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self.freed.wait(left)
+            self.active[kid] = self.active.get(kid, 0) + 1
             return True
 
     def release(self, kid):
@@ -353,6 +362,7 @@ class ConcurrencyGate:
                 self.active.pop(kid, None)
             else:
                 self.active[kid] = n
+            self.freed.notify_all()
 
     def count(self, kid):
         with self.lock:

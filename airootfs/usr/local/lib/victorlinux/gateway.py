@@ -36,6 +36,8 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
 
 
 SWAP_WAIT_S = 180            # hold API requests this long while the Control Center switches models
+# A phone's next request can arrive before the previous request's slot is released (after its response was sent).
+LINK_SLOT_GRACE_S = 0.5
 
 
 def swap_state():
@@ -386,7 +388,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return False
         conc = pol.get("max_concurrent")
         if conc:
-            if not State.concurrency.acquire(kid, conc):
+            if not State.concurrency.acquire(kid, conc, wait=LINK_SLOT_GRACE_S):
                 self._json(429, {"error": {"message": "This device already has the maximum number of inference requests in flight.",
                                            "type": "concurrency_limit", "code": "concurrency_limit"}},
                            {"Retry-After": "1"})
