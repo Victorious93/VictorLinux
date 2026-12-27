@@ -6,7 +6,7 @@ threads are on automatic (0). Disable with: victor-ctl llama config --set autotu
 """
 import os
 from ..common import VictorError, LLAMA_BENCH, data_path, settings_file, run
-from .. import autotune, hw, llama
+from .. import autotune, hw, llama, remotestore
 
 NAME = "tune"
 
@@ -36,6 +36,9 @@ def handle(a):
         raise VictorError("Select a model first.")
     if llama.is_running():
         raise VictorError("Stop the inference service before benchmarking (two copies would not fit).")
+    why = remotestore.inference_refusal(mp)
+    if why:                         # remote storage: files only, never inference (a benchmark loads the model too)
+        raise VictorError(why)
     backend = hw.select_backend(c["backend"], hw.llama_devices()["devices"], None)
     threads = autotune.thread_options(hw.physical_cores(), os.cpu_count())
     layers = [999] if backend["accelerated"] else [0]

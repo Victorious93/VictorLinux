@@ -249,6 +249,33 @@ class NoInference(Base):
         self.assertIn("files only", str(cm.exception))
 
 
+    def _linked_cfg(self, mod):
+        mdir = os.path.join(self.data, "models"); os.makedirs(mdir, exist_ok=True)
+        os.symlink(self.remote_model(), os.path.join(mdir, "remote.gguf"))
+        return dict(mod.llama.load_config(), model="remote.gguf")
+
+    def test_bench_refuses_model_linked_to_remote(self):
+        from victorlib import bench
+        cfg = self._linked_cfg(bench)
+        with mock.patch.object(bench.llama, "load_config", lambda: cfg), \
+             mock.patch.object(bench.llama, "is_running", lambda: False), \
+             mock.patch("victorlib.bench.data_path", lambda *a: os.path.join(self.data, *a)), \
+             mock.patch.object(bench, "run", lambda *a, **k: self.fail("llama-bench must not run on remote storage")):
+            with self.assertRaises(VictorError) as cm:
+                bench.run_bench()
+        self.assertIn("files only", str(cm.exception))
+
+    def test_tune_refuses_model_linked_to_remote(self):
+        from victorlib.ctl_ext import tune
+        cfg = self._linked_cfg(tune)
+        with mock.patch.object(tune.llama, "load_config", lambda: cfg), \
+             mock.patch.object(tune.llama, "is_running", lambda: False), \
+             mock.patch.object(tune, "data_path", lambda *a: os.path.join(self.data, *a)), \
+             mock.patch.object(tune, "run", lambda *a, **k: self.fail("llama-bench must not run on remote storage")):
+            with self.assertRaises(VictorError) as cm:
+                tune.handle(types.SimpleNamespace(cmd="run"))
+        self.assertIn("files only", str(cm.exception))
+
 class Wiring(unittest.TestCase):
     def test_shared_module_installed_by_build(self):
         s = open(os.path.join(HERE, "..", "build.sh")).read()
