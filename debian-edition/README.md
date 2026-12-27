@@ -36,6 +36,8 @@ No telemetry, no cloud inference and no online fallback exist in the image; no s
 
 The optional `--installer-preview` build includes Debian Installer's live installation mode. It is **VM-only** until permanent boot, security and hardware tests pass. The default portable build is unchanged. See [INSTALL_PREVIEW.md](docs/INSTALL_PREVIEW.md).
 
+VictorLinux's own files ship as packages (`victorlinux-core`, and `victorlinux-installed` in preview builds) so an installed PC can later be updated in place with a newer build's `.deb`. See [UPDATES.md](docs/UPDATES.md).
+
 ## Quick start
 
 ```sh

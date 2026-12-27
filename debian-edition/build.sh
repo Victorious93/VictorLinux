@@ -112,6 +112,20 @@ if [ -n "${EXTRA_CA_BUNDLE:-}" ]; then
 fi
 # generated-file hygiene: executable bits + syntax checks before spending an hour building
 "$HERE/scripts/check-sources.sh" config
+# VictorLinux's own files go into the image as packages (victorlinux-core, plus victorlinux-installed for the installer
+# preview) so an installed PC can later be updated in place with a newer .deb. live-build installs config/packages.chroot
+# before copying the include tree and before the hooks. Version: commit time + commit, so newer commits sort higher.
+if [ -z "${VICTOR_PKG_VERSION:-}" ]; then
+  ct="$(git -c safe.directory='*' -C "$HERE/.." log -1 --format=%ct HEAD 2>/dev/null || date -u +%s)"
+  sha="$(git -c safe.directory='*' -C "$HERE/.." rev-parse --short=10 HEAD 2>/dev/null || echo unknown)"
+  VICTOR_PKG_VERSION="0.1~$(date -u -d "@$ct" +%Y%m%d%H%M%S)+g$sha"
+fi
+pkg_args=(--version "$VICTOR_PKG_VERSION")
+[ "$INSTALLER" = live ] && pkg_args+=(--preview)
+[ "${VICTOR_RUSTDESKV:-1}" = "0" ] && pkg_args+=(--no-rustdeskv)
+install -d config/packages.chroot "$OUT/packages"; rm -f "$OUT"/packages/victorlinux-*.deb
+python3 -I "$HERE/scripts/victor-pkg.py" config/includes.chroot_after_packages config/packages.chroot "${pkg_args[@]}"
+cp -f config/packages.chroot/victorlinux-*.deb "$OUT/packages/"
 
 log="$OUT/build-$(date -u +%Y%m%dT%H%M%SZ).log"
 echo "build log: $log"

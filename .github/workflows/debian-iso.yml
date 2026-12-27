@@ -98,6 +98,7 @@ jobs:
             out/debian/*.sha256
             out/debian/*.manifest.json
             out/debian/build-*.log
+            out/debian/packages/*.deb
           retention-days: 14
           if-no-files-found: error
 

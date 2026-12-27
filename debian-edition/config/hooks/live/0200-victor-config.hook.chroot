@@ -77,6 +77,12 @@ chmod 0755 /usr/local/bin/victor-* /usr/local/lib/victorlinux/* 2>/dev/null || t
 chmod 0750 /usr/local/lib/victorlinux/victor-priv
 # root-only console tool: not in sudoers, so nothing running as the owner can call it (F-10/F-13)
 chmod 0700 /usr/local/lib/victorlinux/victor-owner-setup
+# VictorLinux's own files come from victorlinux-core (built by scripts/victor-pkg.py) so installed PCs can update in place.
+# The modes above must match what that package ships, or dpkg sees a local change and the next upgrade resets it.
+dpkg-query -W -f='${Status}\n' victorlinux-core | grep -qx 'install ok installed' || { echo "victorlinux-core is not installed" >&2; exit 1; }
+if [ -f /usr/share/victorlinux/installer-preview ]; then
+  dpkg-query -W -f='${Status}\n' victorlinux-installed | grep -qx 'install ok installed' || { echo "victorlinux-installed is not installed" >&2; exit 1; }
+fi
 
 # --- bounded logs (flash-friendly): journald in RAM, capped
 # directories created here, never assumed: git does not track empty dirs, so a clean checkout lacks them
