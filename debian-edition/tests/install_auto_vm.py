@@ -229,18 +229,41 @@ def install(iso, work, firmware, password):
     t0 = time.time()
     with open(work / "install.qemu.err", "w") as err:
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err)
-        try:
-            code = p.wait(INSTALL_TIMEOUT)
-        except subprocess.TimeoutExpired:
+        stalled = watch_install(p, syslog)
+        if stalled:
             p.kill()
             p.wait()
             print_syslog_tail(syslog)
-            rec("unattended install finished and powered off", False, f"timed out after {INSTALL_TIMEOUT}s")
+            rec("unattended install finished and powered off", False, stalled)
             return None
+        code = p.returncode
     if code != 0:
         print_syslog_tail(syslog)
     rec("unattended install finished and powered off", code == 0, f"exit {code} after {time.time() - t0:.0f}s")
     return disk if code == 0 else None
+
+
+STALL_SECONDS = 15 * 60
+
+
+def watch_install(p, syslog, clock=time.monotonic, sleep=time.sleep):
+    """Wait for the installer VM to exit. Return None when it did, or why it was stopped: a failed preseed command
+    (the installer then waits on an error dialog), no new installer log for STALL_SECONDS, or INSTALL_TIMEOUT."""
+    start = last_change = clock()
+    last_size = -1
+    while p.poll() is None:
+        now = clock()
+        size = syslog.stat().st_size if syslog.exists() else 0
+        if size != last_size:
+            last_size, last_change = size, now
+        if size and b"preseed/command_failed" in syslog.read_bytes()[-65536:]:
+            return "a preseed command failed (preseed/command_failed); see the installer syslog above"
+        if now - last_change > STALL_SECONDS:
+            return f"the installer log did not change for {STALL_SECONDS}s; it is waiting at a prompt"
+        if now - start > INSTALL_TIMEOUT:
+            return f"timed out after {INSTALL_TIMEOUT}s"
+        sleep(10)
+    return None
 
 
 def print_syslog_tail(path, lines=120):
@@ -249,7 +272,8 @@ def print_syslog_tail(path, lines=120):
         print("no installer syslog was captured", flush=True)
         return
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", path.read_text(errors="replace"))
-    kept = [l for l in text.splitlines() if "password" not in l.lower() and "$6$" not in l]
+    # Keep error messages that mention passwords (they explain failures); drop only lines that could carry a value.
+    kept = [l for l in text.splitlines() if "$6$" not in l and "user-password" not in l and "passwd/root-password" not in l]
     print("---- installer syslog (last %d lines) ----" % lines, flush=True)
     print("\n".join(kept[-lines:]), flush=True)
     print("---- end installer syslog ----", flush=True)

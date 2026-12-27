@@ -81,5 +81,43 @@ class PreseedTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(d, "out")))
 
 
+class FakeProc:
+    def __init__(self, exits_after):
+        self.calls, self.exits_after, self.returncode = 0, exits_after, None
+
+    def poll(self):
+        self.calls += 1
+        if self.exits_after is not None and self.calls > self.exits_after:
+            self.returncode = 0
+        return self.returncode
+
+
+class WatchInstallTests(unittest.TestCase):
+    def run_watch(self, proc, log_lines, grow=True):
+        with tempfile.TemporaryDirectory() as d:
+            log = pathlib.Path(d) / "syslog"
+            t = {"now": 0.0}
+            lines = iter(log_lines)
+
+            def sleep(n):
+                t["now"] += n
+                nxt = next(lines, None)
+                if nxt is not None:
+                    with open(log, "a") as f:
+                        f.write(nxt + "\n")
+            return A.watch_install(proc, log, clock=lambda: t["now"], sleep=sleep)
+
+    def test_a_clean_exit_returns_none(self):
+        self.assertIsNone(self.run_watch(FakeProc(3), ["a", "b", "c"]))
+
+    def test_a_failed_preseed_command_stops_the_wait_at_once(self):
+        why = self.run_watch(FakeProc(None), ["ok", "debconf: --> INPUT critical preseed/command_failed", "GO"])
+        self.assertIn("preseed command failed", why)
+
+    def test_an_installer_log_that_stops_changing_is_a_stall(self):
+        why = self.run_watch(FakeProc(None), ["one line"])
+        self.assertIn("did not change", why)
+
+
 if __name__ == "__main__":
     unittest.main()
