@@ -22,12 +22,16 @@ class Model:
 
     def __init__(self):
         self.calls = 0
+        self.down = False  # a model server that is unreachable: available() and complete() both refuse
 
     def available(self):
-        pass
+        if self.down:
+            raise lw.local_inference.InferenceError("unavailable", "model server is down")
 
     def complete(self, prompt, max_tokens, seconds, cancelled):
         self.calls += 1
+        if self.down:
+            raise lw.local_inference.InferenceError("unavailable", "model server is down")
         return lw.local_inference.InferenceResult("ok", "stop", self.model)
 
 
@@ -200,6 +204,48 @@ class MixedLinuxFleet(Base):
         # One execution per job: each worker's model ran exactly once, so nothing was replayed or run on the other worker.
         self.assertEqual(self.workers["large"].model.calls, 1)
         self.assertEqual(self.workers["small"].model.calls, 1)
+
+    def test_model_server_down_on_one_worker_moves_placement_and_a_failed_run_is_not_replayed(self):
+        small, large = (self.workers[n].device for n in ("small", "large"))
+        now = [1000.0]
+        with patch.object(lw.time, "monotonic", lambda: now[0]):
+            self.cycle("large")  # arms the idle model re-check for this worker
+            self.workers["large"].model.down = True
+            now[0] += lw.MODEL_RECHECK_SECONDS
+            self.cycle("large")  # the re-check sees the server down and announces it with a fresh hello
+            self.cycle("large")
+        self.assertFalse(self.workers["large"].inference_ready)
+        # The 7 GiB worker is idle but announced no inference: a job both could hold goes to the 3 GiB worker.
+        fits = self.submit(1)
+        self.tick()
+        self.assertEqual(self.device_of(fits), small)
+        for _ in range(5):
+            self.cycle("small")
+        self.assertEqual(self.job(fits, "run")["state"], "succeeded")
+        # A job only the large worker could hold stays queued with no attempt, instead of being sent to a dead model.
+        big = self.submit(6)
+        self.tick()
+        self.assertEqual(self.job(big, "run")["state"], "queued")
+        self.assertIsNone(self.device_of(big))
+        self.assertEqual(self.workers["large"].model.calls, 0)
+
+    def test_model_failing_mid_job_fails_the_job_once_and_is_not_moved_to_the_other_worker(self):
+        job = self.submit(1)
+        self.tick()
+        holder = next(n for n, w in self.workers.items() if w.device == self.device_of(job))
+        other = "small" if holder == "large" else "large"
+        self.workers[holder].model.down = True  # the model dies after the assignment
+        for _ in range(6):
+            self.cycle(holder)
+            self.cycle(other)
+            self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("executor_unavailable", row["result_json"] or row["error_json"] or "")
+        rows = self.svc.store.q("SELECT device_id FROM attempts WHERE job_id=?", (f"{job}.run",))
+        self.assertEqual([r["device_id"] for r in rows], [self.workers[holder].device])  # one attempt, never replayed
+        self.assertEqual(self.workers[holder].model.calls, 1)
+        self.assertEqual(self.workers[other].model.calls, 0)
 
 
 if __name__ == "__main__":
