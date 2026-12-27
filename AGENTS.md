@@ -59,6 +59,8 @@ Keep this section current: check off or remove items when they ship, and add new
 Running dated log. Newest at top. Add an entry every time a feature ships, new code lands, or a PR merges.
 
 - 2026-12-27 — Victorious: Setup Buddy (PR #250, open) adds a toggleable, default-off, loopback-only offline setup panel to the Arch Control Center for setting up VictorLinux itself: PC and hardware checks, GPU driver with Vulkan and ROCm (a failed ROCm check is a WARNING when Vulkan and the model test pass), llama.cpp runtime, local model choice, and self-test, with PASS/WARNING/FAIL and confirmation before any model import or download. Open follow-up: port Setup Buddy to the Debian Tk Control Center. Not verified on real hardware.
+- 2026-12-27 — Claude (hourly fleet build): Test-only: active-plan quota with two real Linux workers. Finding for the owner: finished plans keep their `max_active_plans` slot until cancelled (see `docs/VICTORLINUX_REMAINING_WORK.md`, mixed-fleet item). Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. Carried from open PR #256, which wrote this into the former NOTES.md.
+
 - 2026-12-27 — Victorious: merged the earlier separate agent files (Claude tasks, ChatGPT tasks, and the shared handoff log) into this single AGENTS.md. The earlier handoff notes are kept below.
 
 ### Earlier handoff notes (from the former shared handoff log)
