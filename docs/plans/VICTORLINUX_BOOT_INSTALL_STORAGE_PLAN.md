@@ -1,6 +1,6 @@
-# Plan: phone boot drive, install-to-disk, and phone boost
+# Plan: phone boot drive, USB writer, install-to-disk, phone boost, and remote storage
 
-**Status: plan only.** Nothing in this document is implemented. No installer, gadget, disk or flashing code is added by this change. Implementation waits for the owner's approval of the approach.
+**Status: plan only.** Nothing in this document is implemented. No installer, gadget, USB-writer, disk or flashing code is added by this change. Implementation waits for the owner's approval of the approach.
 
 Labels: **[Certain]** = read in the current code or documents named here. **[Likely]** = follows from that evidence but has not been tried on hardware. **[Guessing]** = plausible, not confirmed.
 
@@ -19,6 +19,9 @@ Reviewed on `origin/main` at `9a8eb9c` (2026-12-27). [Certain]
 | Installer CI | Open PR #243 (`claude/auto-install-vm`) adds an unattended QEMU install test of the installer preview for BIOS and UEFI, and fixes the owner account it found broken. Not merged at review time. | PR #243 |
 | Permanent-install roadmap | "Make Debian permanent installation the first supported installed-OS path." Gates: blank-disk install in QEMU for UEFI and BIOS, preservation of another OS, encryption, cancellation, wrong-disk refusal, reboot without USB. "Do not replace the owner's Ubuntu installation until release gates are satisfied." | `docs/VICTORLINUX_REMAINING_WORK.md`, `docs/pc-node.md` |
 | ISO boot modes | Arch ISO: `bootmodes=("bios.syslinux" "uefi.systemd-boot")`. Debian ISO: `--binary-images iso-hybrid --bootloaders "grub-efi,syslinux"`. Both are hybrid ISOs. Secure Boot is not supported. | `profiledef.sh.jinja2`, `debian-edition/build.sh`, `docs/BOOT_CHECKLIST.md`, `docs/security.md` |
+| USB writer | Arch: `scripts/make-usb.sh` has `list`, `plan`, `write`, `verify` and `update`. Default `raw` layout writes the hybrid ISO plus `VICTORDATA`; optional `ventoy` layout. `write` refuses non-USB transports (internal disk?) unless in loop-device test mode, and refuses the system, workspace and live-boot disks and mounted devices. `update` rewrites only the OS image area and keeps `VICTORDATA` in place. Debian: `debian-edition/scripts/provision-usb.py` uses Ventoy, confirms with `ERASE <model>:<serial>:<bytes>`, and has `--allow-non-usb` as an explicit override. | `scripts/make-usb.sh`, `docs/usb.md`, `debian-edition/scripts/provision-usb.py`, `debian-edition/docs/USB.md` |
+| Persistence | Only application data on `VICTORDATA` (or a chosen ext4/btrfs/xfs drive) persists. There is no live-boot overlay persistence, and Ventoy's persistence plugin is not used. Opt-in LUKS2 `VICTORDATA` exists. | `debian-edition/docs/PERSISTENCE.md`, `docs/usb.md`, `docs/encrypted-victordata.md` |
+| Network / remote storage | No rclone, SSHFS, SMB/CIFS, WebDAV or S3 support was found. `nfs-utils` is in the Arch package list, but no VictorLinux feature mounts network shares. The offline proof counts non-loopback destinations. "No telemetry, no auto-update, no cloud fallback." | `packages.x86_64.jinja2`, `docs/offline-proof.md`, `docs/security.md`, `README.md` |
 | Phone features | Model Link (paired phones use the PC's models), Victorious Mesh (standard tailscale to your own Headscale, off by default), phone mirroring (scrcpy/adb), phone as keyboard/mouse (USB HID needs root on the phone; Bluetooth and Wi-Fi off by default), phone microphone (`victor-mic`), Continuity grants (default-deny, scoped by peer, direction, capability, expiry), Fleet coordinator and Linux worker, RustDeskV, Wi-Fi hotspot (isolated, no internet sharing). | `docs/model-link.md`, `docs/victorious-mesh.md`, `docs/phone-mirroring.md`, `docs/phone-as-keyboard.md`, `docs/phone-microphone.md`, `fleet/victorfleet/continuity.py`, `fleet/docs/LINUX_WORKER.md`, `docs/rustdeskv.md`, `docs/wifi-hotspot.md` |
 
 VictorModem and VictorCam are **not mentioned anywhere in this repository**. [Certain] Any tie-in depends on those apps' own repos and protocols, which were not reviewed for this plan.
@@ -199,12 +202,112 @@ Note: `v4l2loopback` does not appear in `packages.x86_64.jinja2` or the Debian p
 
 ---
 
+## 4. Write VictorLinux to any USB flash drive or external media
+
+This generalizes item 1: the phone is one way to present the same hybrid ISO; a USB stick, USB SSD/HDD or SD card (through a USB reader) is another. The goal is one safe writer for bootable live media with optional persistence, on any removable or external drive the owner picks.
+
+### Options compared
+
+| Option | How it works | Pros | Cons | Verdict |
+|---|---|---|---|---|
+| Raw hybrid ISO (`dd`-style) | Write the ISO bytes to the start of the drive; the hybrid partition table makes it bootable in BIOS and UEFI. | Same layout the storage tests and QEMU boots used; simple; read-only OS area. | One OS per drive; the whole drive is rewritten unless the writer preserves later partitions. | Base layout. [Certain] it is the default in `make-usb.sh`. |
+| Ventoy-style multi-ISO | Install Ventoy once; copy ISO files onto an exFAT partition; Ventoy's menu boots them. | Several ISOs on one drive; updates are file copies. | Ventoy UEFI did **not** boot this Arch ISO in the emulator; Ventoy is GPLv3 (used unmodified as a separate tool); extra boot layer. | Keep as an option, not the default. [Certain] from `scripts/make-usb.sh` comments and `README.md`. |
+| Existing `make-usb.sh` planner | Computes the layout from measured size and sector sizes, validates before erasing, adds `VICTORDATA`, supports GPT beyond 2 TiB, `update` keeps data. | Already built and loop-tested, with serial confirmation and refusals. | Refuses non-USB transports, so some external drives (for example Thunderbolt/NVMe enclosures that report `nvme` or `sata`) would be refused. [Likely] | **Reuse it.** [Certain] it exists and is tested on loop devices. |
+| Debian `provision-usb.py` | Ventoy + `VICTORDATA` for the Debian edition. | Existing Debian workflow. | Ventoy-based; not re-tested for multi-TB. | Keep for Debian; align its checks with the Arch writer over time. [Certain] |
+
+### Approach
+
+1. Keep `make-usb.sh` as the engine. Do not add a second writer.
+2. Add a clear "external media" path: allow USB sticks, USB SSDs/HDDs and SD readers, and let the owner explicitly include an external drive whose transport is not reported as `usb`, with an extra warning and the same serial confirmation. Internal disks stay refused.
+3. Offer a guided front end (CLI first, later a Control Center Storage tab action) that always runs `plan` and shows the preview before `write`.
+4. Persistence: keep the current model, `VICTORDATA` or a chosen drive for settings, chats and models. Do not add live overlay persistence unless the owner asks; it changes how the OS itself is stored and is not used today. [Certain] overlay persistence is not used.
+5. Phone-hosted boot (item 1) stays read-only and uses a separate writable drive for persistence.
+
+### What it needs
+
+- Root on the machine doing the write; `parted`/`sgdisk`, `e2fsprogs`, `dosfstools`, `cryptsetup` for optional LUKS2. [Certain] these are in the Arch package list or already used by `make-usb.sh`.
+- Ventoy only for the optional Ventoy layout (pinned and checksum-verified).
+
+### Destructive steps and safeguards
+
+Writing boot media **erases the whole target drive**.
+
+- Dry-run preview: `plan` prints the target identity, layout, data size and minimum before anything is written. [Certain] today.
+- Refuse internal disks, the disk the running system booted from, the workspace disk, the live medium, and mounted devices. [Certain] today for `make-usb.sh`.
+- Never pick a target by size. No default target.
+- Typed confirmation with the serial (`--confirm-serial`), and re-read the identity right before writing. [Certain] today.
+- Separate confirmation for LUKS2 (`ENCRYPT /dev/sdX`). [Certain] today.
+- Read-back verification of the written ISO. [Certain] `verify` exists.
+- Backup warning: everything on the target is lost.
+- Testing only on loop devices and in QEMU (UEFI and BIOS), as the existing storage tests do. Physical sticks only with the owner's approval.
+
+### Effort
+
+**S–M.** Most of the writer exists. The work is the external-media allowance, a guided preview, and aligning Debian checks. Real-stick and firmware testing is still open.
+
+### Open questions
+
+- Should external drives that do not report `usb` transport be allowed with an extra confirmation? (Recommend yes, opt-in.)
+- Is multi-ISO Ventoy needed, given its UEFI problem with the Arch ISO?
+
+---
+
+## 5. Optional remote or network storage when installed
+
+### Approach
+
+When VictorLinux is installed (especially as the main OS), let the owner attach network storage as extra **destinations** in the existing multi-drive storage model and Storage tab: a NAS share, a drive on another PC, or a cloud storage account the owner chooses.
+
+| Protocol | Tool | Fits |
+|---|---|---|
+| SMB/CIFS | kernel `cifs` mount | Windows shares and most NAS boxes |
+| NFS | `nfs-utils` (already in the Arch list) | Linux NAS / servers |
+| SSHFS (SFTP) | `sshfs` over SSH | Another Linux machine, key-based |
+| WebDAV | `davfs2` or rclone | Nextcloud-style servers the owner runs |
+| S3-compatible | rclone | Object storage the owner chooses |
+| Many clouds | rclone | Only accounts the owner configures |
+
+None of rclone, sshfs, cifs-utils, smbclient or davfs2 is in the package lists today. [Certain] Adding them is a packaging choice; they must not pull anything at runtime.
+
+### Rules
+
+- **Strictly opt-in.** Nothing is mounted or contacted until the owner adds a remote. No discovery scans.
+- **Not a dependency.** Local AI, boot and local storage work with no remote configured or reachable. A missing remote shows as "unavailable", never blocks boot.
+- **No automatic downloads.** VictorLinux never syncs or downloads from a remote by itself; copies happen only when the owner starts them.
+- **No cloud fallback.** Remotes are user-chosen file storage only. They are never used to run inference, fetch models automatically, or replace the local model. Model files on a remote may be read in place only if the owner selects that remote as a model library, and inference still runs on the PC. [Likely] this keeps the existing rule intact.
+- **Credentials** (passwords, keys, tokens, rclone config) live in a local store on the state drive with mode 0600, or are entered at mount time. They are never logged, never shown in diagnostics, and never put on a command line. Prefer SSH keys over passwords.
+- **No telemetry.** Remote traffic will appear in the offline proof's destination counts, which is expected and should be labelled as owner-configured.
+- Tie into `victor-storage`: a remote appears as a volume with a "network" type, can be chosen as a destination for models, documents, downloads, outputs or backups, and is not allowed for application state at first (network filesystems may not give reliable locking or permissions). [Likely]
+- Encrypted backups (`docs/storage-health-backups.md`) can target a remote backup folder, still encrypted locally before upload.
+
+### Safeguards
+
+- Show the remote address and share before connecting; confirm before saving credentials.
+- Mount read-only by default for model libraries; writable only when chosen.
+- Unmount cleanly; handle disconnects without hanging the desktop.
+- Removing a remote deletes its saved credentials.
+- Test with local fake servers (for example a local Samba/NFS/SFTP container or loopback server), never a real account in CI.
+
+### Effort
+
+**M** for SMB/NFS/SSHFS destinations in the Arch Storage tab. **L** if rclone cloud backends, the Debian edition, and offline caching are included.
+
+### Open questions
+
+- Which protocols first? (Recommend SMB and NFS for a home NAS, then SSHFS.)
+- Should cloud providers be included at all, or only self-hosted/NAS remotes?
+- May a remote hold model files, or only documents and backups?
+
+---
+
 ## Suggested order
 
 1. Phone boot drive: docs + device probe results from Flash's capability check; real boot tests per phone.
-2. Install-to-disk: finish the Debian installer preview gates in QEMU, then add the safety wrapper.
-3. Phone boost: panel over existing features, then compute offload and webcam.
+2. USB writer: extend `make-usb.sh` for external media with the same safeguards.
+3. Install-to-disk: finish the Debian installer preview gates in QEMU, then add the safety wrapper.
+4. Phone boost: panel over existing features, then compute offload and webcam.
+5. Remote storage: opt-in SMB/NFS/SSHFS destinations, after the installed-OS path is stable.
 
 ## Not verified
 
-No phone-hosted boot, no installation to a real disk, and no phone boost has been run on real hardware for this plan. [Certain]
+No phone-hosted boot, no write to a physical USB drive, no installation to a real disk, no phone boost, and no remote storage mount has been run on real hardware for this plan. [Certain]
