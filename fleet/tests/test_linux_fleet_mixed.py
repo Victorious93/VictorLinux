@@ -209,7 +209,10 @@ class MixedLinuxFleet(Base):
         small, large = (self.workers[n].device for n in ("small", "large"))
         now = [1000.0]
         with patch.object(lw.time, "monotonic", lambda: now[0]):
-            self.cycle("large")  # arms the idle model re-check for this worker
+            # The worker armed its re-check from the real clock in setUp, so arm it against the fake clock here:
+            # otherwise the test only passes on a machine whose monotonic clock happens to be small.
+            self.workers["large"].next_model_check = now[0] + lw.MODEL_RECHECK_SECONDS
+            self.cycle("large")  # a normal cycle before the re-check is due: nothing changes
             self.workers["large"].model.down = True
             now[0] += lw.MODEL_RECHECK_SECONDS
             self.cycle("large")  # the re-check sees the server down and announces it with a fresh hello
