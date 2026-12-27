@@ -62,6 +62,8 @@ Running dated log. Newest at top. Add an entry every time a feature ships, new c
 
 - 2026-12-27 — Victorious: prepared scheduler recovery fix, with normal regression tests and explicit CI; merge pending green checks.
 
+- 2026-12-27 — Claude (hourly fleet build): Test-only: active-plan quota with two real Linux workers. Finding for the owner: finished plans keep their `max_active_plans` slot until cancelled (see `docs/VICTORLINUX_REMAINING_WORK.md`, mixed-fleet item). Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. Carried from open PR #256, which wrote this into the former NOTES.md.
+
 - 2026-12-27 — Victorious: merged the earlier separate agent files (Claude tasks, ChatGPT tasks, and the shared handoff log) into this single AGENTS.md. The earlier handoff notes are kept below.
 
 ### Earlier handoff notes (from the former shared handoff log)
