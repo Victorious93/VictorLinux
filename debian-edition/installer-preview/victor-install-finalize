@@ -10,6 +10,16 @@ awk '$1 !~ /^#/ && $2 == "/" && $3 != "overlay" && $3 != "tmpfs" {ok=1} END {exi
 [ "$(id -u victor)" = 1000 ] || die "expected owner victor (UID 1000)"
 getent shadow victor | awk -F: '$2 ~ /^\$/ && length($2)>20 {ok=1} END {exit !ok}' || die "owner password was not configured"
 id -nG victor | tr ' ' '\n' | grep -qx sudo || die "installer did not grant password-gated owner sudo"
+# The installer replaced the image's placeholder account (finish-install.d/05victor-owner); give the owner back the
+# image's device and tool groups (audio, video, plugdev, wireshark, victor-admin ...). Never sudo from this list.
+groups_file=/var/lib/victorlinux-installer/image-groups
+if [ -f "$groups_file" ] && [ ! -L "$groups_file" ]; then
+    for g in $(cat "$groups_file"); do
+        case "$g" in sudo|root|adm|shadow) continue ;; esac
+        getent group "$g" >/dev/null && usermod -aG "$g" victor
+    done
+    rm -rf /var/lib/victorlinux-installer
+fi
 # The live image is never updated by this script. Remove live login and restore
 # policy on the installed target; keep remote services opt-in.
 rm -f /etc/lightdm/lightdm.conf.d/50-victorlinux.conf
@@ -20,6 +30,14 @@ autologin-user=
 autologin-user-timeout=0
 user-session=xfce
 CONF
+# These live-only units ship as real files in /etc/systemd/system, where `systemctl mask` cannot put its /dev/null link
+# ("File ... already exists"). Disable and remove the live copy on the installed target, then mask.
+for unit in victor-owner-console.service victor-access.service; do
+    if [ -f "/etc/systemd/system/$unit" ] && [ ! -L "/etc/systemd/system/$unit" ]; then
+        systemctl --root=/ disable "$unit" 2>/dev/null || true
+        rm -f "/etc/systemd/system/$unit"
+    fi
+done
 systemctl --root=/ mask victor-owner-console.service victor-access.service
 systemctl --root=/ disable ssh.service ssh.socket tailscaled.service victor-input.service 2>/dev/null || true
 # Installed owners use standard Debian security update tools, not live RAM-only policy.

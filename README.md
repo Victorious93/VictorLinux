@@ -59,6 +59,16 @@ See [PC node setup and installed-system roadmap](docs/pc-node.md). The `victor-n
 | **Victorious Mesh** | Optional: join your own Headscale with standard tailscale (off by default) from the Control Center or `victor-mesh` on headless and Pi builds. Exit node, Wake-on-LAN, Taildrop, SSH over the mesh only, and a read-only file share on port 8090 that the [Victorious Mesh](https://github.com/Victorious93/victorious-mesh) app can open ([notes](docs/victorious-mesh.md)) |
 | **RustDeskV remote access** | RustDeskV is built into the Arch headless and gui images and the Debian edition: full client on GUI builds, an unattended host on all. The host stays off until you choose a password (`victor-rustdeskv setup`; there is no default), uses permanent-password access only, and uses the public RustDesk servers unless you fill in your own. Leave it out with `--no-rustdeskv` ([notes](docs/rustdeskv.md)) |
 
+## Task adapters and signed model packages
+
+VictorLinux can prepare **task adapters**: small LoRA adapters trained for one named job, such as `sms-reply`, `urgency` or `file-category`, on top of one shared base model. The idea is that a phone keeps one base model loaded and swaps a small adapter per task. This is phase 1 of the fleet small-model plan. It builds on the owner-local pipeline in [docs/SMALL_LLM_FINETUNING.md](docs/SMALL_LLM_FINETUNING.md). Full notes: [docs/TASK_ADAPTERS.md](docs/TASK_ADAPTERS.md).
+
+- **Shared base model:** Qwen3 0.6B or Qwen3 0.8B (both Apache-2.0). The choice stays open until a phone test picks one. Nothing is downloaded by this pipeline. Only `Apache-2.0`, `MIT` and `BSD-3-Clause` packages are accepted.
+- **Commands:** `victor-finetune adapter tasks`, `victor-finetune adapter config`, and `victor-finetune adapter build`. On the Debian edition the same verbs are under `victor-ctl finetune`.
+- **Dry-run:** `--dry-run` needs no GPU, no trainer and no downloads. It checks the dataset with the existing secret lint, writes a training receipt, and writes a small synthetic adapter package marked `synthetic: true`.
+- **Signed packages:** the package format is `victorious-model-package` v1 (`manifest.json` plus the adapter file). `victor-finetune package sign` and `victor-finetune package validate` use Ed25519 signatures through the local `openssl` tool. Signing keys stay outside the repository. Unsigned packages are refused unless `--allow-unsigned` is given.
+- **Not tested yet:** GPU or ROCm training of a real adapter, loading or hot-swapping an adapter on a phone, and which base model is better on the phones. Host tests live in `tests/test_task_adapter.py`.
+
 ## Screenshots
 
 <p align="center"><img src="docs/media/control-center-dashboard.png" alt="Control Center dashboard: status tiles for model, backend, API, storage, RAM and VRAM, rendered by the UI test from the source checkout (no GPU, no root helper)" width="860"></p>
@@ -211,7 +221,7 @@ Import a model with `victor-model-import FILE.gguf` (or `--to-storage` for a cho
 [User manual](docs/MANUAL.md) · [Boot checklist](docs/BOOT_CHECKLIST.md) · [Fleet acceptance checklist](docs/FLEET_ACCEPTANCE.md) · [Security audit](docs/SECURITY_AUDIT.md) ·
 [Storage](docs/storage.md) · [Boot media / USB](docs/usb.md) · [Build](docs/build.md) · [Hardware & models](docs/hardware-and-models.md) · [AMD GPU](docs/amd-gpu.md) · [Remote access](docs/remote-access.md) ·
 [Security](docs/security.md) · [Maintenance](docs/maintenance.md) · [Fleet integration](docs/fleet-integration.md) · [Companion API](docs/companion-api.md) · [Model Link](docs/model-link.md) · [Flash companion changes](docs/flash-companion-changes.md) ·
-[Phone mirroring](docs/phone-mirroring.md) · [Phone as keyboard](docs/phone-as-keyboard.md) · [Victorious Mesh](docs/victorious-mesh.md) · [Debian edition](debian-edition/README.md) · [Raspberry Pi edition](docs/raspberry-pi.md)
+[Task adapters](docs/TASK_ADAPTERS.md) · [Phone mirroring](docs/phone-mirroring.md) · [Phone as keyboard](docs/phone-as-keyboard.md) · [Victorious Mesh](docs/victorious-mesh.md) · [Debian edition](debian-edition/README.md) · [Raspberry Pi edition](docs/raspberry-pi.md)
 [Fleet integration plan](docs/FLEET_INTEGRATION_PLAN.md) · [Clients](docs/clients.md) · [Security backend (SET/Metasploit)](docs/security-backend.md) · [Setup Buddy](docs/SETUP_BUDDY.md) · [Agent rules](AGENTS.md) · [Open tasks](TASKS.md)
 
 ## Status and testing

@@ -1,0 +1,32 @@
+#!/bin/sh
+# VictorLinux installer preview. Runs inside Debian Installer (finish-install.d, before 06user-setup), not on the target.
+#
+# The live image carries a locked placeholder account "victor" (UID 1000, no password, not in sudo) so live-config never
+# applies its shared default password. live-installer copies it into the target, and Debian Installer's user-setup leaves
+# an existing account alone: the owner's chosen password and password-gated sudo were never applied, and
+# victor-install-finalize then refused the install ("owner password was not configured").
+#
+# This removes only that placeholder's account entries, never its home directory, so user-setup creates "victor" with the
+# password the person typed and sudo. The image's supplementary groups are recorded for victor-install-finalize to restore.
+# Anything other than the exact placeholder (another UID, or an account that already has a usable password) is left alone.
+set -e
+T="${VICTOR_TARGET:-/target}"
+log() { logger -t victorlinux "$*" 2>/dev/null || echo "victorlinux: $*" >&2; }
+
+[ -f "$T/usr/share/victorlinux/installer-preview" ] || exit 0
+entry=$(chroot "$T" getent passwd victor) || exit 0
+uid=$(printf '%s\n' "$entry" | cut -d: -f3)
+if [ "$uid" != 1000 ]; then
+    log "the image's victor account has UID $uid, not 1000; leaving it"
+    exit 0
+fi
+hash=$(chroot "$T" getent shadow victor | cut -d: -f2)
+case "$hash" in
+    '!'*|'*'*|'') ;;
+    *) log "victor already has a usable password; leaving the account as it is"; exit 0 ;;
+esac
+groups=$(chroot "$T" id -nG victor | tr ' ' '\n' | grep -vx victor | tr '\n' ' ')
+install -d -m 0700 "$T/var/lib/victorlinux-installer"
+printf '%s\n' "$groups" > "$T/var/lib/victorlinux-installer/image-groups"
+chroot "$T" userdel victor
+log "removed the live image's locked placeholder account victor (home kept); user-setup creates the owner"
