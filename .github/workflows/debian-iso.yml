@@ -153,3 +153,48 @@ jobs:
             out/boot-test/vm/*.err
           retention-days: 14
           if-no-files-found: warn
+
+  install-test:
+    # TEST-ONLY unattended install of the installer-preview ISO into a throwaway 32 GiB VM disk, BIOS and UEFI, then two
+    # boots from that disk with victor-installed-verify --record and --verify-reboot. A CI-only preseed block answers the
+    # disk, partitioning and a random one-run password; the shipped preseed and late setup are kept. This is a VM, not real
+    # hardware, and it does not replace the owner's interactive install gate (debian-edition/docs/INSTALL_PREVIEW.md).
+    needs: iso
+    if: github.event_name == 'pull_request' || inputs.installer_preview
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware: [bios, uefi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: victorlinux-debian-${{ inputs.profile || 'amd' }}-installer-preview
+          path: out/debian
+      - name: Verify the downloaded ISO against its checksum
+        run: cd out/debian && sha256sum -c *.sha256
+      - name: Install QEMU and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf xorriso openssl
+      - name: Enable KVM when the runner offers it
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm || echo "no /dev/kvm: QEMU will use TCG (slow)"
+      - name: Unattended install, then two boots from the installed disk
+        run: python3 -I debian-edition/tests/install_auto_vm.py "$(ls out/debian/*-installer-preview-*.iso | head -1)" out/install-test --firmware ${{ matrix.firmware }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install-test-${{ matrix.firmware }}
+          path: |
+            out/install-test/*.json
+            out/install-test/vm-*/*.log
+            out/install-test/vm-*/*.err
+          retention-days: 14
+          if-no-files-found: warn
