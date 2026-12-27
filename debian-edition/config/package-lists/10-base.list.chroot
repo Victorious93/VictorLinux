@@ -52,3 +52,8 @@ rdfind
 # encrypted persistent chats (AES-GCM); without it chats refuse to save rather than store plain text
 python3-cryptography
 ethtool
+# Offline GRUB (UEFI + BIOS) and LUKS2 initramfs support for Debian install-to-disk v1 (no runtime downloads)
+grub2-common
+grub-pc-bin
+grub-efi-amd64-bin
+cryptsetup-initramfs
