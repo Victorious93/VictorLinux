@@ -316,6 +316,23 @@ class TestRecovery(Base):
         self.tick(advance=200)
         j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("queued", 0))
 
+    @unittest.expectedFailure
+    def test_never_started_requeue_can_be_assigned_again(self):
+        # OPEN DEFECT (docs/VICTORLINUX_REMAINING_WORK.md, found 2026-12-27): the requeue decrements jobs.attempts but the
+        # lost attempt row stays, so the next assignment inserts the same (job_id, n) and tick() raises IntegrityError.
+        # Remove the decorator when the owner picks a fix (new attempt number vs. raising max_attempts); the assertions
+        # below are the acceptance check: the job is assigned again with a number that was never used before.
+        w1, w2 = self.worker("one"), self.worker("two")
+        pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()
+        holder = w1 if self.coord.s.one("SELECT device_id FROM attempts WHERE job_id=?", (f"{pid}.a",))["device_id"] == w1.device_id else w2
+        self.coord.revoke_device(holder.device_id)
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("queued", 0))
+        self.tick()
+        j = self.job(pid, "a"); self.assertEqual(j["state"], "assigned")
+        used = [r["n"] for r in self.coord.s.q("SELECT n FROM attempts WHERE job_id=?", (f"{pid}.a",))]
+        self.assertEqual(len(used), len(set(used)))
+        self.assertEqual(len(used), 2)
+
     def test_reconnect_reconciliation_phone_reboot(self):
         w = self.worker(); pid = self.plan([{"key": "a", "op": "hash_files", "idempotent": True, "max_attempts": 2}]); self.tick(); self._start(w, pid, "a")
         st, body = w.hello(running=[])           # phone rebooted: running list empty -> attempt 1 lost, idempotent -> retried as attempt 2
