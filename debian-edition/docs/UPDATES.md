@@ -20,7 +20,10 @@ and before the chroot hooks run; hook `0200` fails the build if they are missing
 
 Versions are `0.1~<commit time UTC>+g<commit>`, so a build of a newer commit sorts higher (`VICTOR_PKG_VERSION`
 overrides it). Because an installed PC's dpkg database already lists these packages, a newer build's package updates
-those files in place [Likely: the upgrade itself is not yet tested in CI; that is step 2 below]:
+those files in place. The Debian ISO workflow's install test checks this on a throwaway installed VM, BIOS and UEFI
+[Certain once that job is green]: it installs newer copies of the build's own packages with `dpkg -i`, then checks the new
+version, a file only the new package has, that a file in the owner's data is unchanged, that `dpkg --verify` finds no
+changed or missing packaged file before and after, that `victor-installed-verify` passes, and that the PC boots again:
 
 ```sh
 sudo apt install ./victorlinux-core_<newer>_all.deb ./victorlinux-installed_<newer>_all.deb
@@ -44,8 +47,8 @@ paths do not change for slice 1.
 
 ## Not done yet
 
-1. A CI test that installs an older build, upgrades it with the newer packages and checks that your edits and data are
-   kept, `victor-installed-verify` still passes and the PC reboots.
+1. The CI upgrade uses packages made from the same build with a higher version, not a real older release; an upgrade
+   across real releases, and one on physical hardware, are not tested yet.
 2. A signed apt repository. The signing key is created and held by the owner, not by CI; the hosting choice is the
    owner's too. Until then, packages are installed from a file and are only as trustworthy as where you got them:
    check the build's `.sha256` and manifest first.
