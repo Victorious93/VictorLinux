@@ -151,6 +151,8 @@ The same screen is in the Control Center's **Storage** tab (same code behind bot
 If a chosen drive is unplugged, saving to it **stops with an explanation**: nothing is silently written to RAM or another disk. Duplicate UUIDs or labels are reported, never guessed.
 FAT32 refuses single files of 4 GiB or more *before* a copy starts. Details, behaviour table and limits: **[docs/storage.md](docs/storage.md)**.
 
+**Optional remote storage:** the Storage tab can attach SMB, NFS, SSHFS, WebDAV or cloud (rclone) locations as file destinations. It is off by default, credentials stay in a local owner-only file, and remotes are never used for AI inference or as a model fallback. See [docs/remote-storage.md](docs/remote-storage.md).
+
 ## Boot media
 
 | Method | Status |
@@ -218,7 +220,7 @@ Import a model with `victor-model-import FILE.gguf` (or `--to-storage` for a cho
 ## Documentation
 
 [User manual](docs/MANUAL.md) · [Boot checklist](docs/BOOT_CHECKLIST.md) · [Fleet acceptance checklist](docs/FLEET_ACCEPTANCE.md) · [Security audit](docs/SECURITY_AUDIT.md) ·
-[Storage](docs/storage.md) · [Boot media / USB](docs/usb.md) · [Build](docs/build.md) · [Hardware & models](docs/hardware-and-models.md) · [AMD GPU](docs/amd-gpu.md) · [Remote access](docs/remote-access.md) ·
+[Storage](docs/storage.md) · [Remote storage](docs/remote-storage.md) · [Boot media / USB](docs/usb.md) · [Build](docs/build.md) · [Hardware & models](docs/hardware-and-models.md) · [AMD GPU](docs/amd-gpu.md) · [Remote access](docs/remote-access.md) ·
 [Security](docs/security.md) · [Maintenance](docs/maintenance.md) · [Fleet integration](docs/fleet-integration.md) · [Companion API](docs/companion-api.md) · [Model Link](docs/model-link.md) · [Flash companion changes](docs/flash-companion-changes.md) ·
 [Task adapters](docs/TASK_ADAPTERS.md) · [Phone mirroring](docs/phone-mirroring.md) · [Phone as keyboard](docs/phone-as-keyboard.md) · [Victorious Mesh](docs/victorious-mesh.md) · [Debian edition](debian-edition/README.md) · [Raspberry Pi edition](docs/raspberry-pi.md)
 [Fleet integration plan](docs/FLEET_INTEGRATION_PLAN.md) · [Clients](docs/clients.md) · [Security backend (SET/Metasploit)](docs/security-backend.md)

@@ -1,0 +1,37 @@
+<div class="card" id="rsCard" data-victor-remote-storage>
+ <h2><svg><use href="#i-net"/></svg>Remote storage (optional)</h2>
+ <p class="mut">Attach a network share or a cloud storage account you choose as an extra place for <b>files</b>: SMB, NFS, SSHFS, WebDAV, or a cloud provider through rclone. Remote storage is <b>off by default</b> and never required: boot, local AI and local drives work without it. Nothing is contacted until you press Connect, and nothing is synced or downloaded automatically.</p>
+ <p class="mut" id="rsRule"><b>Files only:</b> remote storage is never used for AI inference or as a model fallback. A remote may hold model files only because you put them there; inference runs on a local copy or on the mesh.</p>
+ <div class="row"><span class="pill mut" id="rsState">Remote storage off</span><button class="b" id="rsOn">Turn remote storage on</button><button class="b s" id="rsOff" hidden>Turn remote storage off</button><button class="b s" id="rsRefresh">Refresh</button></div>
+ <p class="mut" id="rsMsg" aria-live="polite"></p>
+ <div id="rsBody" hidden>
+  <div class="table-wrap"><table id="rsTable"></table></div>
+  <h3 style="margin:18px 0 0;font-size:15px">Add a remote</h3>
+  <div class="row">
+   <div><label for="rsProto">Protocol</label><select id="rsProto"><option value="smb">SMB/CIFS share</option><option value="nfs">NFS export</option><option value="sshfs">SSHFS (SFTP)</option><option value="webdav">WebDAV</option><option value="cloud">Cloud storage (rclone)</option></select></div>
+   <div><label for="rsName">Name</label><input id="rsName" maxlength="64" autocomplete="off" placeholder="e.g. Home NAS"></div>
+   <div data-rs="host"><label for="rsHost">Server address</label><input id="rsHost" autocomplete="off" placeholder="nas.local or 192.168.1.10"></div>
+   <div data-rs="port"><label for="rsPort">Port (optional)</label><input id="rsPort" inputmode="numeric" autocomplete="off" style="width:110px"></div>
+   <div data-rs="share"><label for="rsShare" id="rsShareLabel">Share name</label><input id="rsShare" autocomplete="off"></div>
+   <div data-rs="path"><label for="rsPath">Folder (optional)</label><input id="rsPath" autocomplete="off"></div>
+   <div data-rs="url"><label for="rsUrl">WebDAV URL</label><input id="rsUrl" autocomplete="off" placeholder="https://cloud.example/remote.php/dav/files/me"></div>
+   <div data-rs="type"><label for="rsType">Cloud provider type</label><select id="rsType"></select></div>
+   <div data-rs="opts"><label for="rsOpts">Provider options (one per line: name=value, no secrets)</label><textarea id="rsOpts" rows="3" cols="36" placeholder="provider=Other&#10;endpoint=https://s3.example"></textarea></div>
+   <div data-rs="user"><label for="rsUser">User name</label><input id="rsUser" autocomplete="off"></div>
+   <div data-rs="domain"><label for="rsDomain">Domain (optional)</label><input id="rsDomain" autocomplete="off"></div>
+   <div data-rs="pass"><label for="rsPass">Password (optional)</label><input id="rsPass" type="password" autocomplete="new-password"></div>
+   <div data-rs="key"><label for="rsKey">SSH private key (recommended)</label><textarea id="rsKey" rows="3" cols="36" autocomplete="off" spellcheck="false"></textarea></div>
+   <div data-rs="secrets"><label for="rsSecrets">Provider secrets (one per line: name=value)</label><textarea id="rsSecrets" rows="3" cols="36" autocomplete="off" spellcheck="false"></textarea></div>
+  </div>
+  <div class="row"><span class="mut">Use for:</span>
+   <label><input type="checkbox" class="rsRole" value="documents"> Documents</label>
+   <label><input type="checkbox" class="rsRole" value="downloads"> Downloads</label>
+   <label><input type="checkbox" class="rsRole" value="outputs"> Outputs</label>
+   <label><input type="checkbox" class="rsRole" value="backups"> Backups</label>
+   <label><input type="checkbox" class="rsRole" value="models"> Model files (storage only, never run from here)</label>
+   <label><input type="checkbox" id="rsRo" checked> mount read-only</label></div>
+  <div class="row"><label><input type="checkbox" id="rsConfirmCreds"> I confirm these credentials may be saved in a local owner-only file (mode 0600) on this PC</label></div>
+  <div class="row"><button class="b" id="rsAdd">Save remote</button><span class="mut" id="rsPreview"></span></div>
+  <p class="mut" id="rsPrivacy"></p>
+ </div>
+</div>

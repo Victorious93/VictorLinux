@@ -79,6 +79,9 @@ def switch(app, b):
         return 400, {"error": "A model switch is already in progress."}
     s = tc.load_settings()
     target = str(b.get("model") or "")
+    why = tc.inference_refusal(target) if target else None
+    if why:
+        return 400, {"error": why}
     if target not in [m["path"] for m in tc.list_models(s["extra_model_dirs"])]:
         return 400, {"error": "Model must be inside a configured model directory."}
     if not app.llm.running():
