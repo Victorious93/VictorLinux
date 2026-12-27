@@ -10,6 +10,16 @@ awk '$1 !~ /^#/ && $2 == "/" && $3 != "overlay" && $3 != "tmpfs" {ok=1} END {exi
 [ "$(id -u victor)" = 1000 ] || die "expected owner victor (UID 1000)"
 getent shadow victor | awk -F: '$2 ~ /^\$/ && length($2)>20 {ok=1} END {exit !ok}' || die "owner password was not configured"
 id -nG victor | tr ' ' '\n' | grep -qx sudo || die "installer did not grant password-gated owner sudo"
+# The installer replaced the image's placeholder account (finish-install.d/05victor-owner); give the owner back the
+# image's device and tool groups (audio, video, plugdev, wireshark, victor-admin ...). Never sudo from this list.
+groups_file=/var/lib/victorlinux-installer/image-groups
+if [ -f "$groups_file" ] && [ ! -L "$groups_file" ]; then
+    for g in $(cat "$groups_file"); do
+        case "$g" in sudo|root|adm|shadow) continue ;; esac
+        getent group "$g" >/dev/null && usermod -aG "$g" victor
+    done
+    rm -rf /var/lib/victorlinux-installer
+fi
 # The live image is never updated by this script. Remove live login and restore
 # policy on the installed target; keep remote services opt-in.
 rm -f /etc/lightdm/lightdm.conf.d/50-victorlinux.conf

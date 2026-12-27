@@ -33,6 +33,7 @@ jobs:
           python3 -I -m compileall -q config scripts tests
           for f in build.sh scripts/*.sh tests/*.sh config/hooks/live/*.chroot; do bash -n "$f"; done
           shellcheck -S error build.sh scripts/*.sh config/hooks/live/*.chroot
+          shellcheck -S error installer-preview/finish-install-05victor-owner installer-preview/victor-install-finalize
           for f in installer-preview/victor-install-finalize installer-preview/victor-installed-storage; do bash -n "$f"; done
           python3 -m py_compile installer-preview/victor-installed-verify
           python3 -m py_compile installer-preview/victor-installed-backup
