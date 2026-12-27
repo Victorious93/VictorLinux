@@ -204,6 +204,45 @@ class VictorRoutePreviewTest(unittest.TestCase):
         ):
             self.assertEqual(self.call("POST", "/victorroute", spec)[0], 400)
 
+    EVIDENCE = dict(model_revision="rev-2026-12-01", runtime="llama.cpp b5000", quantization="Q4_K_M",
+                    context=4096, worker_class="phone-8gb", method="median of 5 warm runs")
+
+    def test_evidence_is_validated_shown_and_never_changes_ranking(self):
+        slow = self.add_device("slow", 97, 200)
+        fast = self.add_device("fast", 97, 100)
+        plain = preview(self.coord, self.spec([slow, fast]))
+        with_ev = preview(self.coord, self.spec([dict(slow, evidence=self.EVIDENCE), fast]))
+        self.assertEqual([r["device"] for r in with_ev["eligible"]], [r["device"] for r in plain["eligible"]])
+        self.assertEqual(with_ev["selected"]["device"], "fast")
+        by_device = {d["device"]: d for d in with_ev["details"]}
+        self.assertEqual(by_device["slow"]["evidence"], self.EVIDENCE)
+        self.assertIsNone(by_device["fast"]["evidence"])
+        self.assertFalse(with_ev["dispatch"])
+        self.assertFalse(self.store.q("SELECT id FROM jobs"))
+
+    def test_incomplete_or_malformed_evidence_is_rejected_whole(self):
+        row = self.add_device("test")
+        missing = {k: v for k, v in self.EVIDENCE.items() if k != "quantization"}
+        bad = (
+            missing,
+            dict(self.EVIDENCE, extra="x"),
+            dict(self.EVIDENCE, context=0),
+            dict(self.EVIDENCE, context=True),
+            dict(self.EVIDENCE, context=10_000_001),
+            dict(self.EVIDENCE, runtime=""),
+            dict(self.EVIDENCE, runtime=" llama.cpp"),
+            dict(self.EVIDENCE, method="x" * 81),
+            dict(self.EVIDENCE, worker_class="/data/data/app/files"),
+            dict(self.EVIDENCE, model_revision="a\nb"),
+            dict(self.EVIDENCE, method=5),
+            "not an object",
+            None,
+        )
+        for evidence in bad:
+            with self.subTest(evidence=evidence):
+                self.assertEqual(self.call("POST", "/victorroute", self.spec([dict(row, evidence=evidence)]))[0], 400)
+        self.assertEqual(self.call("POST", "/victorroute", self.spec([dict(row, evidence=self.EVIDENCE)]))[0], 200)
+
     def test_compare_scenarios_reports_quality_latency_and_failure_rate(self):
         stale_fast = dict(self.add_device("stale", 99, 8, profile="dedicated_worker"), sample_age_s=100000)
         stale_ok = dict(self.add_device("fresh", 94, 90), sample_age_s=20)
