@@ -65,6 +65,9 @@ if [ "$INSTALLER" = live ]; then
   echo "EXPERIMENTAL INSTALLER PREVIEW: disposable VM disks only; not for a primary PC."
   install -d config/includes.installer config/includes.chroot_after_packages/usr/share/victorlinux
   install -m 0644 "$HERE/installer-preview/preseed.cfg" config/includes.installer/preseed.cfg
+  # Runs in Debian Installer before user-setup: drops the image's locked placeholder victor so user-setup creates the owner.
+  install -D -m 0755 "$HERE/installer-preview/finish-install-05victor-owner" \
+    config/includes.installer/usr/lib/finish-install.d/05victor-owner
   for tool in victor-install-finalize victor-installed-storage victor-installed-verify victor-installed-backup; do
     install -m 0755 "$HERE/installer-preview/$tool" "config/includes.chroot_after_packages/usr/local/lib/victorlinux/$tool"
   done
