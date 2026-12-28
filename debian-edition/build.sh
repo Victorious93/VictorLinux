@@ -83,6 +83,9 @@ install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/model_advisor.py" \
 # encrypted-drive unlock/lock: one shared implementation (also used by the Arch edition)
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/luksunlock.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/luksunlock.py
+# optional remote storage: one shared implementation (also used by the Arch edition)
+install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/victorremote.py" \
+  config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorremote.py
 # victorlinux_node_v1 GET /node report builder, shared with the Arch edition
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/nodestatus.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/nodestatus.py

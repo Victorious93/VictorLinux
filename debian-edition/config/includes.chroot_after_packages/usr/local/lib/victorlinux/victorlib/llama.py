@@ -1,7 +1,7 @@
 """llama.cpp service control (transient user unit; single instance; no tools/MCP flags ever passed)."""
 import ipaddress, os, secrets, shlex, json, sys, time
 from .common import *
-from . import hw, models, vision
+from . import hw, models, vision, remotestore
 
 UNIT = "victor-llama"
 GW_UNIT = "victor-gateway"
@@ -236,6 +236,9 @@ def start():
     mp = os.path.join(data_path("models"), c["model"])
     if not os.path.isfile(mp):
         raise VictorError(f"Selected model {c['model']} is missing from the data partition.")
+    why = remotestore.inference_refusal(mp)
+    if why:                         # remote storage: files only, never inference
+        raise VictorError(why)
     info = models.inspect_gguf(mp)
     if is_running():
         raise VictorError("The inference service is already running (only one model is loaded at a time). Stop it first.")
@@ -258,6 +261,9 @@ def start():
         resolved = vision.resolve_mmproj(mp, c.get("mmproj") or "")
     except vision.VisionError as exc:
         raise VictorError(str(exc)) from None
+    why = remotestore.inference_refusal(resolved.get("path")) if resolved.get("path") else None
+    if why:                         # a vision projector on remote storage is refused too
+        raise VictorError(why)
     internal_port = UPSTREAM_PORT if int(c["port"]) != UPSTREAM_PORT else UPSTREAM_PORT + 1
     internal = dict(c, bind="127.0.0.1", port=internal_port)
     argv = build_command(internal, backend, mp, upstream_key, None, cache_ram_mb=cache_mb, mmproj=resolved.get("path"))

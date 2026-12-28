@@ -40,7 +40,7 @@ Code: `airootfs/usr/local/lib/victorlinux/victorremote.py`, `cc_ext/remote_stora
 
 ## Follow-ups
 
-- Debian edition (Xfce + Tk Control Center): not included yet.
+- Debian edition (Xfce + Tk Control Center): see [debian-edition/docs/REMOTE_STORAGE.md](../debian-edition/docs/REMOTE_STORAGE.md).
 - Encrypted backups targeting a remote folder.
 - `victor-storage` CLI subcommands for remotes.
 

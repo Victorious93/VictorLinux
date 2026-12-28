@@ -1,6 +1,7 @@
 """Model import/validation. GGUF only (what the bundled llama.cpp loads)."""
 import hashlib, os, shutil, struct
 from .common import *
+from . import remotestore
 
 GGUF_MAGIC = b"GGUF"
 KNOWN_FOREIGN = {
@@ -59,11 +60,15 @@ def list_models():
         d = data_path("models")
     except VictorError:
         return []
+    if remotestore.is_remote_path(d):                 # remote storage is never a model library
+        return []
     out = []
     for root, _, files in os.walk(d):
         for fn in sorted(files):
             if fn.lower().endswith(".gguf"):
                 p = os.path.join(root, fn)
+                if remotestore.is_remote_path(p):     # a link into remote storage: files only, never inference
+                    continue
                 out.append({"name": os.path.relpath(p, d), "size": os.path.getsize(p)})
     return sorted(out, key=lambda m: m["name"])
 
