@@ -11,12 +11,16 @@ What it does, on a throwaway 32 GiB qcow2 disk and with no network device in the
    the installed system. The shipped late_command (victor-install-finalize) still runs.
 2. Boots the installed disk alone (no ISO, no -kernel), logs in on the serial console as victor and runs
    victor-installed-verify --record, then shuts the guest down over ACPI.
-3. Boots it again and runs victor-installed-verify --verify-reboot, which needs a new boot id.
+3. With --upgrade-packages DIR (the build's own victorlinux-*.deb): boots it again with a small read-only disk that holds
+   NEWER copies of those packages (same files, a higher version and one marker file, made here), installs them with
+   dpkg as an owner would, and checks the new version, the marker, that a file in the owner's data is untouched, that
+   dpkg finds no changed or missing packaged file before and after, and that victor-installed-verify still passes.
+4. Boots it again and runs victor-installed-verify --verify-reboot, which needs a new boot id.
 
 The password is generated per run and never printed; it is typed only at the login prompt, which does not echo it. The
 appended preseed adds console=ttyS0 to the installed kernel command line, which a real install does not have.
 
-  install_auto_vm.py ISO OUTDIR [--firmware bios|uefi]
+  install_auto_vm.py ISO OUTDIR [--firmware bios|uefi] [--upgrade-packages DIR]
 """
 import argparse
 import gzip
@@ -25,6 +29,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -193,12 +198,16 @@ def firmware_args(firmware, work):
     return ["-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={variables}"]
 
 
-def base_qemu(work, firmware, disk):
-    return ["qemu-system-x86_64", "-machine", "q35", *accel(), "-smp", "4", "-m", "4096", "-display", "none",
-            "-vga", "std", "-nic", "none", "-no-reboot", *firmware_args(firmware, work),
-            "-drive", f"file={disk},format=qcow2,if=none,id=target",
-            "-device", "virtio-blk-pci,drive=target,serial=VICTORINSTALLCI",
-            "-object", "rng-random,id=rng0,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng0"]
+def base_qemu(work, firmware, disk, extra=None):
+    cmd = ["qemu-system-x86_64", "-machine", "q35", *accel(), "-smp", "4", "-m", "4096", "-display", "none",
+           "-vga", "std", "-nic", "none", "-no-reboot", *firmware_args(firmware, work),
+           "-drive", f"file={disk},format=qcow2,if=none,id=target",
+           "-device", "virtio-blk-pci,drive=target,serial=VICTORINSTALLCI",
+           "-object", "rng-random,id=rng0,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng0"]
+    if extra:                                       # read-only second disk (the upgrade packages); /dev/vdb in the guest
+        cmd += ["-drive", f"file={extra},format=raw,if=none,id=upd,readonly=on",
+                "-device", "virtio-blk-pci,drive=upd,serial=VICTORUPGRADE"]
+    return cmd
 
 
 def extract_installer(iso, work):
@@ -282,7 +291,7 @@ def print_syslog_tail(path, lines=120):
 class SerialGuest:
     """The installed system booted from its own disk; one serial console, read through a socket."""
 
-    def __init__(self, work, firmware, disk, name):
+    def __init__(self, work, firmware, disk, name, extra=None):
         self.work, self.name = work, name
         self.sock_path = work / f"{name}.serial.sock"
         self.qmp_path = work / f"{name}.qmp"
@@ -290,7 +299,7 @@ class SerialGuest:
             if p.exists():
                 p.unlink()
         self.log = work / f"{name}.serial.log"
-        cmd = base_qemu(work, firmware, disk) + [
+        cmd = base_qemu(work, firmware, disk, extra) + [
             "-boot", "order=c",
             "-chardev", f"socket,id=s0,path={self.sock_path},server=on,wait=off,logfile={self.log},logappend=off",
             "-serial", "chardev:s0", "-qmp", f"unix:{self.qmp_path},server=on,wait=off"]
@@ -372,6 +381,24 @@ class SerialGuest:
                 return int(m.group(1)), self.buf.split(f"__END_{tag}_")[0].strip()
         return 124, self.buf[-500:]
 
+    def sudo_sh(self, cmd, password, timeout=300):
+        """Run cmd as root with the owner's sudo. The password is typed on its own line after sudo starts, never placed on a
+        command line; the console does not echo it (stty -echo) and the command's stdin is /dev/null."""
+        tag = uuid.uuid4().hex[:8]
+        while self._recv(0.5):
+            pass
+        self.buf = ""
+        self.send(f"sudo -S -p '' sh -c {shlex.quote(cmd + ' </dev/null')}; echo __END_{tag}_$?__\n")
+        time.sleep(2)
+        self.send(password + "\n")
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            self._recv()
+            m = re.search(rf"__END_{tag}_(\d+)__", self.buf)
+            if m:
+                return int(m.group(1)), self.buf.split(f"__END_{tag}_")[0].strip()
+        return 124, self.buf[-500:]
+
     def powerdown(self, timeout=300):
         try:
             q = socket.socket(socket.AF_UNIX)
@@ -429,11 +456,94 @@ def installed_boot(work, firmware, disk, password, name, verify_flag):
         rec(f"{name}: ACPI shutdown finishes", guest.powerdown())
 
 
+UPGRADE_MARKER = "usr/local/lib/victorlinux/.victor-upgrade-test"
+
+
+def deb_field(deb, field):
+    return subprocess.run(["dpkg-deb", "-f", str(deb), field], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def verify_clean(rc, out):
+    """`dpkg --verify` prints one line per changed or missing file (e.g. '??5?????? c /etc/x', 'missing   /usr/y')."""
+    return rc == 0 and not [l for l in out.splitlines() if l.strip()]
+
+
+def make_newer_packages(pkg_dir, work):
+    """Rebuild the build's own packages with a higher version, plus one marker file in core. Returns (iso, versions)."""
+    debs = sorted(Path(pkg_dir).glob("victorlinux-*_all.deb"))
+    names = {deb_field(d, "Package"): d for d in debs}
+    if "victorlinux-core" not in names or "victorlinux-installed" not in names:
+        raise InstallTestError(f"{pkg_dir} must hold victorlinux-core and victorlinux-installed (found {sorted(names)})")
+    old = deb_field(names["victorlinux-core"], "Version")
+    new = old + "+upgradetest1"
+    out = work / "upgrade"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir()
+    for name, deb in names.items():
+        root = work / f"unpack-{name}"
+        if root.exists():
+            shutil.rmtree(root)
+        subprocess.run(["dpkg-deb", "-R", str(deb), str(root)], check=True, capture_output=True)
+        control = root / "DEBIAN" / "control"
+        text = control.read_text().replace(f"Version: {old}\n", f"Version: {new}\n")
+        text = text.replace(f"victorlinux-core (= {old})", f"victorlinux-core (= {new})")
+        if f"Version: {new}" not in text:
+            raise InstallTestError(f"could not raise the version of {name}")
+        control.write_text(text)
+        if name == "victorlinux-core":
+            marker = root / UPGRADE_MARKER
+            marker.write_text(new + "\n")
+            os.chmod(marker, 0o644)
+        subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "-b", str(root), str(out / f"{name}_{new}_all.deb")],
+                       check=True, capture_output=True)
+        shutil.rmtree(root)
+    iso = work / "upgrade.iso"
+    subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-V", "VICTORUPG", "-r", "-o", str(iso), str(out)],
+                   check=True, capture_output=True)
+    return iso, old, new
+
+
+def upgrade_boot(work, firmware, disk, password, name, upd_iso, old, new):
+    guest = SerialGuest(work, firmware, disk, name, extra=upd_iso)
+    try:
+        guest.login(password)
+        rc, o = guest.sh("unset HISTFILE; dpkg-query -W -f='${Version}' victorlinux-core")
+        rec(f"{name}: the installed PC has the build's victorlinux-core", o.strip().endswith(old), o[-200:])
+        # as root: some packaged files are root-only (victor-owner-setup is 0700), and dpkg reports '?' for what it cannot read
+        rc, o = guest.sudo_sh("dpkg --verify victorlinux-core victorlinux-installed", password)
+        rec(f"{name}: before the upgrade, dpkg finds no changed or missing packaged file", verify_clean(rc, o), o[-400:])
+        keep = "/var/lib/victorlinux/installed-data/documents/upgrade-keep.txt"
+        guest.sh(f"printf 'owner data %s\\n' {uuid.uuid4().hex} > {keep}; sha256sum {keep} > /tmp/keep.sum")
+        rc, o = guest.sudo_sh("mkdir -p /mnt/victor-upgrade && mount -o ro /dev/vdb /mnt/victor-upgrade && "
+                              "dpkg -i /mnt/victor-upgrade/victorlinux-core_*.deb /mnt/victor-upgrade/victorlinux-installed_*.deb; "
+                              "r=$?; umount /mnt/victor-upgrade; exit $r", password)
+        rec(f"{name}: dpkg installs the newer VictorLinux packages in place", rc == 0, o[-600:])
+        rc, o = guest.sh("dpkg-query -W -f='${Version} ${Status}\\n' victorlinux-core victorlinux-installed")
+        rec(f"{name}: both packages now report the new version", o.count(new + " install ok installed") == 2, o[-300:])
+        rc, o = guest.sh(f"cat /{UPGRADE_MARKER}")
+        rec(f"{name}: a file only the new package has is in place", o.strip().endswith(new), o[-200:])
+        rc, o = guest.sh("sha256sum -c /tmp/keep.sum")
+        rec(f"{name}: the owner's data is untouched by the upgrade", rc == 0, o[-200:])
+        # as root: some packaged files are root-only (victor-owner-setup is 0700), and dpkg reports '?' for what it cannot read
+        rc, o = guest.sudo_sh("dpkg --verify victorlinux-core victorlinux-installed", password)
+        rec(f"{name}: after the upgrade, dpkg finds no changed or missing packaged file", verify_clean(rc, o), o[-400:])
+        rc, o = guest.sh("/usr/local/lib/victorlinux/victor-installed-verify", 120)
+        result = verify_json(o)
+        rec(f"{name}: victor-installed-verify still passes after the upgrade",
+            rc == 0 and isinstance(result, dict) and result.get("passed") is True, o[-400:])
+    except InstallTestError as e:
+        rec(f"{name}: upgrade and checks completed", False, e)
+    finally:
+        rec(f"{name}: ACPI shutdown finishes", guest.powerdown())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("iso")
     ap.add_argument("out")
     ap.add_argument("--firmware", choices=("bios", "uefi"), default="bios")
+    ap.add_argument("--upgrade-packages", help="folder with the build's victorlinux-*.deb: also test an in-place upgrade")
     a = ap.parse_args(argv)
     iso = Path(a.iso).resolve()
     if "-installer-preview-" not in iso.name or iso.suffix != ".iso" or not iso.is_file():
@@ -447,6 +557,9 @@ def main(argv=None):
         disk = install(iso, work, a.firmware, password)
         if disk:
             installed_boot(work, a.firmware, disk, password, f"{a.firmware}-boot1", "--record")
+            if a.upgrade_packages:
+                upd, old, new = make_newer_packages(a.upgrade_packages, work)
+                upgrade_boot(work, a.firmware, disk, password, f"{a.firmware}-upgrade", upd, old, new)
             installed_boot(work, a.firmware, disk, password, f"{a.firmware}-boot2", "--verify-reboot")
     except (InstallTestError, OSError, subprocess.SubprocessError) as e:
         rec("install test completed", False, e)
