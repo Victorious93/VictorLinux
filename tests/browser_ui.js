@@ -166,6 +166,31 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.waitForFunction(() => /selected/.test(document.querySelector('#libTable tr[data-path]').innerText));
   assert.match(await page.locator('#mSel').inputValue(), /tiny-Q4_K_M\.gguf$/);
   console.log('PASS model library: quant, background hash, remembered settings, apply');
+  // Model picker: RAM-fit labels, won't-fit warning (a warning, not a block), on-demand local benchmark
+  await page.locator('[data-t="models"]').click();
+  await page.waitForFunction(() => / · (Fits|Tight|Won't fit|Fit unknown)/.test([...document.querySelectorAll('#mSel option')].map(o => o.textContent).join('|')));
+  assert.match(await page.locator('#mSel option:checked').textContent(), /tiny-Q4_K_M\.gguf.* · Fits/);
+  assert.match(await page.locator('#fitList').innerText(), /tiny-Q4_K_M\.gguf[\s\S]*Fits/);
+  assert.equal(await page.locator('#fitWarn').isVisible(), false);
+  assert.match(await page.locator('#benchOut').innerText(), /no benchmark yet/);
+  const benchReply = page.waitForResponse(r => r.url().includes('/api/model-bench'));
+  await page.click('#bBench');
+  const benchStatus = (await benchReply).status();
+  assert.ok([400, 500].includes(benchStatus), 'benchmark without llama-bench reports an error, got ' + benchStatus);
+  await page.waitForFunction(() => /llama-bench|llama-server|runtime|Benchmark/.test(document.querySelector('#benchOut').textContent) && !/Benchmarking locally/.test(document.querySelector('#benchOut').textContent));
+  await page.route('**/api/model-fit*', async route => {
+   const resp = await route.fetch(); const j = await resp.json();
+   for (const m of j.models || []) { m.label = "Won't fit (would spill to CPU / swap)"; m.warning = 'Test warning.'; }
+   await route.fulfill({response: resp, json: j});
+  });
+  await page.locator('#sBackend').selectOption('cpu');
+  await page.waitForFunction(() => [...document.querySelectorAll('#mSel option')].some(o => /Won't fit \(would spill to CPU \/ swap\)/.test(o.textContent)));
+  await page.waitForFunction(() => !document.querySelector('#fitWarn').hidden);
+  assert.match(await page.locator('#fitWarn').innerText(), /Warning: tiny-Q4_K_M\.gguf: Won't fit \(would spill to CPU \/ swap\)/);
+  await page.unroute('**/api/model-fit*');
+  await page.locator('#sBackend').selectOption('auto');
+  await page.waitForFunction(() => document.querySelector('#fitWarn').hidden);
+  console.log('PASS model picker: RAM-fit labels, won\'t-fit warning, on-demand benchmark button');
   await page.locator('[data-t="dash"]').click();
   await page.locator('#bAdvice').click();
   await page.waitForFunction(() => document.querySelector('#advice').textContent.includes('Memory pool:'));

@@ -1638,6 +1638,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").split(":")[0]
         return host in ("127.0.0.1", "localhost", "[::1]")
 
+    def _cross_origin(self):
+        """True when a browser says this request did not come from the Control Center page itself.
+
+        Browsers send Origin on POST and cross-origin requests, and Sec-Fetch-Site on every request. A same-origin
+        request from the Control Center carries its own origin and Sec-Fetch-Site: same-origin. A top-level open
+        (Sec-Fetch-Site: none) is allowed. Local non-browser clients (curl, fleet tools) send neither header and are
+        still checked by Host and the session token.
+        """
+        port = self.server.server_address[1]
+        own = {f"http://{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")}
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.strip().lower() not in own:
+            return True
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site.strip().lower() not in ("same-origin", "none"):
+            return True
+        return False
+
     def _auth(self):
         t = self.headers.get("X-Victor-Token", "")
         return hmac.compare_digest(t.encode("utf-8", "replace"), APP.token.encode())
@@ -1654,6 +1672,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
+        if urllib.parse.urlparse(self.path).path.startswith("/api/") and self._cross_origin():
+            return self._send(403, {"error": "cross-origin request refused"})
         u = urllib.parse.urlparse(self.path)
         if u.path == "/":
             # The single page has one inline <script>; allow only that one via a per-response nonce.
@@ -1800,6 +1820,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
+        if self._cross_origin():
+            return self._send(403, {"error": "cross-origin request refused"})
         if not self._auth():
             return self._send(401, {"error": "invalid token"})
         p = urllib.parse.urlparse(self.path).path
