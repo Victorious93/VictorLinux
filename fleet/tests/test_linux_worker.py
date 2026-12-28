@@ -90,6 +90,20 @@ class LinuxJournalTests(unittest.TestCase):
         left = {r["job"] for r in self.j.db.execute("SELECT job FROM attempts")}
         self.assertEqual(left, {"bad-json", "bad-list", "bad-null"})
 
+    def test_prune_drops_the_upload_budget_of_a_pruned_attempt_and_keeps_the_open_one(self):
+        now = 10 * lw.RETAIN_MS
+        self.add("old", "ready", 1)
+        self.add("open", "ready", 1)
+        self.assertEqual(self.j.reserve_copy_upload("old", 1), 1)
+        self.assertEqual(self.j.reserve_copy_upload("open", 1), 1)
+        with self.j.db:
+            self.j.db.execute("UPDATE attempts SET status='done' WHERE job='old'")
+        self.assertEqual(self.j.prune(now), 1)
+        self.assertEqual(self.j.copy_upload_tries("old", 1), 0)
+        self.assertEqual(self.j.copy_upload_tries("open", 1), 1)
+        left = self.j.db.execute("SELECT job FROM copy_upload_budget").fetchall()
+        self.assertEqual([r["job"] for r in left], ["open"])
+
     def test_missing_workspace_records_one_redacted_failure_without_replay(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
