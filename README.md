@@ -32,6 +32,8 @@ Fleet is optional and stays off until you enable it. VictorLinux still works as 
 | [VictorRoute model preview](fleet/docs/LINUX_WORKER.md#victorroute-preview) | Recommends eligible model and worker pairs from supplied benchmark results and explains exclusions. The preview does not start jobs or send prompts. | Verify the recommendation with measurements from paired hardware. |
 | [Training Center status](fleet/experiments/TRAINING_RECEIPT.md) | The read-only synthetic status format is merged and tested on Linux. | Phone monitoring, starting and stopping real training, and model activation are not verified. |
 
+The scheduler numbers each assignment from the latest retained attempt, so reassigning an unstarted job cannot reuse a prior fence. Local synthetic SQLite regression passed; CI and physical-worker acceptance are separate.
+
 The VictorBots → DroidCommand → VictorSMS draft-and-decline test is still pending on an isolated device. CI images and synthetic tests are not a public ISO release or proof of physical-device operation.
 
 ## Development handoff

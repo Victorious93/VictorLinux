@@ -96,6 +96,10 @@ class Store:
         with self._lock:
             return self.db.execute(sql, args).fetchone()
 
+    def latest_attempt(self, job_id):
+        """The most recent durable fence; jobs.attempts is a retry-budget counter."""
+        return self.one("SELECT * FROM attempts WHERE job_id=? ORDER BY n DESC LIMIT 1", (job_id,))
+
     def close(self):
         with self._lock:
             self.db.close()
