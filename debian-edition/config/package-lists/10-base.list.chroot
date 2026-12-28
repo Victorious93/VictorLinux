@@ -15,6 +15,8 @@ network-manager
 # Optional Wi-Fi hotspot (NetworkManager shared mode needs dnsmasq-base); never started at boot
 dnsmasq-base
 iw
+# Read a WireGuard QR code from a picture (victor-vpn import-qr). WireGuard itself is built into NetworkManager and the kernel.
+zbar-tools
 sudo
 polkitd
 pkexec
@@ -34,6 +36,12 @@ usbutils
 bluez
 lm-sensors
 nftables
+# AppArmor with the profiles Debian packages ship themselves (victor-security on|off apparmor). No extra profile packs.
+apparmor
+apparmor-utils
+# Debian security fixes on an INSTALLED PC (victor-security on|off auto-updates). Never runs in a live session:
+# hook 0200 masks the apt timers there.
+unattended-upgrades
 openssh-server
 udisks2
 parted

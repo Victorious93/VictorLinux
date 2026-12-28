@@ -52,4 +52,4 @@ Choose the ISO in Ventoy. Before the desktop opens, the text console lets you se
 Details: [docs/USB.md](docs/USB.md), [docs/PERSISTENCE.md](docs/PERSISTENCE.md).
 
 ## Documents
-[BUILD](docs/BUILD.md) · [USB](docs/USB.md) · [PERSISTENCE](docs/PERSISTENCE.md) · [GPU](docs/GPU.md) · [ENDPOINT / DroidCommand-AI](docs/ENDPOINT.md) · [KALI](docs/KALI.md) · [SECURITY](docs/SECURITY.md) · [Remote storage (optional)](docs/REMOTE_STORAGE.md) · [PACKS & parity with Arch](docs/PACKS.md) · [ROADMAP](docs/ROADMAP.md) · [CURRENT SOURCE TEST REPORT](../docs/2026-11-14-victorlinux-testing.md)
+[BUILD](docs/BUILD.md) · [USB](docs/USB.md) · [PERSISTENCE](docs/PERSISTENCE.md) · [GPU](docs/GPU.md) · [ENDPOINT / DroidCommand-AI](docs/ENDPOINT.md) · [KALI](docs/KALI.md) · [SECURITY](docs/SECURITY.md) · [VPN](docs/VPN.md) · [Remote storage (optional)](docs/REMOTE_STORAGE.md) · [PACKS & parity with Arch](docs/PACKS.md) · [ROADMAP](docs/ROADMAP.md) · [CURRENT SOURCE TEST REPORT](../docs/2026-11-14-victorlinux-testing.md)
