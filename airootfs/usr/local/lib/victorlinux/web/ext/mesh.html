@@ -1,8 +1,9 @@
 <section id="t-mesh" data-tab="mesh" data-icon="net" data-label="Mesh">
  <div class="card" id="meshCard"><h2><svg><use href="#i-net"/></svg>Victorious Mesh (off until you join)</h2>
-  <p class="mut">Join this PC to <b>your own Headscale</b> server so the Victorious Mesh app on your phones can reach it. Nothing is preset: type your Headscale URL and a pre-auth key. The key is handed to <code>tailscale up</code> once and is never stored. This PC advertises <code id="meshTag">tag:victorlinux</code>. The Control Center itself stays on 127.0.0.1. See <code>docs/victorious-mesh.md</code>.</p>
+  <p class="mut">Join this PC to <b>your own Headscale</b> server, or to the official <b>Tailscale</b> service, so the Victorious Mesh app on your phones can reach it. Nothing is preset: pick the server, then give its pre-auth key (for Tailscale, an auth key tagged <code>tag:victorlinux</code>). The key is handed to <code>tailscale up</code> once and is never stored. This PC advertises <code id="meshTag">tag:victorlinux</code>. The Control Center itself stays on 127.0.0.1. See <code>docs/victorious-mesh.md</code>.</p>
   <div id="meshState" class="mut" aria-live="polite">Not joined.</div>
-  <div class="row"><div><label for="meshUrl">Headscale URL</label><input id="meshUrl" placeholder="https://headscale.example.com" autocomplete="off" style="width:280px"></div>
+  <div class="row"><div><label for="meshSvc">Server</label><select id="meshSvc"><option value="headscale">My Headscale server</option><option value="tailscale">Tailscale (official)</option></select></div>
+   <div><label for="meshUrl">Headscale URL</label><input id="meshUrl" placeholder="https://headscale.example.com" autocomplete="off" style="width:280px"></div>
    <div><label for="meshKey">Pre-auth key</label><input id="meshKey" type="password" autocomplete="off" style="width:240px"></div>
    <div><label for="meshName">Device name (optional)</label><input id="meshName" placeholder="victorlinux" autocomplete="off" style="width:160px"></div>
    <button class="b" id="bMeshJoin">Join mesh</button></div>

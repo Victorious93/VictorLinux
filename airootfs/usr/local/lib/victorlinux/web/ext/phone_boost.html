@@ -1,0 +1,25 @@
+<section id="t-phone_boost" data-tab="phone_boost" data-icon="fleet" data-label="Phone Boost">
+ <div class="hero"><div><div class="eyebrow">Phone Boost · compute offload</div><h2>Your phone, <em>an extra model for this PC.</em></h2><p>The reverse of Model Link: a paired phone that runs a small local model (a llama.cpp server on the phone) can answer prompts from this PC for one chosen model. Traffic goes only over Victorious Mesh, pinned HTTPS on your LAN, or a local tunnel. Public internet addresses, redirects and cloud relays are never used. This page stays on this PC only.</p></div><span class="hero-badge" id="pbBadge">● Off</span></div>
+ <div id="pbWarn"></div>
+ <div class="card"><h2><svg><use href="#i-fleet"/></svg>Phone Boost</h2>
+  <p class="mut">Phone Boost is <b>off by default</b>. Each phone also needs its own opt-in. Plugging a phone in never turns anything on. This PC's local model stays primary: the phone answers only prompts you send to it from this page. If the phone is unreachable, this page says so and the prompt is not sent anywhere else. Any speed benefit from a phone is unmeasured.</p>
+  <div class="row"><span class="pill mut" id="pbState">Off</span><button class="b" id="pbOn">Turn Phone Boost on</button><button class="b s" id="pbOff">Turn Phone Boost off</button><button class="b s" id="pbRefresh">Refresh</button><button class="b s" id="pbCheckAll">Check phones</button></div>
+  <div id="pbStatus" class="mut" aria-live="polite"></div></div>
+ <div class="card"><h2><svg><use href="#i-fleet"/></svg>Paired phones</h2>
+  <p class="mut">Phones paired with the fleet coordinator (Fleet tab). For each phone, enter the address of its model server, the certificate pin if it uses HTTPS, and the one model it offers. Then opt it in and select it.</p>
+  <div class="table-wrap"><table id="pbTable"></table></div></div>
+ <div class="card" id="pbEdit" hidden><h2><svg><use href="#i-cube"/></svg>Set up <span id="pbEditName"></span></h2>
+  <div class="row"><div><label for="pbEndpoint">Phone model server address</label><input id="pbEndpoint" placeholder="https://100.x.y.z:8080" autocomplete="off" spellcheck="false" style="width:260px"></div>
+   <div><label for="pbPin">Certificate SHA-256 pin (HTTPS)</label><input id="pbPin" placeholder="64 hex characters" autocomplete="off" spellcheck="false" style="width:300px"></div></div>
+  <div class="row"><div><label for="pbModel">One model on the phone</label><input id="pbModel" placeholder="model id the phone reports" autocomplete="off" spellcheck="false"></div>
+   <div><label for="pbKey">Phone API key (optional, leave empty to keep)</label><input id="pbKey" type="password" autocomplete="new-password"></div>
+   <div><label><input type="checkbox" id="pbOptIn"> Opt this phone in</label></div></div>
+  <p class="mut">Use the phone's numeric IP address. On the LAN, HTTPS with the pin is required. Plain HTTP is allowed only over Victorious Mesh or a local tunnel such as adb reverse. The key is stored in an owner-only file and never shown again.</p>
+  <div class="row"><button class="b" id="pbSave">Save</button><button class="b s" id="pbCancel">Cancel</button></div>
+  <div id="pbEditErr" class="mut" aria-live="polite"></div></div>
+ <div class="card"><h2><svg><use href="#i-chat"/></svg>Send a prompt to the selected phone</h2>
+  <p class="mut">Only the phone selected above answers. Nothing here changes the model running on this PC.</p>
+  <div class="row"><label for="pbPrompt">Prompt</label><input id="pbPrompt" style="flex:1;min-width:240px" autocomplete="off"></div>
+  <div class="row"><button class="b" id="pbAsk">Send to phone</button><button class="b s" id="pbUnselect">Use no phone</button></div>
+  <pre id="pbAnswer" class="mut" aria-live="polite" style="white-space:pre-wrap"></pre></div>
+</section>

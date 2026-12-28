@@ -8,3 +8,31 @@
 * Data-drive credentials (F-10): `owner.shadow` and the saved SSH keys on VICTORDATA/TORIDATA are applied at boot only when sealed by this machine (HMAC with a root-only key, bound to the drive UUID). An unapproved drive is plain storage. Approval is at the physical console (`victor-owner-setup`, root only, not in sudoers): type the password the drive claims to hold. Details: `docs/SECURITY_AUDIT.md`.
 * Revocation: Control Center → Remote access → *Revoke ALL* (SSH off, keys removed, firewall closed), *Rotate key* (API), `reset-owner` (needs current password).
 * Known limitation: any process already running as `victor` can use `victor-priv`'s non-destructive verbs (e.g. mount VICTORDATA, open the firewall port for a configured address). That is the intended single-owner trust model; it cannot set/reset the password or reach other root functionality.
+
+# Security switches (kernel hardening, Wi-Fi MAC privacy, AppArmor, automatic security updates)
+
+All four are **on by default** (automatic updates only on an installed PC). Control Center → **Security** tab, or a terminal:
+
+```sh
+victor-security status            # add --json for scripts
+victor-security off kernel        # asks for the owner password when one is set
+victor-security on kernel
+```
+
+| Switch | What it does | Off means |
+|---|---|---|
+| `kernel` | `/etc/sysctl.d/60-victor-hardening.conf`: hides kernel addresses and kernel logs from programs, `ptrace_scope=1` (debugging your own programs still works; attaching to an unrelated process needs sudo), no kexec or unprivileged BPF, protected FIFOs/regular files, no ICMP redirects or source routing, SYN cookies. Reverse-path filtering is **loose** so Tailscale keeps routing. Not changed: IP forwarding, user namespaces (browsers, containers), perf, memory overcommit. | The file is renamed to `.off`. Some settings (kexec, BPF) can only be relaxed by a restart, so it is fully off after the next restart. |
+| `wifi-mac` | `/etc/NetworkManager/conf.d/60-victor-mac-privacy.conf`: each Wi-Fi network sees its own stable made-up address for this PC. Wired networks keep the real address (Wake-on-LAN and wired reservations unchanged). | Renamed to `.off`; Wi-Fi uses the real address from the next connection. A router reservation for this PC's Wi-Fi needs to be made again after turning it on. On a temporary (live) session the made-up address changes every boot. |
+| `apparmor` | Debian's `apparmor` package with the profiles Debian packages ship themselves (no extra profile packs). | `systemctl disable apparmor` and `aa-teardown`: profiles are unloaded now and not loaded at boot. |
+| `auto-updates` | Installed PCs only. `unattended-upgrades` installs **Debian security fixes only** once a day (`/etc/apt/apt.conf.d/51victor-unattended-upgrades` clears Debian's default list, which also takes point releases) and never restarts the PC. The installer preview turns it on; `victor-installed-verify` checks it. A temporary session is never updated: its apt timers stay masked. | `/etc/apt/apt.conf.d/52victor-auto-upgrades` is rewritten with `"0"`; nothing installs by itself. VictorLinux's own packages are never installed by this. |
+
+How it is enforced [Certain, `debian-edition/tests/test_security.py`]: the switches are changed only by
+`victor-security-priv`, a root helper with fixed verbs (`set kernel|wifi-mac|apparmor|auto-updates on|off`) allowed in sudoers by exact
+path. Turning a protection **off** checks the owner's current password (same check as a password change); turning one
+**on** never asks. An owner with no password yet (a fresh temporary session) can switch freely. Config-file switches are
+renamed, never edited, so turning one back on restores exactly what VictorLinux shipped. On a temporary session a change
+lasts until power-off; on an installed PC it stays.
+
+Not yet tested [Likely]: games, local AI and containers with AppArmor on in a running desktop, and the Wi-Fi address on
+real Wi-Fi hardware. CI only builds and boots the image in a VM. The firewall (nftables, inbound blocked) is unchanged
+and not a switch here.
