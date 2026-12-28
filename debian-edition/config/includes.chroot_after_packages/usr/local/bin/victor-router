@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""victor-router: read-only status of your OpenWrt router. VictorLinux never changes a router setting.
+
+  victor-router acl                                   how to make the read-only router account (run on the router)
+  victor-router fingerprint --url https://192.168.1.1 show the router's certificate fingerprint
+  victor-router setup --url https://192.168.1.1 --user victorlinux [--fingerprint FP] [--password-stdin]
+  victor-router status [--json]
+  victor-router forget
+"""
+import argparse
+import getpass
+import json
+import os
+import sys
+
+sys.path.insert(0, os.environ.get("VICTOR_LIB", "/usr/local/lib/victorlinux"))
+import victorrouter as vr  # noqa: E402
+
+
+def data_base():
+    forced = os.environ.get("VICTOR_ROUTER_DIR")
+    if forced:
+        return forced
+    from victorlib.common import root_dir, VictorError
+    try:
+        return root_dir()
+    except VictorError as e:
+        raise vr.RouterError(str(e))
+
+
+def human_uptime(s):
+    d, s = divmod(int(s), 86400)
+    h, s = divmod(s, 3600)
+    return (f"{d} d " if d else "") + f"{h} h {s // 60} min"
+
+
+def show_status(st):
+    net = st["internet"]
+    lines = [f"Router: {st['model'] or 'unknown model'}, {st['firmware'] or 'unknown firmware'}, up {human_uptime(st['uptime_s'])}",
+             f"Internet: {'up' if net['up'] else 'DOWN'}" + (f" ({net['address']}, {net['proto']})" if net['address'] else "")]
+    for w in st["wifi"]:
+        lines.append(f"Wi-Fi {w['ssid'] or w['device']}: {w['clients']} connected")
+    lines.append(f"Devices with an address from the router: {len(st['devices'])}")
+    for d in st["devices"][:50]:
+        lines.append(f"  {d['name'] or '(no name)':<24} {d['ip']:<16} {d['mac']}")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="victor-router", description="Read-only OpenWrt router status")
+    ap.add_argument("--json", action="store_true")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("acl"); sp.add_parser("status"); sp.add_parser("forget")
+    fp = sp.add_parser("fingerprint"); fp.add_argument("--url", required=True)
+    su = sp.add_parser("setup")
+    su.add_argument("--url", required=True); su.add_argument("--user", required=True)
+    su.add_argument("--fingerprint", help="the fingerprint you already compared (skips the question)")
+    su.add_argument("--password-stdin", action="store_true")
+    a = ap.parse_args(argv)
+    out = (lambda obj, text: print(json.dumps(obj) if a.json else text))
+    try:
+        if a.cmd == "acl":
+            out({"ok": True, "acl": vr.acl_json(), "steps": vr.router_steps()}, vr.router_steps())
+            return 0
+        if a.cmd == "fingerprint":
+            c = vr.Client(a.url)
+            c.open().close()
+            fpv = c.seen_fingerprint
+            out({"ok": True, "url": c.url, "fingerprint": fpv},
+                f"{c.url} certificate SHA-256: {fpv}" if fpv else f"{c.url} uses plain http (no certificate).")
+            return 0
+        if a.cmd == "setup":
+            url, user = vr.normalize_url(a.url), vr.valid_user(a.user)
+            c = vr.Client(url)
+            c.open().close()
+            seen = c.seen_fingerprint
+            if seen:
+                if a.fingerprint:
+                    if a.fingerprint.strip().upper() != seen:
+                        raise vr.RouterError("The router's certificate changed since you compared it. Nothing was saved.")
+                elif not sys.stdin.isatty() or input(f"Router certificate SHA-256:\n  {seen}\nDoes this match the router? [y/N] ").strip().lower() != "y":
+                    raise vr.RouterError("Not confirmed. Nothing was saved.")
+            password = sys.stdin.readline().rstrip("\n") if a.password_stdin else getpass.getpass("Router password: ")
+            c.pin = seen
+            st = vr.read_status(c, user, password)
+            vr.save_config(data_base(), url, user, password, seen)
+            del password
+            out({"ok": True, "status": st, "message": "Router saved."}, "Router saved.\n" + show_status(st))
+            return 0
+        if a.cmd == "forget":
+            gone = vr.forget(data_base())
+            out({"ok": True, "message": "Router forgotten." if gone else "No router was saved."},
+                "Router forgotten." if gone else "No router was saved.")
+            return 0
+        cfg = vr.load_config(data_base())
+        if not cfg:
+            raise vr.RouterError("No router is set up yet. Run `victor-router acl` for the router steps, then `victor-router setup`.")
+        st = vr.read_status(vr.Client(cfg["url"], pin=cfg.get("pin")), cfg["user"], cfg["password"])
+        out({"ok": True, "status": st}, show_status(st))
+        return 0
+    except vr.RouterError as e:
+        print(json.dumps({"ok": False, "error": str(e)}) if a.json else str(e), file=sys.stdout if a.json else sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

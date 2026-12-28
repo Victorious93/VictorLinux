@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""VictorLinux Debian install-to-disk v1 CLI (separate from live boot)."""
+import sys
+sys.path.insert(0, "/usr/local/lib/victorlinux")
+from victorlib.disk_installer import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -49,10 +49,10 @@ class WifiAndFirstboot(unittest.TestCase):
 
     def test_firstboot_ok(self):
         cfg, errs = victorpi.parse_firstboot(
-            "# c\nFULL_NAME='Don V'\nPASSWORD_HASH=$6$salt$abc\nWIFI_COUNTRY=US\nWIFI_SSID=Home\nWIFI_PSK=12345678\n"
+            "# c\nFULL_NAME='Alex V'\nPASSWORD_HASH=$6$salt$abc\nWIFI_COUNTRY=US\nWIFI_SSID=Home\nWIFI_PSK=12345678\n"
             "SSH_AUTHORIZED_KEY=ssh-ed25519 AAAA a\nSSH_AUTHORIZED_KEY=ssh-ed25519 BBBB b\nSSH_ENABLE=yes\n")
         self.assertEqual(errs, [])
-        self.assertEqual(cfg["FULL_NAME"], "Don V"); self.assertEqual(len(cfg["SSH_AUTHORIZED_KEY"]), 2)
+        self.assertEqual(cfg["FULL_NAME"], "Alex V"); self.assertEqual(len(cfg["SSH_AUTHORIZED_KEY"]), 2)
 
     def test_firstboot_rejects(self):
         bad = {"PASSWORD=hunter22\n": "plain PASSWORD", "PASSWORD_HASH=abc\n": "crypt hash",
