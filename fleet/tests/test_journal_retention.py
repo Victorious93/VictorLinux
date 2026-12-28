@@ -86,6 +86,26 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(store_mod.EVENT_RETENTION_ROWS, 100000)
         self.assertEqual(store_mod.OUTBOX_ACKED_RETENTION_MS, 7 * 24 * 3600 * 1000)
 
+    def test_prune_still_runs_when_the_database_is_full_and_frees_the_rows(self):
+        # Deletes only free pages, so retention must not need new space: a full database can still shrink.
+        now = int(time.time() * 1000)
+        old = now - store_mod.SEEN_RETENTION_MS - 1000
+        with self.s.tx() as db:
+            db.execute("INSERT INTO outbox(device_id,msg_id,body,created_ms,acked) VALUES('dev-1','old-acked','{}',?,1)", (old,))
+            db.execute("INSERT INTO outbox(device_id,msg_id,body,created_ms,acked) VALUES('dev-1','old-unacked','{}',?,0)", (old,))
+            db.execute("INSERT INTO seen VALUES('old','dev-1',?)", (old,))
+            for i in range(10):
+                db.execute("INSERT INTO events(at_ms,level,kind) VALUES(?,'info',?)", (now, f"e{i}"))
+        fill_to_limit(self.s.db)
+        self.addCleanup(clear_limit, self.s.db)
+        with self.assertRaisesRegex(sqlite3.OperationalError, "full"):
+            with self.s.tx() as db:      # proves the database really is full for new rows
+                db.execute("INSERT INTO filler VALUES(randomblob(3900))")
+        with patch.object(store_mod, "EVENT_RETENTION_ROWS", 4):
+            self.s.prune_seen()          # must not raise
+        self.assertEqual([r["msg_id"] for r in self.s.q("SELECT msg_id FROM outbox")], ["old-unacked"])
+        self.assertEqual(self.s.one("SELECT COUNT(*) c FROM seen")["c"], 0)
+        self.assertEqual(self.s.one("SELECT COUNT(*) c FROM events")["c"], 4)
 
 class CoordinatorStorageFullTests(unittest.TestCase):
     def setUp(self):
