@@ -314,24 +314,36 @@ class TestRecovery(Base):
         w = self.worker()
         pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()
         self.tick(advance=200)
-        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("queued", 0))
+        # the retry is given back by raising the job's limit; the attempt number itself is never reused
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"], j["max_attempts"]), ("queued", 1, 2))
 
-    @unittest.expectedFailure
     def test_never_started_requeue_can_be_assigned_again(self):
-        # OPEN DEFECT (docs/VICTORLINUX_REMAINING_WORK.md, found 2026-12-27): the requeue decrements jobs.attempts but the
-        # lost attempt row stays, so the next assignment inserts the same (job_id, n) and tick() raises IntegrityError.
-        # Remove the decorator when the owner picks a fix (new attempt number vs. raising max_attempts); the assertions
-        # below are the acceptance check: the job is assigned again with a number that was never used before.
+        # Fixed 2026-12-27 (docs/VICTORLINUX_REMAINING_WORK.md): the requeue used to decrement jobs.attempts while the
+        # lost attempt row stayed, so the next assignment reused (job_id, n) and tick() raised IntegrityError.
         w1, w2 = self.worker("one"), self.worker("two")
         pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()
         holder = w1 if self.coord.s.one("SELECT device_id FROM attempts WHERE job_id=?", (f"{pid}.a",))["device_id"] == w1.device_id else w2
         self.coord.revoke_device(holder.device_id)
-        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("queued", 0))
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"], j["max_attempts"]), ("queued", 1, 2))
         self.tick()
-        j = self.job(pid, "a"); self.assertEqual(j["state"], "assigned")
-        used = [r["n"] for r in self.coord.s.q("SELECT n FROM attempts WHERE job_id=?", (f"{pid}.a",))]
-        self.assertEqual(len(used), len(set(used)))
-        self.assertEqual(len(used), 2)
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("assigned", 2))
+        used = sorted(r["n"] for r in self.coord.s.q("SELECT n FROM attempts WHERE job_id=?", (f"{pid}.a",)))
+        self.assertEqual(used, [1, 2])
+        other = w2 if holder is w1 else w1
+        self.assertEqual(self.coord.s.one("SELECT device_id FROM attempts WHERE job_id=? AND n=2", (f"{pid}.a",))["device_id"],
+                         other.device_id)
+
+    def test_never_started_lease_expiry_reassigns_with_new_number_and_fences_old(self):
+        w = self.worker()
+        pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()
+        w.exchange(); a1 = w.take("assignment")[0]["payload"]; self.assertEqual(a1["attempt"], 1)
+        self.tick(advance=200)                                    # lease expires before the worker ever acked
+        self.assertEqual(self.job(pid, "a")["state"], "queued")
+        w.hello(); self.tick()
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("assigned", 2))
+        st, body = w.exchange([w.msg("complete", {"job_id": a1["job_id"], "attempt": 1, "result": {"ok": True}})])
+        self.assertEqual(body["results"][0]["error"]["code"], "stale_attempt")   # the old number stays fenced off
+        self.assertEqual(self.job(pid, "a")["state"], "assigned")
 
     def test_reconnect_reconciliation_phone_reboot(self):
         w = self.worker(); pid = self.plan([{"key": "a", "op": "hash_files", "idempotent": True, "max_attempts": 2}]); self.tick(); self._start(w, pid, "a")
