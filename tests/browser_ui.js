@@ -607,8 +607,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.evaluate(() => refresh());
   await page.waitForSelector('#connErr');
   assert.equal(await page.locator('#upd').innerText(), 'offline');
+  // Failed status polls (every 4 s) must update the banner text in place, not replace the banner:
+  // replacing it detached the Retry button mid-click. Drive extra failed polls directly, no sleeps.
+  const retryButton = await page.locator('#bRetry').elementHandle();
+  for (let i = 0; i < 3; i++) await page.evaluate(() => refresh());
+  await page.waitForFunction(() => /attempts; retrying every 4 s/.test(document.querySelector('#connErr').textContent));
+  assert.equal(await retryButton.evaluate(el => el.isConnected && el === document.querySelector('#bRetry')), true,
+    'Retry button was replaced by a failed status poll');
+  assert.equal(await page.locator('#connErr').count(), 1);
   await page.unroute('**/api/status');
-  await page.click('#bRetry');
+  await page.locator('#bRetry').click();
   await page.waitForFunction(() => !document.querySelector('#connErr') && /updated/.test(document.querySelector('#upd').textContent));
   console.log('PASS connection error banner and retry');
   if (process.env.VICTOR_SHOTS_DIR) {
