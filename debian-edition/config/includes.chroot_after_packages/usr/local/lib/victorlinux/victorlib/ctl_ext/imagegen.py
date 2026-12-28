@@ -6,6 +6,7 @@ are saved to images/out.
 import os, subprocess
 from ..common import VictorError, data_path
 from .. import imagegen
+from .. import remotestore
 
 NAME = "image"
 POPEN = subprocess.Popen
@@ -55,6 +56,9 @@ def handle(a):
         if a.cmd == "generate":
             job = {"prompt": a.prompt, "negative": a.negative, "width": a.width, "height": a.height, "steps": a.steps,
                    "cfg": a.cfg, "seed": a.seed, "sampler": a.sampler}
+            why = remotestore.inference_refusal(c.get("model")) if c.get("model") else None
+            if why:                                   # remote storage: files only, never inference
+                raise VictorError(why)
             path = imagegen.generate(c, job, data_path("images", "out"), popen=POPEN)
             return {"ok": True, "file": path}
     except imagegen.ImageGenError as e:

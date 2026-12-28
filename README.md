@@ -32,7 +32,7 @@ Fleet is optional and stays off until you enable it. VictorLinux still works as 
 | [VictorRoute model preview](fleet/docs/LINUX_WORKER.md#victorroute-preview) | Recommends eligible model and worker pairs from supplied benchmark results and explains exclusions. The preview does not start jobs or send prompts. | Verify the recommendation with measurements from paired hardware. |
 | [Training Center status](fleet/experiments/TRAINING_RECEIPT.md) | The read-only synthetic status format is merged and tested on Linux. | Phone monitoring, starting and stopping real training, and model activation are not verified. |
 
-The scheduler keeps lease fences separate from the retry budget, so reassigning an unstarted job cannot reuse a prior fence. Local synthetic SQLite regression passed; CI and physical-worker acceptance are separate.
+The scheduler numbers each assignment from the latest retained attempt, so reassigning an unstarted job cannot reuse a prior fence. Local synthetic SQLite regression passed; CI and physical-worker acceptance are separate.
 
 The VictorBots → DroidCommand → VictorSMS draft-and-decline test is still pending on an isolated device. CI images and synthetic tests are not a public ISO release or proof of physical-device operation.
 
@@ -55,6 +55,7 @@ See [PC node setup and installed-system roadmap](docs/pc-node.md). The `victor-n
 | **Optional API** | Authenticated OpenAI-compatible endpoint for DroidCommand-AI, VictorSuite, [Victorious Browser](https://github.com/Victorious93/victorious-browser); the admin UI never leaves `127.0.0.1` |
 | **Model Link** | Paired phones use this PC's local models as if they were on the phone, over pinned HTTPS or your own Victorious Mesh, never the public internet and never a cloud relay. Per-device model allowlist, network scope, rate limit, optional concurrency and token budget, pause and revoke in the **Linked devices** tab ([notes and client contract](docs/model-link.md)). Simulated phones only so far |
 | **Phone Boost** | The reverse of Model Link: a paired phone running a small local model can answer prompts from this PC for one chosen model, off by default and opted in per phone, over Victorious Mesh or pinned HTTPS on the LAN. Simulated phones only; any benefit is unmeasured ([notes](docs/PHONE_BOOST.md)). |
+| **Continuity** | Control Center **Continuity** tab for Victorious Continuity directional grants. Sharing is off by default: while it is off, the PC works standalone, stays local-only and uses no cloud relay. You can grant a paired peer a direction (phone to PC, PC to phone, or phone to phone) and a capability (files, sms, clipboard, notifications, tabs, documents, workspace) with an expiry. Active grants can be revoked, including **Revoke peer**, and both ask for confirmation. The tab also lists outstanding Continuity requests and a redacted decision log. |
 | **Fleet** | Optional coordination of enrolled Linux workers and 3–4 phones ([fleet integration](docs/fleet-integration.md)); off until you turn it on. Mesh peers are network-only |
 | **Phone mirroring** | Optional **VictorLinux Phone** Tk app (`victor-phone-gui`) on GUI builds, plus `victor-phone-headless` (adb/scrcpy CLI) on every profile, to mirror and control a USB-connected Android phone, with audio and recording. The image still builds if scrcpy is missing ([notes](docs/phone-mirroring.md)) |
 | **Phone as keyboard** | Optional Bluetooth pairing and a Wi-Fi input service so [Victorious Keyboard](https://github.com/Victorious93/Victorious-Keyboard) can type and move the pointer on this PC. Both stay off until you turn them on. USB HID from the phone needs no PC software ([notes](docs/phone-as-keyboard.md), [protocol](docs/VICTOR_INPUT_PROTOCOL.md)) |
@@ -154,6 +155,8 @@ The same screen is in the Control Center's **Storage** tab (same code behind bot
 If a chosen drive is unplugged, saving to it **stops with an explanation**: nothing is silently written to RAM or another disk. Duplicate UUIDs or labels are reported, never guessed.
 FAT32 refuses single files of 4 GiB or more *before* a copy starts. Details, behaviour table and limits: **[docs/storage.md](docs/storage.md)**.
 
+**Optional remote storage:** the Storage tab can attach SMB, NFS, SSHFS, WebDAV or cloud (rclone) locations as file destinations. It is off by default, credentials stay in a local owner-only file, and remotes are never used for AI inference or as a model fallback. See [docs/remote-storage.md](docs/remote-storage.md).
+
 ## Boot media
 
 | Method | Status |
@@ -161,6 +164,7 @@ FAT32 refuses single files of 4 GiB or more *before* a copy starts. Details, beh
 | **USB stick, raw hybrid image + `VICTORDATA`** (`make-usb.sh`, default; `--encrypt` makes the new data partition LUKS2) | UEFI + BIOS; layout planner and GPT path tested on loop devices and in QEMU with a generic test image; the VictorLinux ISO on real hardware is **not** verified |
 | **USB stick written by [Victorious Flash](https://github.com/Victorious93/victorious-flash)** (desktop or Android OTG) | Raw ISO write only; Flash does **not** create `VICTORDATA` and does not support targets above 2 TiB. Use the native VictorLinux media tool for persistent boot media ([comparison](docs/BOOT_CHECKLIST.md#victorious-flash-writing-a-stick-or-booting-from-a-phone)). |
 | **Phone as read-only boot medium** (rooted Android, USB gadget) | Unchanged. Persistence comes from a **separate** writable drive; any ext4/btrfs/xfs volume can be the state drive |
+| **External drive not reported as USB** (`make-usb.sh --allow-non-usb-external`) | Opt-in plus a second confirmation `--confirm-external 'EXTERNAL SERIAL'`; system, boot and mounted disks stay refused ([details](docs/usb.md#external-drives-that-do-not-report-usb-transport)) |
 | Ventoy (`--layout ventoy`) | Optional. An earlier UEFI boot failure with this ISO is **unresolved** |
 | Flash's no-root HTTP/EFI path | Ubuntu/casper only; **not supported** for VictorLinux |
 
@@ -202,6 +206,7 @@ Try `victor-hardware`, or *Check this PC & suggest models* in the Control Center
 [Small-LLM fine-tuning](docs/SMALL_LLM_FINETUNING.md) validates a local JSONL dataset, applies 16 GB ROCm LoRA/QLoRA presets, writes a TRAINING_RECEIPT v1 log, and registers an exported GGUF without promoting it. Not tried on a physical RX 6800 XT.
 [Storage health and encrypted backups](docs/storage-health-backups.md): free-space and read-only SMART warnings with fixes, passphrase-encrypted backups of settings and chats (secrets only if you opt in), and a verified two-step restore.
 [API keys and phone pairing](docs/api-keys-and-pairing.md): one named key per app with optional expiry and per-minute limit, a usage log without keys or content, instant revoke, and an opt-in *Pair phone* QR that carries a single-use token, never a key (Arch edition).
+**Model picker fit and benchmark (Arch Control Center):** on the *Models* tab, each local GGUF in the model picker is labelled **Fits**, **Tight** or **Won't fit (would spill to CPU / swap)**. The label compares the estimated memory need (file size + KV cache for the chosen context + overhead) with available RAM, or with free VRAM when a GPU backend with dedicated memory is selected. A model that won't fit shows a warning before it is loaded, and you can still load it. **Benchmark selected model (local tokens/sec)** runs one short llama-bench on the selected model only when you press it, shows prompt and generation tokens/sec plus peak memory, and saves the last result per model locally so the picker shows it. It never downloads anything and never changes the model file; models on remote storage are refused. The Control Center listens on 127.0.0.1 only, and its API refuses browser requests that are not same-origin (foreign `Origin` or `Sec-Fetch-Site`) with 403. The Debian Tk Control Center does not have these picker labels yet.
 Import a model with `victor-model-import FILE.gguf` (or `--to-storage` for a chosen models drive). Downloading models is never automatic.
 
 [Victorious Browser](https://github.com/Victorious93/victorious-browser) (Android) is the phone companion (Tools → VictorLinux PC): see the [companion API](docs/companion-api.md). It is an Android app, not a Linux desktop browser.
@@ -221,7 +226,7 @@ Import a model with `victor-model-import FILE.gguf` (or `--to-storage` for a cho
 ## Documentation
 
 [User manual](docs/MANUAL.md) · [Boot checklist](docs/BOOT_CHECKLIST.md) · [Fleet acceptance checklist](docs/FLEET_ACCEPTANCE.md) · [Security audit](docs/SECURITY_AUDIT.md) ·
-[Storage](docs/storage.md) · [Boot media / USB](docs/usb.md) · [Build](docs/build.md) · [Hardware & models](docs/hardware-and-models.md) · [AMD GPU](docs/amd-gpu.md) · [Remote access](docs/remote-access.md) ·
+[Storage](docs/storage.md) · [Remote storage](docs/remote-storage.md) · [Boot media / USB](docs/usb.md) · [Phone boot drive](docs/PHONE_BOOT.md) · [Build](docs/build.md) · [Hardware & models](docs/hardware-and-models.md) · [AMD GPU](docs/amd-gpu.md) · [Remote access](docs/remote-access.md) ·
 [Security](docs/security.md) · [Maintenance](docs/maintenance.md) · [Fleet integration](docs/fleet-integration.md) · [Companion API](docs/companion-api.md) · [Model Link](docs/model-link.md) · [Flash companion changes](docs/flash-companion-changes.md) ·
 [Task adapters](docs/TASK_ADAPTERS.md) · [Phone mirroring](docs/phone-mirroring.md) · [Phone as keyboard](docs/phone-as-keyboard.md) · [Victorious Mesh](docs/victorious-mesh.md) · [Debian edition](debian-edition/README.md) · [Raspberry Pi edition](docs/raspberry-pi.md)
 [Fleet integration plan](docs/FLEET_INTEGRATION_PLAN.md) · [Clients](docs/clients.md) · [Security backend (SET/Metasploit)](docs/security-backend.md)
@@ -274,3 +279,7 @@ Upstream trademarks and product names remain their owners'.
 
 Runtime and build components keep their own licenses: [llama.cpp](https://github.com/ggml-org/llama.cpp), [Arch Linux](https://archlinux.org/), [Debian](https://www.debian.org/),
 [Ventoy](https://github.com/ventoy/Ventoy) (GPLv3, used unmodified as a separate tool), [scrcpy](https://github.com/Genymobile/scrcpy) (Apache-2.0), and the optional ComfyUI, SD.Next, InvokeAI, SillyTavern, vLLM and nvidia-pstated packs.
+
+## Security checks
+
+`.github/workflows/security-scan.yml` scans for committed secrets (gitleaks, full git history) and known-vulnerable dependencies (osv-scanner, plus direct Gradle dependencies) on every pull request, on pushes to `main` and weekly. It is report-only: findings show as warnings and in the run summary, with secret values redacted, and never block a merge.

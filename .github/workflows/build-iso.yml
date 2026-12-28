@@ -5,7 +5,7 @@ name: Build ISO
 #
 # Cost: one amd/gui build compiles llama.cpp inside the image chroot (roughly an hour or more on a hosted runner),
 # plus ~15-30 min for the QEMU boot test. So it runs only on PRs that touch Arch-edition files (or by hand), never on
-# unrelated PRs, and the `arch-iso` concurrency group keeps at most one Arch build running repo-wide.
+# unrelated PRs. Concurrency is per ref (see below), so one PR's build never cancels another PR's.
 on:
   workflow_dispatch:
     inputs:
@@ -44,9 +44,15 @@ on:
       - "debian-edition/tests/vm_test.py"
       - ".github/workflows/build-iso.yml"
 
+# One group per ref (a PR's refs/pull/N/merge, or the branch of a manual run), not one repo-wide group.
+# The old repo-wide `arch-iso` group kept only one pending run, so a newer run on any branch cancelled
+# the older pending run of an unrelated PR before its build started.
+# Pull requests: a new push cancels that same PR's older run, which it supersedes.
+# Manual runs (main or release builds): never cancelled; they wait in line (up to 100 pending per ref).
 concurrency:
-  group: arch-iso
-  cancel-in-progress: false
+  group: arch-iso-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
 
 permissions:
   contents: read

@@ -304,7 +304,9 @@ class Coordinator:
                 if j["attempts"] < j["max_attempts"] or never_started:
                     new, note = "queued", f"requeued after lost attempt {a['n']}: {why}"
                     if never_started:
-                        db.execute("UPDATE jobs SET attempts=attempts-1 WHERE id=?", (a["job_id"],))   # nothing ran; do not burn a retry
+                        # Nothing ran, so give the retry back. Keep `attempts` (it is also the fencing number: the next
+                        # assignment is n+1, never a reused n) and raise the job's own limit by one instead.
+                        db.execute("UPDATE jobs SET max_attempts=max_attempts+1 WHERE id=?", (a["job_id"],))
                 else:
                     new, note = "failed", f"attempts exhausted: {why}"
             else:

@@ -230,10 +230,10 @@ class TestAttemptFences(unittest.TestCase):
         jid = f"{pid}.a"
         self.coord.tick(); old, = self.take(); self.assertEqual(old["payload"]["attempt"], 1)
         self.t += 200; self.coord.tick()
-        self.assertEqual((self.job(jid)["state"], self.job(jid)["attempts"]), ("queued", 0))
+        self.assertEqual((self.job(jid)["state"], self.job(jid)["attempts"]), ("queued", 1))  # main (#273): attempts is not decremented
         self.hello([{"job_id": jid, "attempt": 1}]); self.coord.tick()
         messages = self.take(); retry, = [m["payload"] for m in messages if m["type"] == "assignment"]
-        self.assertEqual((retry["attempt"], retry["fence"], self.job(jid)["attempts"]), (2, 2, 1))
+        self.assertEqual((retry["attempt"], retry["fence"], self.job(jid)["attempts"]), (2, 2, 2))
         self.assertTrue(any(m["type"] == "cancel" and m["payload"]["attempt"] == 1 for m in messages))
         with self.assertRaises(ProtocolError) as e:
             self.message("complete", {"job_id": jid, "attempt": 1, "result": {"stale": True}})
@@ -242,7 +242,8 @@ class TestAttemptFences(unittest.TestCase):
         self.message("ack", {"job_id": jid, "attempt": 2})
         self.message("fail", {"job_id": jid, "attempt": 2, "error": {"code": "internal", "message": "synthetic"}, "side_effects": "none"})
         self.coord.tick(); final, = [m["payload"] for m in self.take() if m["type"] == "assignment"]
-        self.assertEqual((final["attempt"], final["fence"], self.job(jid)["attempts"]), (3, 3, 2))
+        self.assertEqual((final["attempt"], final["fence"], self.job(jid)["attempts"]), (3, 3, 3))
+        self.assertEqual(self.job(jid)["max_attempts"], 3)  # the unstarted loss gave its retry back by raising the limit
         self.coord.cancel_job(jid)
         self.assertTrue(any(m["type"] == "cancel" and m["payload"]["attempt"] == 3 for m in self.take()))
         self.message("cancel_ack", {"job_id": jid, "attempt": 3, "state": "stopped"})
@@ -371,21 +372,30 @@ class TestRecovery(Base):
         w = self.worker()
         pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()
         self.tick(advance=200)
-        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("queued", 0))
+        # the retry is given back by raising the job's limit; the attempt number itself is never reused
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"], j["max_attempts"]), ("queued", 1, 2))
 
     def test_never_started_requeue_can_be_assigned_again(self):
         # A never-started attempt consumes no retry, but its fence is never reused.
+        # Fixed 2026-12-27 (docs/VICTORLINUX_REMAINING_WORK.md): the requeue used to decrement jobs.attempts while the
+        # lost attempt row stayed, so the next assignment reused (job_id, n) and tick() raised IntegrityError.
         w1, w2 = self.worker("one"), self.worker("two")
         pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()
         holder = w1 if self.coord.s.one("SELECT device_id FROM attempts WHERE job_id=?", (f"{pid}.a",))["device_id"] == w1.device_id else w2
         self.coord.revoke_device(holder.device_id)
-        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("queued", 0))
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"], j["max_attempts"]), ("queued", 1, 2))
         self.tick()
         j = self.job(pid, "a"); self.assertEqual(j["state"], "assigned")
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("assigned", 2))
+        used = sorted(r["n"] for r in self.coord.s.q("SELECT n FROM attempts WHERE job_id=?", (f"{pid}.a",)))
+        self.assertEqual(used, [1, 2])
+        other = w2 if holder is w1 else w1
+        self.assertEqual(self.coord.s.one("SELECT device_id FROM attempts WHERE job_id=? AND n=2", (f"{pid}.a",))["device_id"],
+                         other.device_id)
         used = [r["n"] for r in self.coord.s.q("SELECT n FROM attempts WHERE job_id=?", (f"{pid}.a",))]
         self.assertEqual(len(used), len(set(used)))
         self.assertEqual(sorted(used), [1, 2])
-        self.assertEqual(j["attempts"], 1)  # Still only one budget unit reserved.
+        self.assertEqual(j["attempts"], 2)  # main (#273, owner option b) keeps the attempt count; the retry is given back via max_attempts.
         survivor = w2 if holder is w1 else w1
         _, body = survivor.exchange()
         current, = [m["payload"] for m in body["messages"] if m["type"] == "assignment"]
@@ -399,6 +409,18 @@ class TestRecovery(Base):
                                      "result": {"ok": True}, "artifacts": [{"name": "current.bin", "size": 7, "sha256": sha}]})])
         self.assertTrue(body["results"][0]["ok"], body)
         self.assertEqual(self.job(pid, "a")["state"], "succeeded")
+
+    def test_never_started_lease_expiry_reassigns_with_new_number_and_fences_old(self):
+        w = self.worker()
+        pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()
+        w.exchange(); a1 = w.take("assignment")[0]["payload"]; self.assertEqual(a1["attempt"], 1)
+        self.tick(advance=200)                                    # lease expires before the worker ever acked
+        self.assertEqual(self.job(pid, "a")["state"], "queued")
+        w.hello(); self.tick()
+        j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("assigned", 2))
+        st, body = w.exchange([w.msg("complete", {"job_id": a1["job_id"], "attempt": 1, "result": {"ok": True}})])
+        self.assertEqual(body["results"][0]["error"]["code"], "stale_attempt")   # the old number stays fenced off
+        self.assertEqual(self.job(pid, "a")["state"], "assigned")
 
     def test_reconnect_reconciliation_phone_reboot(self):
         w = self.worker(); pid = self.plan([{"key": "a", "op": "hash_files", "idempotent": True, "max_attempts": 2}]); self.tick(); self._start(w, pid, "a")

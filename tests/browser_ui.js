@@ -95,6 +95,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.click('#bMeshJoin');
   await page.waitForFunction(() => /https/.test(document.getElementById('toast').textContent));
   assert.equal(await page.locator('#meshKey').inputValue(), '');
+  await page.selectOption('#meshSvc', 'tailscale');
+  assert.ok(await page.locator('#meshUrl').isDisabled());
+  assert.equal(await page.locator('#meshUrl').inputValue(), '');
+  await page.selectOption('#meshSvc', 'headscale');
+  assert.ok(!(await page.locator('#meshUrl').isDisabled()));
   const bad = await page.evaluate(() => api('/api/mesh', {action: 'join', url: 'https://hs.example.com', key: 'short'}));
   assert.ok(/pre-auth key/.test(bad.error) && !/short/.test(bad.error));
   assert.ok((await page.evaluate(() => api('/api/mesh', {action: 'set', toggle: 'rm -rf', on: true}))).error);
@@ -161,6 +166,31 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.waitForFunction(() => /selected/.test(document.querySelector('#libTable tr[data-path]').innerText));
   assert.match(await page.locator('#mSel').inputValue(), /tiny-Q4_K_M\.gguf$/);
   console.log('PASS model library: quant, background hash, remembered settings, apply');
+  // Model picker: RAM-fit labels, won't-fit warning (a warning, not a block), on-demand local benchmark
+  await page.locator('[data-t="models"]').click();
+  await page.waitForFunction(() => / · (Fits|Tight|Won't fit|Fit unknown)/.test([...document.querySelectorAll('#mSel option')].map(o => o.textContent).join('|')));
+  assert.match(await page.locator('#mSel option:checked').textContent(), /tiny-Q4_K_M\.gguf.* · Fits/);
+  assert.match(await page.locator('#fitList').innerText(), /tiny-Q4_K_M\.gguf[\s\S]*Fits/);
+  assert.equal(await page.locator('#fitWarn').isVisible(), false);
+  assert.match(await page.locator('#benchOut').innerText(), /no benchmark yet/);
+  const benchReply = page.waitForResponse(r => r.url().includes('/api/model-bench'));
+  await page.click('#bBench');
+  const benchStatus = (await benchReply).status();
+  assert.ok([400, 500].includes(benchStatus), 'benchmark without llama-bench reports an error, got ' + benchStatus);
+  await page.waitForFunction(() => /llama-bench|llama-server|runtime|Benchmark/.test(document.querySelector('#benchOut').textContent) && !/Benchmarking locally/.test(document.querySelector('#benchOut').textContent));
+  await page.route('**/api/model-fit*', async route => {
+   const resp = await route.fetch(); const j = await resp.json();
+   for (const m of j.models || []) { m.label = "Won't fit (would spill to CPU / swap)"; m.warning = 'Test warning.'; }
+   await route.fulfill({response: resp, json: j});
+  });
+  await page.locator('#sBackend').selectOption('cpu');
+  await page.waitForFunction(() => [...document.querySelectorAll('#mSel option')].some(o => /Won't fit \(would spill to CPU \/ swap\)/.test(o.textContent)));
+  await page.waitForFunction(() => !document.querySelector('#fitWarn').hidden);
+  assert.match(await page.locator('#fitWarn').innerText(), /Warning: tiny-Q4_K_M\.gguf: Won't fit \(would spill to CPU \/ swap\)/);
+  await page.unroute('**/api/model-fit*');
+  await page.locator('#sBackend').selectOption('auto');
+  await page.waitForFunction(() => document.querySelector('#fitWarn').hidden);
+  console.log('PASS model picker: RAM-fit labels, won\'t-fit warning, on-demand benchmark button');
   await page.locator('[data-t="dash"]').click();
   await page.locator('#bAdvice').click();
   await page.waitForFunction(() => document.querySelector('#advice').textContent.includes('Memory pool:'));
@@ -602,8 +632,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.evaluate(() => refresh());
   await page.waitForSelector('#connErr');
   assert.equal(await page.locator('#upd').innerText(), 'offline');
+  // Failed status polls (every 4 s) must update the banner text in place, not replace the banner:
+  // replacing it detached the Retry button mid-click. Drive extra failed polls directly, no sleeps.
+  const retryButton = await page.locator('#bRetry').elementHandle();
+  for (let i = 0; i < 3; i++) await page.evaluate(() => refresh());
+  await page.waitForFunction(() => /attempts; retrying every 4 s/.test(document.querySelector('#connErr').textContent));
+  assert.equal(await retryButton.evaluate(el => el.isConnected && el === document.querySelector('#bRetry')), true,
+    'Retry button was replaced by a failed status poll');
+  assert.equal(await page.locator('#connErr').count(), 1);
   await page.unroute('**/api/status');
-  await page.click('#bRetry');
+  await page.locator('#bRetry').click();
   await page.waitForFunction(() => !document.querySelector('#connErr') && /updated/.test(document.querySelector('#upd').textContent));
   console.log('PASS connection error banner and retry');
   if (process.env.VICTOR_SHOTS_DIR) {
@@ -633,6 +671,48 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
   await page.emulateMedia({colorScheme: 'dark'});
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
+  // Remote storage (optional): a card inside the Storage tab, off by default, credentials never echoed back.
+  await page.locator('[data-t="storage"]').click();
+  await page.waitForSelector('#t-storage #rsCard');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage off');
+  assert.equal(await page.locator('#rsBody').isVisible(), false);
+  assert.match(await page.locator('#rsRule').innerText(), /never used for AI inference or as a model fallback/);
+  assert.equal(await page.locator('#nav button[data-t="remote_storage"]').count(), 0);   // not a separate tab
+  await page.click('#rsOn');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage on');
+  assert.equal(await page.locator('#rsBody').isVisible(), true);
+  assert.equal(await page.locator('#rsPass').getAttribute('type'), 'password');
+  const rsSecret = 'ui-secret-' + Date.now();
+  const rsResponses = [];
+  page.on('response', async r => { if (r.url().includes('/api/remote-storage')) { try { rsResponses.push(await r.text()); } catch (e) {} } });
+  await page.selectOption('#rsProto', 'smb');
+  await page.fill('#rsName', 'Test NAS');
+  await page.fill('#rsHost', 'nas.invalid');
+  await page.fill('#rsShare', 'docs');
+  await page.fill('#rsUser', 'me');
+  await page.fill('#rsPass', rsSecret);
+  await page.click('#rsAdd');                       // refused: saving credentials needs the confirmation
+  await page.waitForFunction(() => /Confirm/.test(document.getElementById('toast').textContent));
+  assert.equal(await page.locator('#rsTable tr[data-remote]').count(), 0);
+  await page.check('#rsConfirmCreds');
+  await page.check('.rsRole[value="documents"]');
+  await page.fill('#rsPass', rsSecret);
+  await page.click('#rsAdd');
+  await page.waitForSelector('#rsTable tr[data-remote="test-nas"]');
+  const rsRow = await page.locator('#rsTable tr[data-remote="test-nas"]').innerText();
+  assert.match(rsRow, /\/\/nas\.invalid\/docs/);
+  assert.match(rsRow, /credentials saved/);
+  assert.equal(await page.locator('#rsPass').inputValue(), '');
+  assert.equal((await page.content()).includes(rsSecret), false, 'password echoed into the page');
+  assert.equal(rsResponses.some(t => t.includes(rsSecret)), false, 'password returned by the API');
+  const rsBg = await page.locator('#rsCard').evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.notEqual(rsBg, 'rgb(255, 255, 255)');
+  page.once('dialog', d => d.accept());
+  await page.click('#rsTable tr[data-remote="test-nas"] button[data-rs-act="remove"]');
+  await page.waitForFunction(() => !document.querySelector('#rsTable tr[data-remote="test-nas"]'));
+  await page.click('#rsOff');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage off');
+  console.log('PASS remote storage card in Storage: off by default, files-only rule, credential confirmation, no password echo, remove');
   await page.evaluate(() => { sessionStorage.tab = 'obsolete-tab'; });
   await page.reload(); await page.waitForSelector('#t-dash.on');
   assert.deepEqual(errors, []);
