@@ -104,6 +104,10 @@ footer{color:var(--mut);font-size:11px;text-align:center;padding:14px 24px 28px;
   <div><label>Threads (0 auto)</label><input id="sThr" type="number" style="width:80px"></div>
   <div><label>RAM cap MiB (0 none)</label><input id="sMem" type="number" style="width:100px"></div>
   <div><label>Idle unload s (0 off)</label><input id="sIdle" type="number" style="width:100px"></div></div>
+  <div id="fitList" aria-live="polite" style="margin:8px 0"></div>
+  <div id="fitWarn" class="banner warn" role="alert" hidden style="margin:8px 0"><span id="fitWarnText"></span></div>
+  <div class="row"><button class="b s" id="bBench" type="button">Benchmark selected model (local tokens/sec)</button></div>
+  <div id="benchOut" class="mut" aria-live="polite" style="margin:8px 0">The benchmark runs only when you press the button. It uses the local llama.cpp and never downloads anything.</div>
   <div id="est" class="mut" style="margin:8px 0">Pick a model to see the estimate.</div>
   <div class="row"><button class="b" id="bSave">Save settings</button><button class="b s" id="bEst">Re-estimate</button></div>
   <p class="mut">The RAM cap is an estimate-based safety check (start is refused if the estimate exceeds it), not a kernel-enforced limit.</p></div>
@@ -439,7 +443,7 @@ async function loadModels(){const j=await api("/api/models");if(j.error)return;c
  const saved=$("mProj").value;const extra=(j.projectors||[]).map(m=>`<option value="${esc(m.path)}">${esc(m.name)}</option>`).join("");
  $("mProj").innerHTML=`<option value="">Automatic: a matching mmproj next to the model</option><option value="off">Off: text only</option>`+extra;
  if([...$("mProj").options].some(o=>o.value===saved))$("mProj").value=saved;
- $("dirs").innerHTML=j.dirs.filter(Boolean).map(esc).join("<br>");if(cur)estimate();visionNote()}
+ $("dirs").innerHTML=j.dirs.filter(Boolean).map(esc).join("<br>");if(cur)estimate();visionNote();loadFit()}
 async function visionNote(){const p=$("mSel").value;if(!p){$("mProjNote").textContent="Pick a model to look for an mmproj file next to it. Nothing is downloaded.";return}const j=await api("/api/vision?model="+encodeURIComponent(p)+"&mmproj="+encodeURIComponent(mmprojValue()));
  if(j.error){$("mProjNote").textContent=j.error;return}const r=j.resolved||{};$("mProjNote").textContent=(r.note||"")+ (r.path?" ("+r.path+")":"")}
 async function estimate(){const p=$("mSel").value;if(!p){$("est").textContent="Pick a model to see the estimate.";return}const j=await api(`/api/estimate?path=${encodeURIComponent(p)}&ctx=${$("sCtx").value}`);
@@ -467,10 +471,21 @@ $("libTable").onclick=async e=>{const b=e.target.closest("button[data-lib]");if(
  await busy(b,async()=>{const j=await api("/api/library",{action:act,path});if(res(j,j.message||(act==="hash"?"Hashing started":"Done"))){if(act==="apply"){filled=false;await refresh()}await loadLibrary()}})};
 $("bHashAll").onclick=async()=>{if(res(await api("/api/library",{action:"hash-all"}),"Hashing started in the background"))loadLibrary()};
 $("bHashStop").onclick=async()=>{await api("/api/library",{action:"cancel"});setTimeout(loadLibrary,300)};
-$("mSel").onchange=()=>{estimate();visionNote()};$("mProj").onchange=visionNote;$("mProjPath").onchange=visionNote;$("bEst").onclick=estimate;
+$("mSel").onchange=()=>{estimate();visionNote();showFit()};$("mProj").onchange=visionNote;$("mProjPath").onchange=visionNote;$("bEst").onclick=estimate;
 $("bSave").onclick=async()=>{if(res(await api("/api/settings",{model:$("mSel").value,backend:$("sBackend").value,ctx:+$("sCtx").value,ctx_auto:$("sCtxAuto").checked,gpu_layers:+$("sNgl").value,threads:+$("sThr").value,memory_limit_mb:+$("sMem").value,idle_unload_s:+$("sIdle").value,mmproj:mmprojValue()}),"Settings saved")){filled=false;refresh()}};
 $("bDir").onclick=async()=>{const d=$("dAdd").value.trim();if(!d)return;const cur=S.settings.extra_model_dirs.concat([d]);if(res(await api("/api/settings",{extra_model_dirs:cur}),"Directory added")){filled=false;await refresh();loadModels()}};
-$("bStart").onclick=async()=>{$("bStart").disabled=true;toast("Starting… (large models take a while to load)");const j=await api("/api/llm/start",{});if(j.ok){toast("Server started")}else{toast(j.error+(j.log?"\n"+j.log.slice(-400):""),"bad")}refresh()};
+let FIT={};let BENCHING=false;
+function fitClass(l){return l==="Fits"?"ok":l==="Tight"?"warn":l&&l.startsWith("Won't fit")?"bad":"mut"}
+function benchText(b){return b?`last benchmark: prompt ${(+b.prompt_tokens_per_s).toFixed(1)} tok/s · generation ${(+b.generation_tokens_per_s).toFixed(1)} tok/s${b.peak_memory_bytes?` · peak memory ${G(b.peak_memory_bytes)}`:""}`:""}
+async function loadFit(){const ctx=+$("sCtx").value||4096;const j=await api(`/api/model-fit?ctx=${ctx}&backend=${encodeURIComponent($("sBackend").value)}`);if(j.error||!j.models)return;FIT={};for(const m of j.models)FIT[m.path]=m;
+ const sel=$("mSel");for(const o of sel.options){if(!o.value)continue;const m=FIT[o.value];if(!m)continue;const base=o.dataset.base||(o.dataset.base=o.textContent);o.textContent=`${base} · ${m.label}${m.bench?` · ${(+m.bench.generation_tokens_per_s).toFixed(1)} tok/s`:""}`}
+ $("fitList").innerHTML=j.models.length?`<p class="mut">Memory fit at ${j.ctx} context on ${esc(j.backend||"this PC")} (estimate, a warning and not a block):</p>`+j.models.map(m=>`<div class="model-choice" data-fit="${esc(m.path)}"><b>${esc(m.name)}</b> <span class="pill ${fitClass(m.label)}">${esc(m.label)}</span>${m.bench?` <span class="pill plain">${esc(benchText(m.bench))}</span>`:""}<p class="mut">~${G(m.estimated_total||0)} needed · ${esc(m.memory||"")} ${G(m.available||0)} available</p></div>`).join(""):"";
+ showFit()}
+function showFit(){const m=FIT[$("mSel").value];const w=$("fitWarn");if(m&&m.label&&m.label.startsWith("Won't fit")){w.hidden=false;$("fitWarnText").textContent=`Warning: ${m.name}: ${m.label}. ${m.warning||""} You can still try to load it.`}else{w.hidden=true}
+ if(!BENCHING){const o=$("benchOut");if(m&&m.bench)o.textContent=`${m.name}: ${benchText(m.bench)} (${m.bench.backend||"?"} backend). Press the button to measure again.`;else if(m)o.textContent=`${m.name}: no benchmark yet. The benchmark runs only when you press the button.`}}
+$("bBench").onclick=async()=>{const p=$("mSel").value;if(!p){toast("Pick a model first","warn");return}BENCHING=true;$("benchOut").textContent="Benchmarking locally… this can take a minute.";const j=await api("/api/model-bench",{model:p});BENCHING=false;if(j.error){$("benchOut").innerHTML=`<span class="bad">${esc(j.error)}</span>`;toast(j.error,"warn");return}const r=j.result;toast(`Generation ${(+r.generation_tokens_per_s).toFixed(1)} tok/s`);await loadFit();$("benchOut").textContent=`${r.model}: prompt ${(+r.prompt_tokens_per_s).toFixed(1)} tok/s · generation ${(+r.generation_tokens_per_s).toFixed(1)} tok/s${r.peak_memory_bytes?` · peak memory ${G(r.peak_memory_bytes)}`:""} · ${r.backend||"?"} backend`};
+$("sBackend").addEventListener("change",loadFit);$("sCtx").addEventListener("change",loadFit);
+$("bStart").onclick=async()=>{const fm=FIT[(S&&S.settings&&S.settings.model)||""];if(fm&&fm.label&&fm.label.startsWith("Won't fit")&&!confirm(`Warning: ${fm.name}: ${fm.label}. ${fm.warning||""}\n\nLoad it anyway?`))return;$("bStart").disabled=true;toast("Starting… (large models take a while to load)");const j=await api("/api/llm/start",{});if(j.ok){toast("Server started")}else{toast(j.error+(j.log?"\n"+j.log.slice(-400):""),"bad")}refresh()};
 $("bStop").onclick=async()=>{if(res(await api("/api/llm/stop",{}),"Stopped; model unloaded"))refresh()};
 $("bChat").onclick=()=>{if(!S.llm.running){toast("Start the inference server first.","warn");return}window.open(`${S.settings.remote.tls?"https":"http"}://127.0.0.1:${S.settings.remote.port}/`,"_blank")};
 $("svcs").onclick=async e=>{const b=e.target.closest("button[data-svc]");if(!b)return;let j=await api(`/api/service/${b.dataset.svc}/${b.dataset.act}`,{});
