@@ -484,10 +484,15 @@ class App(tk.Tk):
 
     def tab_mesh(self):
         f = ttk.Frame(self.nb, padding=8); self.nb.add(f, text="Mesh")
-        ttk.Label(f, wraplength=820, text="Join this PC to YOUR OWN Headscale server so the Victorious Mesh app on your phones can reach it. "
-                  "Nothing is preset. The pre-auth key is handed to tailscale once and never stored. This PC advertises "
+        ttk.Label(f, wraplength=820, text="Join this PC to YOUR OWN Headscale server, or to the official Tailscale service, so the "
+                  "Victorious Mesh app on your phones can reach it. For Tailscale, use an auth key tagged tag:victorlinux. Nothing is preset. The pre-auth key is handed to tailscale once and never stored. This PC advertises "
                   "tag:victorlinux (tag:victorlinux-pi on the Pi edition). See docs/victorious-mesh.md.").pack(anchor="w")
         g = ttk.Frame(f); g.pack(fill="x", pady=6)
+        self.mesh_svc = tk.StringVar(value="headscale")
+        sv = ttk.Frame(f); sv.pack(fill="x", before=g)
+        ttk.Label(sv, text="Server").pack(side="left", padx=(0, 8))
+        for value, text in (("headscale", "My Headscale server"), ("tailscale", "Tailscale (official)")):
+            ttk.Radiobutton(sv, text=text, value=value, variable=self.mesh_svc).pack(side="left", padx=4)
         self.mesh_url, self.mesh_key, self.mesh_name = tk.StringVar(), tk.StringVar(), tk.StringVar()
         for i, (label, var, show) in enumerate((("Headscale URL", self.mesh_url, ""), ("Pre-auth key", self.mesh_key, "•"),
                                                 ("Device name (optional)", self.mesh_name, ""))):
@@ -516,16 +521,20 @@ class App(tk.Tk):
                     self.mesh_vars[k].set(bool(v))
                 if k in self.mesh_checks:
                     self.mesh_checks[k].configure(state="normal" if joined else "disabled")
-            if r.get("control_url") and not self.mesh_url.get():
+            if r.get("service") == "tailscale":
+                self.mesh_svc.set("tailscale")
+            elif r.get("control_url") and not self.mesh_url.get():
                 self.mesh_url.set(r["control_url"])
 
     def mesh_join(self):
         url, key, name = self.mesh_url.get().strip(), self.mesh_key.get().strip(), self.mesh_name.get().strip()
-        if not url or not key:
-            messagebox.showerror("VictorLinux", "Enter your Headscale URL and a pre-auth key.")
+        tailscale = self.mesh_svc.get() == "tailscale"
+        if (not url and not tailscale) or not key:
+            messagebox.showerror("VictorLinux", "Enter a pre-auth key" + ("." if tailscale else " and your Headscale URL."))
             return
         self.mesh_key.set("")
-        args = ["join", "--url", url, "--key-stdin"] + (["--name", name] if name else [])
+        where = ["--tailscale"] if tailscale else ["--url", url]
+        args = ["join", *where, "--key-stdin"] + (["--name", name] if name else [])
         self.bg(lambda: mesh(*args, stdin=key + "\n"), self._mesh_show, "joining the mesh...")
 
     def mesh_do(self, *args):
