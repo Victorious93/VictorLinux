@@ -518,6 +518,58 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.locator('[data-t="fleet"]').click();
   await page.click('#fStop'); await sleep(1500);
   console.log('PASS Continuity: offline notice, sharing toggle, refused root grant, missing expiry, directional grants, revoke grant, revoke peer keeps the other peer, redacted decision log, palette');
+  // Setup Buddy: toggleable offline VictorLinux setup guide, ROCm WARNING rule, confirmation gate, offline fallback, dark neon palette.
+  await page.locator('[data-t="setup_buddy"]').click();
+  await page.waitForFunction(() => /Setup Buddy off/.test(document.getElementById('sbBadge').textContent));
+  assert.equal(await page.locator('#sbBody').isHidden(), true);
+  await page.click('#sbOn');
+  await page.waitForFunction(() => /Setup Buddy on/.test(document.getElementById('sbBadge').textContent));
+  assert.equal(await page.locator('#sbBody').isVisible(), true);
+  assert.equal(await page.locator('#sbSteps button').count(), 5);
+  assert.doesNotMatch(await page.locator('#t-setup_buddy').innerText(), new RegExp('part' + 'ner', 'i'));
+  // Mock a check result with ROCm WARNING + Vulkan PASS + model-answer PASS to verify the ROCm WARNING rule rendering.
+  await page.route('**/api/setup-buddy/check', route => route.fulfill({json: {
+    ok: true,
+    last_checked_at: '2026-12-27T14:40:00-05:00',
+    step_statuses: {pc_checks: 'PASS', gpu_vulkan_rocm: 'WARNING', llama_cpp: 'PASS', local_model: 'PASS', self_test: 'WARNING'},
+    checks: {
+      summary: {passed: 5, warnings: 1, failed: 0, overall: 'PASS', rocm_warning_applied: true},
+      checks: [
+        {id: 'os', status: 'PASS', message: 'Operating system detected'},
+        {id: 'gpu', status: 'PASS', message: 'Graphics hardware detected'},
+        {id: 'vulkan', status: 'PASS', message: 'Vulkan sees an AMD graphics device'},
+        {id: 'rocm', status: 'WARNING', message: 'ROCm did not report a GPU. Vulkan passed and the model answered, so this is a warning, not a failed setup.'},
+        {id: 'model-answer', status: 'PASS', message: 'Local model answered a test prompt on 127.0.0.1'},
+      ]
+    }
+  }}));
+  await page.click('#sbRunChecks');
+  await page.waitForFunction(() => /Overall: PASS/.test(document.getElementById('sbOverallPill').textContent));
+  assert.match(await page.locator('#sbRocmBanner').innerText(), /ROCm WARNING rule active/);
+  assert.match(await page.locator('#sbChecksTable tr[data-sb-check="rocm"]').innerText(), /WARNING/);
+  await page.unroute('**/api/setup-buddy/check');
+  // Confirmation gate on download_model step: clicking without ticking confirm must be refused.
+  await page.locator('#sbSteps button[data-sb-step="local_model"]').click();
+  await page.waitForFunction(() => /Choose a local model/.test(document.getElementById('sbStepTitle').textContent));
+  assert.equal(await page.locator('#sbConfirmRow').isVisible(), true);
+  await page.click('#sbAction');
+  await page.waitForFunction(() => /Explicit confirmation is required/.test(document.getElementById('sbActionOut').textContent));
+  await page.check('#sbConfirm');
+  await page.click('#sbAction');
+  await page.waitForFunction(() => /Confirmation recorded/.test(document.getElementById('sbActionOut').textContent));
+  // Offline local brain Q&A fallback when no model is running.
+  await page.fill('#sbQuestion', 'Explain the ROCm warning rule');
+  await page.click('#sbAsk');
+  await page.waitForFunction(() => !document.getElementById('sbAnswer').hidden && /not running/i.test(document.getElementById('sbAnswerNotice').textContent));
+  assert.match(await page.locator('#sbAnswer').innerText(), /Vulkan/);
+  const lightOnSetupBuddy = await page.evaluate(() => [...document.querySelectorAll('#t-setup_buddy *')].filter(el => el.offsetParent !== null).map(el => {
+    const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g) || []; const [r, g, b, a = 1] = m.map(Number);
+    return {el: el.tagName + '#' + el.id + '.' + el.className, r, g, b, a}; }).filter(c => c.a > 0.3 && c.r > 200 && c.g > 200 && c.b > 200).map(c => c.el));
+  assert.deepEqual(lightOnSetupBuddy, [], 'light background on Setup Buddy');
+  await page.click('#sbOff');
+  await page.waitForFunction(() => /Setup Buddy off/.test(document.getElementById('sbBadge').textContent));
+  assert.equal(await page.locator('#sbBody').isHidden(), true);
+  console.log('PASS Setup Buddy: default off, toggle on/off, 5 steps, ROCm WARNING rule, download confirmation gate, offline Q&A fallback, dark neon palette');
   // Phone Boost: off by default, per-phone opt-in, pinned HTTPS to a simulated phone model server, unreachable status.
   {
    const {spawn: spawnPb} = require('node:child_process');

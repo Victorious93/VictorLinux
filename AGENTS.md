@@ -63,6 +63,8 @@ Keep this section current: check off or remove items when they ship, and add new
 
 Running dated log. Newest at top. Add an entry every time a feature ships, new code lands, or a PR merges.
 
+- 2026-12-27 — Victorious: Setup Buddy (PR #250, open) adds a toggleable, default-off, loopback-only offline setup panel to the Arch Control Center for setting up VictorLinux itself: PC and hardware checks, GPU driver with Vulkan and ROCm (a failed ROCm check is a WARNING when Vulkan and the model test pass), llama.cpp runtime, local model choice, and self-test, with PASS/WARNING/FAIL and confirmation before any model import or download. Open follow-up: port Setup Buddy to the Debian Tk Control Center. Not verified on real hardware.
+
 - 2026-12-27 — Victorious: prepared scheduler recovery fix, with normal regression tests and explicit CI; merge pending green checks.
 
 - 2026-12-27 — Victorious: fixed the fleet scheduler crash when a job's attempt was lost before it started (worker revoked or lease expired). The job is requeued with its retry given back by raising its own retry limit by one; attempt numbers are never reused, so the next assignment no longer hits the attempts primary key. Tested with the fleet unit suite on simulated workers only.
