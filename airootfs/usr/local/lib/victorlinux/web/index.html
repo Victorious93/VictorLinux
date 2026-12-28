@@ -384,7 +384,7 @@ $("sCtxAuto").addEventListener("change",()=>{$("sCtx").disabled=$("sCtxAuto").ch
 ["rBind","rPort","rEn","rTls"].forEach(id=>$(id).addEventListener("input",()=>remoteDirty=true));
 function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 let failures=0;
-async function refresh(){const s=await api("/api/status");if(s.error){failures++;$("banners").innerHTML=`<div class="banner bad" id="connErr"><span><b>Cannot read status.</b> ${esc(s.error)}${failures>1?` (${failures} attempts; retrying every 4 s)`:""}</span><button class="b s" id="bRetry">Retry now</button></div>`;
+async function refresh(){const s=await api("/api/status");if(s.error){failures++;const msg=`<b>Cannot read status.</b> ${esc(s.error)}${failures>1?` (${failures} attempts; retrying every 4 s)`:""}`;const shown=$("connErr");if(shown){/* Keep the same banner and Retry button while the error lasts: replacing them on every 4 s poll detached the button mid-click and dropped keyboard focus. */if(shown.firstElementChild.innerHTML!==msg)shown.firstElementChild.innerHTML=msg}else $("banners").innerHTML=`<div class="banner bad" id="connErr"><span>${msg}</span><button class="b s" id="bRetry">Retry now</button></div>`;
   $("upd").className="pill bad";$("upd").textContent="offline";return}
  failures=0;$("upd").className="pill mut";$("upd").textContent="updated "+new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
  S=s;const p=s.persist,mode=p.mode;const cls={persistent:"ok",temporary:"warn"}[mode]||"bad";
