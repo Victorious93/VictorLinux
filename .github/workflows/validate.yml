@@ -94,7 +94,7 @@ jobs:
         run: |
           for t in test_journal_retention test_linux_worker_backoff test_mic_offer test_terminal_final_input \
                    test_terminal_messaging test_vos_coordinator_integration test_vos_resources \
-                   test_victorroute test_continuity_phase1; do
+                   test_victorroute test_victorroute_replay test_continuity_phase1; do
             python3 -m unittest discover -s fleet/tests -p "$t.py" -v
           done
       - name: Every fleet test file is run by some workflow
