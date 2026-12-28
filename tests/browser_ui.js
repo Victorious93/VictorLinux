@@ -95,6 +95,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.click('#bMeshJoin');
   await page.waitForFunction(() => /https/.test(document.getElementById('toast').textContent));
   assert.equal(await page.locator('#meshKey').inputValue(), '');
+  await page.selectOption('#meshSvc', 'tailscale');
+  assert.ok(await page.locator('#meshUrl').isDisabled());
+  assert.equal(await page.locator('#meshUrl').inputValue(), '');
+  await page.selectOption('#meshSvc', 'headscale');
+  assert.ok(!(await page.locator('#meshUrl').isDisabled()));
   const bad = await page.evaluate(() => api('/api/mesh', {action: 'join', url: 'https://hs.example.com', key: 'short'}));
   assert.ok(/pre-auth key/.test(bad.error) && !/short/.test(bad.error));
   assert.ok((await page.evaluate(() => api('/api/mesh', {action: 'set', toggle: 'rm -rf', on: true}))).error);
@@ -161,6 +166,31 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.waitForFunction(() => /selected/.test(document.querySelector('#libTable tr[data-path]').innerText));
   assert.match(await page.locator('#mSel').inputValue(), /tiny-Q4_K_M\.gguf$/);
   console.log('PASS model library: quant, background hash, remembered settings, apply');
+  // Model picker: RAM-fit labels, won't-fit warning (a warning, not a block), on-demand local benchmark
+  await page.locator('[data-t="models"]').click();
+  await page.waitForFunction(() => / · (Fits|Tight|Won't fit|Fit unknown)/.test([...document.querySelectorAll('#mSel option')].map(o => o.textContent).join('|')));
+  assert.match(await page.locator('#mSel option:checked').textContent(), /tiny-Q4_K_M\.gguf.* · Fits/);
+  assert.match(await page.locator('#fitList').innerText(), /tiny-Q4_K_M\.gguf[\s\S]*Fits/);
+  assert.equal(await page.locator('#fitWarn').isVisible(), false);
+  assert.match(await page.locator('#benchOut').innerText(), /no benchmark yet/);
+  const benchReply = page.waitForResponse(r => r.url().includes('/api/model-bench'));
+  await page.click('#bBench');
+  const benchStatus = (await benchReply).status();
+  assert.ok([400, 500].includes(benchStatus), 'benchmark without llama-bench reports an error, got ' + benchStatus);
+  await page.waitForFunction(() => /llama-bench|llama-server|runtime|Benchmark/.test(document.querySelector('#benchOut').textContent) && !/Benchmarking locally/.test(document.querySelector('#benchOut').textContent));
+  await page.route('**/api/model-fit*', async route => {
+   const resp = await route.fetch(); const j = await resp.json();
+   for (const m of j.models || []) { m.label = "Won't fit (would spill to CPU / swap)"; m.warning = 'Test warning.'; }
+   await route.fulfill({response: resp, json: j});
+  });
+  await page.locator('#sBackend').selectOption('cpu');
+  await page.waitForFunction(() => [...document.querySelectorAll('#mSel option')].some(o => /Won't fit \(would spill to CPU \/ swap\)/.test(o.textContent)));
+  await page.waitForFunction(() => !document.querySelector('#fitWarn').hidden);
+  assert.match(await page.locator('#fitWarn').innerText(), /Warning: tiny-Q4_K_M\.gguf: Won't fit \(would spill to CPU \/ swap\)/);
+  await page.unroute('**/api/model-fit*');
+  await page.locator('#sBackend').selectOption('auto');
+  await page.waitForFunction(() => document.querySelector('#fitWarn').hidden);
+  console.log('PASS model picker: RAM-fit labels, won\'t-fit warning, on-demand benchmark button');
   await page.locator('[data-t="dash"]').click();
   await page.locator('#bAdvice').click();
   await page.waitForFunction(() => document.querySelector('#advice').textContent.includes('Memory pool:'));
@@ -488,6 +518,71 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.locator('[data-t="fleet"]').click();
   await page.click('#fStop'); await sleep(1500);
   console.log('PASS Continuity: offline notice, sharing toggle, refused root grant, missing expiry, directional grants, revoke grant, revoke peer keeps the other peer, redacted decision log, palette');
+  // Phone Boost: off by default, per-phone opt-in, pinned HTTPS to a simulated phone model server, unreachable status.
+  {
+   const {spawn: spawnPb} = require('node:child_process');
+   const phone = spawnPb('python3', [path.resolve(__dirname, 'phone_boost_simphone.py'), 'serve'], {env});
+   const phoneInfo = await new Promise((resolve, reject) => { let buf = ''; phone.stdout.on('data', b => { buf += b; if (buf.includes('\n')) resolve(JSON.parse(buf.split('\n')[0])); }); phone.on('exit', c => reject(new Error('sim phone exited ' + c))); });
+   try {
+    await page.locator('[data-t="phone_boost"]').click();
+    await page.waitForFunction(() => /Phone Boost is off/.test(document.getElementById('pbWarn').textContent));
+    assert.equal(await page.locator('#pbState').innerText(), 'Off');
+    let pb = await page.evaluate(() => api('/api/phone-boost'));
+    assert.equal(pb.enabled, false); assert.equal(pb.selected, null);
+    assert.match(await page.locator('#t-phone_boost').innerText(), /unmeasured/);
+    await page.locator('[data-t="fleet"]').click();
+    await page.click('#fStart');
+    await page.waitForFunction(() => /running on 127\.0\.0\.1/.test(document.getElementById('fOut').textContent), null, {timeout: 15000});
+    const pbPhones = sim('pair', 'Boost phone');
+    const boostId = pbPhones['Boost phone'];
+    await page.locator('[data-t="phone_boost"]').click();
+    await page.waitForFunction(id => document.querySelector(`#pbTable tr[data-phone="${id}"]`), boostId);
+    pb = await page.evaluate(() => api('/api/phone-boost'));
+    assert.equal(pb.enabled, false, 'pairing a phone must not turn Phone Boost on');
+    await page.click('#pbOn');
+    await page.waitForFunction(() => document.getElementById('pbState').textContent === 'On');
+    const editBtn = `#pbTable tr[data-phone="${boostId}"] [data-pb="edit"]`;
+    await page.click(editBtn);
+    await page.waitForSelector('#pbEdit:not([hidden])');
+    await page.fill('#pbEndpoint', 'https://8.8.8.8:8080');
+    await page.fill('#pbPin', phoneInfo.pin_sha256);
+    await page.fill('#pbModel', phoneInfo.model);
+    await page.check('#pbOptIn');
+    await page.click('#pbSave');
+    await page.waitForFunction(() => /public internet/.test(document.getElementById('pbEditErr').textContent));
+    await page.fill('#pbEndpoint', 'https://127.0.0.1:' + phoneInfo.port);
+    await page.fill('#pbKey', 'browser-phone-key');
+    await page.click('#pbSave');
+    await page.waitForFunction(id => { const r = document.querySelector(`#pbTable tr[data-phone="${id}"]`); return r && /yes/.test(r.children[3].textContent); }, boostId);
+    assert.equal(await page.locator('#pbEdit').isVisible(), false);
+    assert.doesNotMatch(await page.content(), /browser-phone-key/);
+    await page.click(`#pbTable tr[data-phone="${boostId}"] [data-pb="select"]`);
+    await page.waitForFunction(id => { const r = document.querySelector(`#pbTable tr[data-phone="${id}"]`); return r && /selected/.test(r.textContent); }, boostId);
+    await page.click(`#pbTable tr[data-phone="${boostId}"] [data-pb="check"]`);
+    await page.waitForFunction(id => { const r = document.querySelector(`#pbTable tr[data-phone="${id}"]`); return r && /reachable/.test(r.textContent) && !/unreachable/.test(r.textContent); }, boostId);
+    await page.fill('#pbPrompt', 'hello from the browser');
+    await page.click('#pbAsk');
+    await page.waitForFunction(() => /sim-phone answer to: hello from the browser/.test(document.getElementById('pbAnswer').textContent));
+    phone.kill('SIGUSR1'); await sleep(300);
+    await page.click('#pbCheckAll');
+    await page.waitForFunction(id => { const r = document.querySelector(`#pbTable tr[data-phone="${id}"]`); return r && /unreachable/.test(r.textContent); }, boostId);
+    await page.click('#pbAsk');
+    await page.waitForFunction(() => /Nothing was sent anywhere else/.test(document.getElementById('pbAnswer').textContent));
+    phone.kill('SIGUSR1'); await sleep(300);
+    const lightOnBoost = await page.evaluate(() => [...document.querySelectorAll('#t-phone_boost *')].filter(el => el.offsetParent !== null).map(el => {
+      const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g) || []; const [r, g, b, a = 1] = m.map(Number);
+      return {el: el.tagName + '#' + el.id + '.' + el.className, r, g, b, a}; }).filter(c => c.a > 0.3 && c.r > 200 && c.g > 200 && c.b > 200).map(c => c.el));
+    assert.deepEqual(lightOnBoost, [], 'light background on Phone Boost');
+    page.once('dialog', d => d.accept());
+    await page.click(`#pbTable tr[data-phone="${boostId}"] [data-pb="remove"]`);
+    await page.waitForFunction(id => { const r = document.querySelector(`#pbTable tr[data-phone="${id}"]`); return r && /not set/.test(r.textContent); }, boostId);
+    await page.click('#pbOff');
+    await page.waitForFunction(() => document.getElementById('pbState').textContent === 'Off');
+    await page.locator('[data-t="fleet"]').click();
+    await page.click('#fStop'); await sleep(1500);
+    console.log('PASS Phone Boost: off by default, pairing does not enable, public address refused, per-phone opt-in, select, pinned check, prompt answered by simulated phone, unreachable shown with no fallback, remove, palette');
+   } finally { phone.kill(); }
+  }
   await page.locator('[data-t="storage"]').click();
   console.log('PASS Linked devices: Edit/Save allowlist+scope+rpm, Pause/Resume, Revoke confirm, palette, no page or console errors');
   // Brand palette: #0B0F1A background, #00E5FF primary accent, #FF2BD6 secondary accent; no light surfaces anywhere.
@@ -537,8 +632,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.evaluate(() => refresh());
   await page.waitForSelector('#connErr');
   assert.equal(await page.locator('#upd').innerText(), 'offline');
+  // Failed status polls (every 4 s) must update the banner text in place, not replace the banner:
+  // replacing it detached the Retry button mid-click. Drive extra failed polls directly, no sleeps.
+  const retryButton = await page.locator('#bRetry').elementHandle();
+  for (let i = 0; i < 3; i++) await page.evaluate(() => refresh());
+  await page.waitForFunction(() => /attempts; retrying every 4 s/.test(document.querySelector('#connErr').textContent));
+  assert.equal(await retryButton.evaluate(el => el.isConnected && el === document.querySelector('#bRetry')), true,
+    'Retry button was replaced by a failed status poll');
+  assert.equal(await page.locator('#connErr').count(), 1);
   await page.unroute('**/api/status');
-  await page.click('#bRetry');
+  await page.locator('#bRetry').click();
   await page.waitForFunction(() => !document.querySelector('#connErr') && /updated/.test(document.querySelector('#upd').textContent));
   console.log('PASS connection error banner and retry');
   if (process.env.VICTOR_SHOTS_DIR) {
@@ -568,6 +671,48 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
   await page.emulateMedia({colorScheme: 'dark'});
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
+  // Remote storage (optional): a card inside the Storage tab, off by default, credentials never echoed back.
+  await page.locator('[data-t="storage"]').click();
+  await page.waitForSelector('#t-storage #rsCard');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage off');
+  assert.equal(await page.locator('#rsBody').isVisible(), false);
+  assert.match(await page.locator('#rsRule').innerText(), /never used for AI inference or as a model fallback/);
+  assert.equal(await page.locator('#nav button[data-t="remote_storage"]').count(), 0);   // not a separate tab
+  await page.click('#rsOn');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage on');
+  assert.equal(await page.locator('#rsBody').isVisible(), true);
+  assert.equal(await page.locator('#rsPass').getAttribute('type'), 'password');
+  const rsSecret = 'ui-secret-' + Date.now();
+  const rsResponses = [];
+  page.on('response', async r => { if (r.url().includes('/api/remote-storage')) { try { rsResponses.push(await r.text()); } catch (e) {} } });
+  await page.selectOption('#rsProto', 'smb');
+  await page.fill('#rsName', 'Test NAS');
+  await page.fill('#rsHost', 'nas.invalid');
+  await page.fill('#rsShare', 'docs');
+  await page.fill('#rsUser', 'me');
+  await page.fill('#rsPass', rsSecret);
+  await page.click('#rsAdd');                       // refused: saving credentials needs the confirmation
+  await page.waitForFunction(() => /Confirm/.test(document.getElementById('toast').textContent));
+  assert.equal(await page.locator('#rsTable tr[data-remote]').count(), 0);
+  await page.check('#rsConfirmCreds');
+  await page.check('.rsRole[value="documents"]');
+  await page.fill('#rsPass', rsSecret);
+  await page.click('#rsAdd');
+  await page.waitForSelector('#rsTable tr[data-remote="test-nas"]');
+  const rsRow = await page.locator('#rsTable tr[data-remote="test-nas"]').innerText();
+  assert.match(rsRow, /\/\/nas\.invalid\/docs/);
+  assert.match(rsRow, /credentials saved/);
+  assert.equal(await page.locator('#rsPass').inputValue(), '');
+  assert.equal((await page.content()).includes(rsSecret), false, 'password echoed into the page');
+  assert.equal(rsResponses.some(t => t.includes(rsSecret)), false, 'password returned by the API');
+  const rsBg = await page.locator('#rsCard').evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.notEqual(rsBg, 'rgb(255, 255, 255)');
+  page.once('dialog', d => d.accept());
+  await page.click('#rsTable tr[data-remote="test-nas"] button[data-rs-act="remove"]');
+  await page.waitForFunction(() => !document.querySelector('#rsTable tr[data-remote="test-nas"]'));
+  await page.click('#rsOff');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage off');
+  console.log('PASS remote storage card in Storage: off by default, files-only rule, credential confirmation, no password echo, remove');
   await page.evaluate(() => { sessionStorage.tab = 'obsolete-tab'; });
   await page.reload(); await page.waitForSelector('#t-dash.on');
   assert.deepEqual(errors, []);

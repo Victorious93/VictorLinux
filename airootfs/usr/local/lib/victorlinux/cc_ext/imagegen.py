@@ -62,6 +62,9 @@ def _run(c, job):
         JOB["proc"] = p
         return p
     try:
+        why = tc.inference_refusal(c.get("model")) if c.get("model") else None
+        if why:                                                        # remote storage: files only, never inference
+            raise imagegen.ImageGenError(why)
         path = imagegen.generate(c, job, out_dir(), popen=popen, on_progress=prog)
         JOB.update(state="done", file=path)
     except imagegen.ImageGenError as e:

@@ -15,6 +15,8 @@ network-manager
 # Optional Wi-Fi hotspot (NetworkManager shared mode needs dnsmasq-base); never started at boot
 dnsmasq-base
 iw
+# Read a WireGuard QR code from a picture (victor-vpn import-qr). WireGuard itself is built into NetworkManager and the kernel.
+zbar-tools
 sudo
 polkitd
 pkexec
@@ -34,6 +36,12 @@ usbutils
 bluez
 lm-sensors
 nftables
+# AppArmor with the profiles Debian packages ship themselves (victor-security on|off apparmor). No extra profile packs.
+apparmor
+apparmor-utils
+# Debian security fixes on an INSTALLED PC (victor-security on|off auto-updates). Never runs in a live session:
+# hook 0200 masks the apt timers there.
+unattended-upgrades
 openssh-server
 udisks2
 parted
@@ -52,3 +60,15 @@ rdfind
 # encrypted persistent chats (AES-GCM); without it chats refuse to save rather than store plain text
 python3-cryptography
 ethtool
+# Offline GRUB (UEFI + BIOS) and LUKS2 initramfs support for Debian install-to-disk v1 (no runtime downloads)
+grub2-common
+grub-pc-bin
+grub-efi-amd64-bin
+cryptsetup-initramfs
+# Optional remote storage (victor-ctl remote): SMB, NFS, SSHFS, WebDAV and rclone clouds. Never used at boot,
+# never for AI inference; a missing tool only shows that protocol as unavailable. Nothing is downloaded at runtime.
+cifs-utils
+nfs-common
+sshfs
+rclone
+fuse3

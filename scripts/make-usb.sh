@@ -5,6 +5,7 @@
 #   scripts/make-usb.sh plan  --iso out/X.iso --device /dev/sdX
 #   scripts/make-usb.sh write --iso out/X.iso --device /dev/sdX --confirm-serial SERIAL [--layout raw|ventoy] [--ventoy DIR]
 #                       [--encrypt --encrypt-confirm 'ENCRYPT /dev/sdX']
+#                       [--allow-non-usb-external --confirm-external 'EXTERNAL SERIAL']
 #                       (--encrypt-data and --confirm-encrypt are the same flags)
 #   scripts/make-usb.sh verify --iso out/X.iso --device /dev/sdX                    (read-only check of a written stick)
 #   scripts/make-usb.sh update --iso out/NEW.iso --device /dev/sdX --confirm-serial SERIAL
@@ -18,6 +19,12 @@
 #   --allow-mbr-cap        only for images without GPT support: accept a data partition limited to MBR's 2 TiB
 #   --headroom-mib N       free space kept after the OS image so later, larger images can be written with `update`
 #                          without moving the data partition (default 2048; 0 = none)
+#
+# External drives whose transport is not reported as usb (some enclosures report sata, nvme, ata or nothing):
+#   --allow-non-usb-external            opt in to such a drive (plan, write, update). Without it they stay refused.
+#   --confirm-external 'EXTERNAL SERIAL'   second confirmation for write/update, naming the drive's serial
+#                                       (asked on the terminal if omitted). Never overrides the refusals of the
+#                                       system disk, the build workspace disk, the live boot medium or mounted disks.
 #
 # Opt-in encryption of the data partition (both layouts; see docs/encrypted-victordata.md):
 #   --encrypt-data               make VICTORDATA a LUKS2 container (argon2id) holding the ext4 filesystem
@@ -34,7 +41,7 @@
 #
 # SAFETY: the target is never chosen by capacity. `write` needs the exact device path AND its serial
 # number, re-reads the device identity immediately before writing, refuses the system disk, the
-# workspace disk, mounted devices and (by default) non-USB transports. It ERASES the whole device.
+# workspace disk, the live boot medium, mounted devices and (by default) non-USB transports. It ERASES the whole device.
 set -euo pipefail
 
 VENTOY_VERSION=${VENTOY_VERSION:-1.1.18}
@@ -47,6 +54,9 @@ crypt_py="$repo/airootfs/usr/local/lib/victorlinux/victordatacrypt.py"
 encrypt=0
 encrypt_confirm=""
 passphrase_fd=""
+allow_non_usb=0
+confirm_external=""
+external_gate_done=0
 
 die() { unset VICTOR_DATA_PASS; echo "ERROR: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing tool: $1"; }
@@ -77,6 +87,8 @@ dev_field() {
   local v; v=$(lsblk -dno "$2" "$1" 2>/dev/null | head -n1 | sed 's/^ *//; s/ *$//')
   # test mode only: loop images have no serial, so use a fixed one
   if [[ -z "$v" && "$2" == SERIAL && -n "${VICTOR_USB_TEST_LOOP:-}" ]]; then v=LOOPTEST; fi
+  # test mode only: loop images report no transport, so a test may name one to exercise the transport gate
+  if [[ "$2" == TRAN && -n "${VICTOR_USB_TEST_LOOP:-}" && -n "${VICTOR_USB_TEST_TRAN+x}" ]]; then v=$VICTOR_USB_TEST_TRAN; fi
   echo "$v"
 }
 dev_bytes() { blockdev --getsize64 "$1"; }
@@ -134,9 +146,54 @@ check_target() {
   if lsblk -nro MOUNTPOINTS "$d" | grep -q '[^[:space:]]'; then
     die "$d (or a partition) is mounted - unmount it first: $(lsblk -nro NAME,MOUNTPOINTS "$d" | tr '\n' ';')"
   fi
-  if [[ -z "${VICTOR_USB_TEST_LOOP:-}" ]]; then
-    [[ "$(dev_field "$d" TRAN)" == "usb" ]] || die "$d transport is '$(dev_field "$d" TRAN)', not usb (internal disk?) - refusing"
+  if [[ -z "${VICTOR_USB_TEST_LOOP:-}" || -n "${VICTOR_USB_TEST_TRAN+x}" ]]; then
+    local tran; tran=$(dev_field "$d" TRAN)
+    if [[ "$tran" != "usb" ]]; then
+      (( allow_non_usb )) || die "$d transport is '$tran', not usb (internal disk?) - refusing. If this really is an EXTERNAL drive (for example an enclosure that does not report usb), preview it with --allow-non-usb-external"
+      external_candidate "$d" || die "$d is an internal or virtual disk ($(external_refusal_reason "$d")) - refusing even with --allow-non-usb-external"
+    fi
   fi
+}
+
+# A non-usb drive may be opted in only when it could be external media. Internal eMMC and virtual/mapped disks are refused.
+# NVMe is not refused by name: some external Thunderbolt/USB4 enclosures appear as /dev/nvmeXnY.
+external_refusal_reason() {
+  local n; n=$(basename "$(readlink -f "$1")")
+  case "$n" in
+    mmcblk*) [[ -e "/sys/block/$n/boot0" || -e "/sys/block/$n/boot1" ]] && { echo "internal eMMC"; return; };;
+    vd*|xvd*|hd*|nbd*|zd*|dm-*|md*|ram*|zram*) echo "virtual or mapped device"; return;;
+    loop*) [[ -n "${VICTOR_USB_TEST_LOOP:-}" ]] || { echo "loop device"; return; };;
+  esac
+  echo ""
+}
+external_candidate() { [[ -z "$(external_refusal_reason "$1")" ]]; }
+
+non_usb_optin() {   # true when the target is a non-usb drive accepted through the opt-in
+  local tran
+  [[ -z "${VICTOR_USB_TEST_LOOP:-}" || -n "${VICTOR_USB_TEST_TRAN+x}" ]] || return 1
+  tran=$(dev_field "$1" TRAN)
+  [[ "$tran" != "usb" ]] && (( allow_non_usb ))
+}
+
+external_warning() {
+  non_usb_optin "$1" || return 0
+  cat <<WARN
+WARNING: $1 reports transport '$(dev_field "$1" TRAN)', not usb. It was accepted only because --allow-non-usb-external was given.
+         Make sure it is an EXTERNAL drive (enclosure, dock) and not an internal disk. Everything on it will be erased by write.
+WARN
+}
+
+require_external_confirmation() {   # write/update on a non-usb drive: second confirmation naming the serial
+  non_usb_optin "$device" || return 0
+  (( external_gate_done )) && return 0
+  local serial; serial=$(dev_field "$device" SERIAL)
+  [[ -n "$serial" ]] || die "$device reports no serial number, so the external-drive confirmation cannot name it. Nothing written."
+  if [[ -z "$confirm_external" ]] && ( exec 3<>/dev/tty ) 2>/dev/null; then
+    printf 'EXTERNAL DRIVE CHECK: %s reports transport %s, not usb.\nType exactly  EXTERNAL %s  to continue: ' "$device" "$(dev_field "$device" TRAN)" "$serial" >/dev/tty
+    IFS= read -r confirm_external </dev/tty || true
+  fi
+  [[ "$confirm_external" == "EXTERNAL $serial" ]] || die "$device is not reported as usb. Pass --confirm-external 'EXTERNAL $serial' as the second confirmation. Nothing written."
+  external_gate_done=1
 }
 
 cmd_list() {
@@ -147,11 +204,15 @@ cmd_list() {
     if ( check_target "$d" ) >/dev/null 2>&1 || [[ "$(dev_field "$d" TRAN)" == "usb" || "$(dev_field "$d" RM)" == "1" ]]; then
       local why=""
       ( check_target "$d" ) >/dev/null 2>&1 || why="  <-- NOT usable: $( ( check_target "$d" ) 2>&1 | head -n1 | sed 's/ERROR: //')"
+      if [[ -z "$why" ]] && non_usb_optin "$d"; then why="  <-- external opt-in: transport is not usb; write/update also need --confirm-external 'EXTERNAL SERIAL'"; fi
       printf '%-12s %-10s %-24s %-20s %-6s %-8s %s%s\n' "$d" "$(dev_field "$d" SIZE)" "$(dev_field "$d" MODEL)" \
         "$(dev_field "$d" SERIAL)" "$(dev_field "$d" TRAN)" "$(dev_field "$d" RM)" \
         "$(lsblk -nro MOUNTPOINTS "$d" | tr '\n' ' ')" "$why"
     fi
   done
+  if (( ! allow_non_usb )); then
+    echo "External drives whose transport is not usb are refused unless you add --allow-non-usb-external (preview with plan first)."
+  fi
 }
 
 # --- raw hybrid layout helpers ---------------------------------------------------------------
@@ -266,7 +327,7 @@ Marketed vs real capacity: the plan uses the measured byte size above, not the l
 PLAN
 }
 
-cmd_plan() { check_target "$device"; show_plan "$iso" "$device"; }
+cmd_plan() { check_target "$device"; show_plan "$iso" "$device"; external_warning "$device"; }
 
 write_raw() {
   need dd; need python3; need wipefs; need partprobe
@@ -323,6 +384,7 @@ cmd_write() {
   local serial; serial=$(dev_field "$device" SERIAL)
   [[ -n "$confirm_serial" ]] || die "pass --confirm-serial '$serial' to approve erasing $device"
   [[ "$confirm_serial" == "$serial" ]] || die "serial mismatch: you approved '$confirm_serial' but $device reports '$serial'. Nothing written."
+  require_external_confirmation
   [[ -f "$iso.sha256" ]] || die "missing $iso.sha256"
   ( cd "$(dirname "$iso")" && sha256sum -c "$(basename "$iso").sha256" ) || die "ISO checksum does not match its .sha256"
   if (( encrypt )); then
@@ -336,6 +398,7 @@ cmd_write() {
     [[ -f "$crypt_py" ]] || die "missing $crypt_py"
   fi
   show_plan "$iso" "$device"
+  external_warning "$device"
   if (( encrypt )) && [[ -z "$passphrase_fd" ]]; then
     read_new_passphrase
   fi
@@ -437,6 +500,7 @@ cmd_update() {   # raw layout only: rewrite the OS image area and the table; VIC
   local serial; serial=$(dev_field "$device" SERIAL)
   [[ -n "$confirm_serial" ]] || die "pass --confirm-serial '$serial' to approve updating $device"
   [[ "$confirm_serial" == "$serial" ]] || die "serial mismatch: you approved '$confirm_serial' but $device reports '$serial'. Nothing written."
+  require_external_confirmation
   [[ -f "$iso.sha256" ]] || die "missing $iso.sha256"
   ( cd "$(dirname "$iso")" && sha256sum -c "$(basename "$iso").sha256" ) >/dev/null || die "ISO checksum does not match its .sha256"
   local keep=() out
@@ -494,6 +558,8 @@ while [[ $# -gt 0 ]]; do
     --encrypt|--encrypt-data) encrypt=1; shift;;
     --encrypt-confirm|--confirm-encrypt) encrypt_confirm=$2; shift 2;;
     --passphrase-fd) passphrase_fd=$2; shift 2; [[ "$passphrase_fd" =~ ^[0-9]+$ ]] || die "--passphrase-fd must be a number";;
+    --allow-non-usb-external) allow_non_usb=1; shift;;
+    --confirm-external) [[ $# -ge 2 ]] || die "--confirm-external needs a value"; confirm_external=$2; shift 2;;
     *) die "unknown argument $1";;
   esac
 done

@@ -1,7 +1,7 @@
 """Repeatable inference benchmark with GPU-use evidence (does NOT claim acceleration from installed packages)."""
 import json, os, threading, time
 from .common import *
-from . import hw, llama
+from . import hw, llama, remotestore
 
 
 def _sample(stop, out):
@@ -19,6 +19,9 @@ def run_bench(model_rel=None, pp=512, tg=128, reps=3):
     if llama.is_running():
         raise VictorError("Stop the inference service before benchmarking (avoids two models in memory).")
     mp = os.path.join(data_path("models"), model_rel)
+    why = remotestore.inference_refusal(mp)
+    if why:                         # remote storage: files only, never inference (a benchmark loads the model too)
+        raise VictorError(why)
     devs = hw.llama_devices()
     backend = hw.select_backend(c["backend"], devs["devices"], None)
     base_vram = max([v.get("vram_used") or 0 for v in hw.sysfs_vram() + hw.nvidia_smi()] or [0])

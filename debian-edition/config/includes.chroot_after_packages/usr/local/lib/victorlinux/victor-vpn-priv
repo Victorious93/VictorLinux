@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""victor-vpn-priv: the root half of the VPN client (run via `sudo -n`). Fixed verbs only.
+
+  import NAME   (stdin: one line with the owner password, empty if none is set, then the WireGuard config)
+  up NAME     down NAME     remove NAME
+
+Importing asks for the owner password because a new VPN can carry all of this PC's traffic; a program running as the
+owner must not be able to add one quietly. Connecting or disconnecting one that is already there does not ask.
+
+NAME is always wg-<1-12 letters/digits/->, so only VPN connections made here can be changed. The config is checked by
+victorvpn.parse (no command hooks) and handed to NetworkManager through a 0600 file in a root-only directory that is
+deleted straight away. It never prints the private key.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import victorsecurity as vs  # noqa: E402
+import victorvpn as vv  # noqa: E402
+
+RUN_DIR = "/run/victor"
+
+
+def die(msg, code=2):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def nm(argv, timeout=60):
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+
+
+def is_wireguard(name):
+    rc, out, _ = nm(["nmcli", "-g", "connection.type", "connection", "show", name])
+    return rc == 0 and out == "wireguard"
+
+
+def cmd_import(name):
+    pw = sys.stdin.readline().rstrip("\n")                 # always one line, empty when the owner has no password
+    h = vs.owner_hash("/")
+    if vs.password_needed(h):
+        try:
+            ok = vs.check_password(h, pw)
+        except vs.SecurityError as e:
+            die(str(e))
+        if not ok:
+            die("The owner password is wrong. Nothing was imported.")
+    text = sys.stdin.read(vv.MAX_CONFIG + 1)
+    try:
+        summary = vv.parse(text)
+    except vv.VPNError as e:
+        die(str(e))
+    rc, _, _ = nm(["nmcli", "-g", "connection.id", "connection", "show", name])
+    if rc == 0:
+        die(f"A VPN called {name} already exists. Remove it first or pick another name.")
+    os.makedirs(RUN_DIR, mode=0o755, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="vpn-", dir=RUN_DIR)          # mode 0700, root-owned
+    try:
+        conf = os.path.join(tmp, name + ".conf")                  # NetworkManager names the connection after the file
+        fd = os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        rc, _, err = nm(vv.import_args(conf))
+        if rc != 0:
+            die("NetworkManager could not import this config: " + vv.redact(err)[-300:])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    rc, _, err = nm(vv.after_import_args(name))
+    if rc != 0:
+        nm(["nmcli", "connection", "delete", name])
+        die("Imported, but could not turn off automatic connect, so it was removed again: " + err[-200:])
+    nm(["nmcli", "connection", "down", name])                    # an import can start the connection; leave it off
+    print(json.dumps({"ok": True, "name": name, "summary": summary,
+                      "message": f"Imported {name}. It stays off until you connect it."}))
+
+
+def cmd_simple(verb, name):
+    if not is_wireguard(name):
+        die(f"There is no WireGuard VPN called {name}.")
+    argv = {"up": ["nmcli", "connection", "up", name], "down": ["nmcli", "connection", "down", name],
+            "remove": ["nmcli", "connection", "delete", name]}[verb]
+    rc, _, err = nm(argv, timeout=90)
+    if rc != 0:
+        die(f"Could not {'connect' if verb == 'up' else verb} {name}: {vv.redact(err)[-300:]}")
+    word = {"up": "Connected", "down": "Disconnected", "remove": "Removed"}[verb]
+    print(json.dumps({"ok": True, "name": name, "message": f"{word} {name}."}))
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        die("victor-vpn-priv must run as root (use victor-vpn).")
+    if len(argv) != 2 or argv[0] not in ("import", "up", "down", "remove"):
+        die("usage: victor-vpn-priv import|up|down|remove NAME")
+    try:
+        name = vv.valid_name(argv[1])
+    except vv.VPNError as e:
+        die(str(e))
+    if argv[1] != name:
+        die("usage: NAME must be the full connection name, for example wg-pi")
+    cmd_import(name) if argv[0] == "import" else cmd_simple(argv[0], name)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

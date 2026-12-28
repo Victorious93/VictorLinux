@@ -649,6 +649,25 @@ def sha256_file(path, progress=None, chunk=4 << 20):
     return h.hexdigest()
 
 
+def remote_storage_path(path):
+    """True when `path` is on optional remote storage (or any network filesystem). Remote storage is file storage only
+    and is never used for AI inference or as a model fallback."""
+    try:
+        import victorremote
+        return victorremote.is_remote_path(path)
+    except Exception:  # noqa: BLE001 - remote storage is optional; its absence never blocks local models
+        return False
+
+
+def inference_refusal(path):
+    """Refusal message if `path` may not be used for inference because it is on remote storage, else None."""
+    try:
+        import victorremote
+        return victorremote.inference_refusal(path)
+    except ImportError:
+        return None
+
+
 def list_models(extra_dirs=()):
     dirs = []
     d = data_path("models")
@@ -656,6 +675,7 @@ def list_models(extra_dirs=()):
         dirs.append(d)
     dirs.extend(extra_dirs)
     dirs.extend(x for x in storage_model_dirs() if x not in dirs)      # model libraries chosen in Storage, used in place
+    dirs = [d for d in dirs if not remote_storage_path(d)]            # remote storage is never a model library
     seen, out = set(), []
     for base in dirs:
         if not os.path.isdir(base):
@@ -671,6 +691,8 @@ def list_models(extra_dirs=()):
                 if p in seen:
                     continue
                 seen.add(p)
+                if remote_storage_path(p):                            # a link into remote storage: files only, never inference
+                    continue
                 try:
                     out.append({"path": p, "name": fn, "size": os.path.getsize(p), "dir": base})
                 except OSError:

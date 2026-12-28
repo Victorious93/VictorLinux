@@ -34,3 +34,6 @@ Weights are not total memory. The estimate is `weights + KV cache + overhead`, f
 * A real GPU, a real model and a 20 GiB card have **not** been exercised in the development environment; those paths are covered by synthetic device tests. A CPU-only end-to-end run (real `llama-server`, real GGUF, real generation) was done; see `2026-11-14-victorlinux-testing.md`.
 * The "universal" Arch selector builds the CUDA profile (CPU + Vulkan + CUDA runtimes, AMD/Intel Vulkan drivers). It does not make every GPU or any ARM PC work.
 * Memory attribution for Vulkan multi-GPU is conservative by design (see above).
+
+## Model picker: RAM-fit labels and local benchmark (Arch Control Center)
+
