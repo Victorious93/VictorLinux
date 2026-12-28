@@ -54,11 +54,22 @@ Another agent is pushing fleet-terminal work today (`auto/` branches): check ope
 
 Keep this section current: check off or remove items when they ship, and add new ones as they come up.
 
+- 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
+
 ## Changelog
+
+- 2026-12-28c — Claude (hourly fleet build): Test-only: VictorRoute replay (`fleet/tests/test_victorroute_replay.py`): phone-only request, pinned PC disconnect, denied cloud route and duplicate completion on the real coordinator with simulated workers; prompt, path and device id stay out of job receipts. No source change. Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. README: no behaviour change, so no README edit.
+- 2026-12-27 — Victorious: Arch Control Center model picker shows RAM-fit labels (Fits / Tight / Won't fit), warns before loading a model that won't fit, and adds an on-demand local tokens/sec benchmark per model; Control Center API refuses cross-origin browser requests. Debian Tk picker is a follow-up.
 
 Running dated log. Newest at top. Add an entry every time a feature ships, new code lands, or a PR merges.
 
 - 2026-12-27 — Victorious: Setup Buddy (PR #250, open) adds a toggleable, default-off, loopback-only offline setup panel to the Arch Control Center for setting up VictorLinux itself: PC and hardware checks, GPU driver with Vulkan and ROCm (a failed ROCm check is a WARNING when Vulkan and the model test pass), llama.cpp runtime, local model choice, and self-test, with PASS/WARNING/FAIL and confirmation before any model import or download. Open follow-up: port Setup Buddy to the Debian Tk Control Center. Not verified on real hardware.
+
+- 2026-12-27 — Victorious: prepared scheduler recovery fix, with normal regression tests and explicit CI; merge pending green checks.
+
+- 2026-12-27 — Victorious: fixed the fleet scheduler crash when a job's attempt was lost before it started (worker revoked or lease expired). The job is requeued with its retry given back by raising its own retry limit by one; attempt numbers are never reused, so the next assignment no longer hits the attempts primary key. Tested with the fleet unit suite on simulated workers only.
+- 2026-12-28b — Claude (hourly fleet build): Test-only: coordinator retention (`Store.prune_seen`) still runs and frees rows when the SQLite database is full (deletes need no new pages). No source change; Python only. Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. README: no behaviour change, so no README edit.
+- 2026-12-28 — Claude (hourly fleet build): Test-only: pruning a finished worker attempt also drops its copy-upload budget row (journal stays bounded). No source change; Python tests only. Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. README: no behaviour change, so no README edit.
 - 2026-12-27 — Claude (hourly fleet build): Test-only: active-plan quota with two real Linux workers. Finding for the owner: finished plans keep their `max_active_plans` slot until cancelled (see `docs/VICTORLINUX_REMAINING_WORK.md`, mixed-fleet item). Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. Carried from open PR #256, which wrote this into the former NOTES.md.
 
 - 2026-12-27 — Victorious: merged the earlier separate agent files (Claude tasks, ChatGPT tasks, and the shared handoff log) into this single AGENTS.md. The earlier handoff notes are kept below.

@@ -350,3 +350,69 @@ def test_control_center_mesh_api(tmp_path, monkeypatch):
     code, r = app.mesh_action({"action": "join", "url": "https://hs.example.com", "key": KEY})
     assert seen["args"] == ["join", "https://hs.example.com"] and seen["stdin"] == KEY + "\n"
     assert code == 400 and KEY not in r["error"] and "***" in r["error"]
+
+
+# ------------------------------------------------------------------ official Tailscale as a second choice
+
+def test_join_url_headscale_or_tailscale():
+    assert vm.join_url("headscale", "https://hs.example.com/") == "https://hs.example.com"
+    assert vm.join_url("tailscale") == vm.TAILSCALE_URL == "https://controlplane.tailscale.com"
+    assert vm.join_url("tailscale", "https://controlplane.tailscale.com/") == vm.TAILSCALE_URL
+    with pytest.raises(vm.MeshError):
+        vm.join_url("tailscale", "https://hs.example.com")      # a Headscale URL with the Tailscale choice is a mistake
+    with pytest.raises(vm.MeshError):
+        vm.join_url("headscale", "")
+    with pytest.raises(vm.MeshError):
+        vm.join_url("zerotier", "https://hs.example.com")
+
+
+def test_service_of_and_status_field(tmp_path):
+    assert vm.service_of("") == ""
+    assert vm.service_of(vm.TAILSCALE_URL) == "tailscale"
+    assert vm.service_of("https://hs.example.com") == "headscale"
+    p = {"persistent": False, "share_dir": str(tmp_path / "none")}
+    s = vm.summarize(dict(vm.DEFAULTS, control_url=vm.TAILSCALE_URL), None, p, {"tailscaled": False})
+    assert s["service"] == "tailscale" and s["joined"] is True
+
+
+def test_tailscale_join_uses_the_same_tailscale_up(tmp_path):
+    a = vm.up_args(dict(vm.DEFAULTS, control_url=vm.join_url("tailscale"), tag=vm.TAG_PC), authkey_file="/run/victor/k")
+    assert "--login-server=https://controlplane.tailscale.com" in a and "--advertise-tags=tag:victorlinux" in a
+    assert "--auth-key=file:/run/victor/k" in a and "--accept-dns=false" in a
+
+
+def test_control_center_join_with_tailscale(tmp_path, monkeypatch):
+    import control_center as cc
+    monkeypatch.setenv("VICTOR_MESH_DIR", str(tmp_path / "mesh"))
+    app = cc.App.__new__(cc.App)
+    seen = {}
+    monkeypatch.setattr(app, "mesh_priv", lambda args, stdin=None, timeout=240: (seen.update(args=args, stdin=stdin), (1, "x"))[1], raising=False)
+    app.mesh_action({"action": "join", "service": "tailscale", "url": "", "key": KEY})
+    assert seen["args"] == ["join", vm.TAILSCALE_URL]
+    code, r = app.mesh_action({"action": "join", "service": "nope", "url": "https://hs.example.com", "key": KEY})
+    assert code == 400
+
+
+def test_cli_join_needs_url_or_tailscale(monkeypatch, capsys):
+    loader = importlib.machinery.SourceFileLoader("victor_mesh_cli_ts", str(ROOT / "airootfs/usr/local/bin/victor-mesh"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    calls = []
+    monkeypatch.setattr(mod, "priv", lambda *a, stdin=None: calls.append((a, stdin)) or {"ok": True})
+    monkeypatch.setattr("sys.stdin", io.StringIO(KEY + "\n"))
+    monkeypatch.setattr("sys.argv", ["victor-mesh", "--json", "join", "--tailscale", "--key-stdin"])
+    mod.main()
+    assert calls == [(("join", vm.TAILSCALE_URL), KEY + "\n")]
+    for argv in (["victor-mesh", "join", "--key-stdin"], ["victor-mesh", "join", "--tailscale", "--url", "https://hs.example.com"]):
+        monkeypatch.setattr("sys.argv", argv)
+        with pytest.raises(SystemExit):
+            mod.main()
+
+
+def test_control_centers_offer_tailscale():
+    html = (LIB / "web/ext/mesh.html").read_text()
+    assert 'id="meshSvc"' in html and 'value="tailscale"' in html
+    js = (LIB / "web/ext/mesh.js").read_text()
+    assert 'service:svc' in js
+    tk = (DEB / "usr/local/bin/victor-control").read_text()
+    assert 'self.mesh_svc' in tk and '"--tailscale"' in tk

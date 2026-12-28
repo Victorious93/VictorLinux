@@ -660,6 +660,9 @@ class App:
         return [x for x in out if x]
 
     def start_embedder(self, model):
+        why = tc.inference_refusal(model) if model else None
+        if why:                                                        # remote storage: files only, never inference
+            return {"ok": False, "error": why}
         with self.lock:
             if not self.emb.running():
                 avail = tc.backends()
@@ -782,6 +785,9 @@ class App:
     def plan_llm(self, settings):
         """Resolve backend, model, memory fit; returns dict with 'error' if it cannot start."""
         model = settings.get("model")
+        why = tc.inference_refusal(model) if model else None
+        if why:                                                        # remote storage: files only, never inference
+            return {"error": why}
         if not model or not os.path.isfile(model):
             return {"error": "No model selected, or the file no longer exists. Select a model on the Models tab."}
         ok, why = tc.check_split_complete(model)
@@ -873,6 +879,9 @@ class App:
                 mm_args, vis, note = vision.llama_mmproj_args(resolved, help_text)
             except vision.VisionError as exc:
                 return {"ok": False, "error": str(exc)}
+            why = tc.inference_refusal(resolved.get("path")) if isinstance(resolved, dict) and resolved.get("path") else None
+            if why:                                                    # a vision projector on remote storage is refused too
+                return {"ok": False, "error": why}
             cmd += mm_args
             # belt and braces: shared libs and dynamic ggml backends live next to the binary
             env = {"LD_LIBRARY_PATH": os.path.dirname(plan["binary"])}
@@ -1400,7 +1409,7 @@ class App:
             return 200, self.mesh_status()
         if act == "join":
             try:
-                url = vm.normalize_url(str(b.get("url", "")))
+                url = vm.join_url(str(b.get("service", "headscale")), str(b.get("url", "")))
                 name = vm.valid_hostname(str(b.get("name", "")))
                 key = vm.valid_authkey(str(b.get("key", "")))
             except vm.MeshError as e:
@@ -1638,6 +1647,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").split(":")[0]
         return host in ("127.0.0.1", "localhost", "[::1]")
 
+    def _cross_origin(self):
+        """True when a browser says this request did not come from the Control Center page itself.
+
+        Browsers send Origin on POST and cross-origin requests, and Sec-Fetch-Site on every request. A same-origin
+        request from the Control Center carries its own origin and Sec-Fetch-Site: same-origin. A top-level open
+        (Sec-Fetch-Site: none) is allowed. Local non-browser clients (curl, fleet tools) send neither header and are
+        still checked by Host and the session token.
+        """
+        port = self.server.server_address[1]
+        own = {f"http://{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")}
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.strip().lower() not in own:
+            return True
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None and site.strip().lower() not in ("same-origin", "none"):
+            return True
+        return False
+
     def _auth(self):
         t = self.headers.get("X-Victor-Token", "")
         return hmac.compare_digest(t.encode("utf-8", "replace"), APP.token.encode())
@@ -1654,6 +1681,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
+        if urllib.parse.urlparse(self.path).path.startswith("/api/") and self._cross_origin():
+            return self._send(403, {"error": "cross-origin request refused"})
         u = urllib.parse.urlparse(self.path)
         if u.path == "/":
             # The single page has one inline <script>; allow only that one via a per-response nonce.
@@ -1800,6 +1829,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._host_ok():
             return self._send(403, {"error": "bad host"})
+        if self._cross_origin():
+            return self._send(403, {"error": "cross-origin request refused"})
         if not self._auth():
             return self._send(401, {"error": "invalid token"})
         p = urllib.parse.urlparse(self.path).path
@@ -1827,8 +1858,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         d = os.path.realpath(d)
                         if not os.path.isdir(d):
                             return self._send(400, {"error": f"Not a directory: {d}"})
+                        why = tc.inference_refusal(d)
+                        if why:
+                            return self._send(400, {"error": why})
                         dirs.append(d)
                     s["extra_model_dirs"] = dirs
+                why = tc.inference_refusal(s["model"]) if s.get("model") else None
+                if why:
+                    return self._send(400, {"error": why})
                 if s["model"] and s["model"] not in [m["path"] for m in tc.list_models(s["extra_model_dirs"])]:
                     return self._send(400, {"error": "Model must be inside a configured model directory."})
                 if s.get("model") and vision.is_mmproj_name(s["model"]):

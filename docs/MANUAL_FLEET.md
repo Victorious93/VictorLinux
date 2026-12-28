@@ -27,7 +27,7 @@ The phone decides. Anything its own policy requires approval for waits on the ph
 APIs and granted access allow; the coordinator never assumes private file/log access.
 
 ## 5. Recovery
-Lost or rebooted phone: unstarted work is re-queued; running idempotent jobs retry; **non-idempotent running jobs go to `needs_review`** for you to decide. Results from an older attempt are rejected.
+Lost or rebooted phone: unstarted work is re-queued without using up a retry (the job's retry limit goes up by one, and it gets a new attempt number); running idempotent jobs retry; **non-idempotent running jobs go to `needs_review`** for you to decide. Results from an older attempt are rejected.
 Coordinator restart: all state is in the database; phones reconnect with backoff and reconcile.
 
 ## 6. Stop, revoke, uninstall

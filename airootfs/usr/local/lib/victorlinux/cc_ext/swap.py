@@ -60,6 +60,9 @@ def _run(app, old, new):
             s = tc.load_settings()
             s["model"] = new["model"]
             tc.save_settings(s)
+            # Remove the marker before publishing the final state, so anyone who sees the
+            # switch finished (state no longer "switching") also sees swap.json gone.
+            _marker(None)
             SWAP.update(state="done", seconds=round(time.time() - t0, 1), message=f"Now serving {os.path.basename(new['model'])}.")
             return
         err = v.get("error") or "the new model failed"
@@ -67,6 +70,7 @@ def _run(app, old, new):
             app.stop(app.llm)
             app.llm_info = {}
         back = _start(app, old)
+        _marker(None)
         SWAP.update(state="error", error=err, rolled_back=back["state"] == "verified", seconds=round(time.time() - t0, 1),
                     message=("Switch failed; the previous model is serving again." if back["state"] == "verified"
                              else "Switch failed and the previous model did not come back. Start a model from the Dashboard."))
@@ -79,6 +83,9 @@ def switch(app, b):
         return 400, {"error": "A model switch is already in progress."}
     s = tc.load_settings()
     target = str(b.get("model") or "")
+    why = tc.inference_refusal(target) if target else None
+    if why:
+        return 400, {"error": why}
     if target not in [m["path"] for m in tc.list_models(s["extra_model_dirs"])]:
         return 400, {"error": "Model must be inside a configured model directory."}
     if not app.llm.running():

@@ -43,6 +43,13 @@ systemctl --root=/ disable ssh.service ssh.socket tailscaled.service victor-inpu
 # Installed owners use standard Debian security update tools, not live RAM-only policy.
 systemctl --root=/ unmask apt-daily.timer apt-daily-upgrade.timer
 systemctl --root=/ enable apt-daily.timer apt-daily-upgrade.timer
+# Automatic Debian security fixes, on by default on an installed PC (origins: apt.conf.d/51victor-unattended-upgrades).
+# The owner turns this off with `victor-security off auto-updates`, which rewrites this file.
+cat > /etc/apt/apt.conf.d/52victor-auto-upgrades <<'CONF'
+// VictorLinux: automatic security updates (on). Changed by `victor-security on|off auto-updates`.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+CONF
 rm -f /etc/systemd/journald.conf.d/victor.conf
 # Prepare one fresh private application data directory, never reuse attached USB data.
 base=/var/lib/victorlinux/installed-data

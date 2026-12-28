@@ -425,8 +425,8 @@ class WorkerHandler(Base):
             n = int(self.headers.get("Content-Length") or 0)
             validate_artifact_ref({"name": name, "size": n, "sha256": want})
             j = s.store.one("SELECT * FROM jobs WHERE id=?", (job_id,))
-            a = s.store.one("SELECT * FROM attempts WHERE job_id=? AND n=?", (job_id, attempt))
-            if not j or not a or a["device_id"] != dev["id"] or j["attempts"] != attempt or a["state"] not in ("running", "assigned", "awaiting_approval", "cancelling"):
+            a = s.store.latest_attempt(job_id)
+            if not j or not a or a["device_id"] != dev["id"] or a["n"] != attempt or a["state"] not in ("running", "assigned", "awaiting_approval", "cancelling"):
                 raise ProtocolError("stale_attempt", "upload not authorized for this attempt")
             if n > s.cfg["max_artifact_bytes"]:
                 raise ProtocolError("too_large", "artifact over per-file limit")
@@ -478,7 +478,7 @@ class WorkerHandler(Base):
             allowed = a["device_id"] == dev["id"]
             if not allowed:
                 for r in s.store.q("""SELECT j.inputs_json FROM attempts t JOIN jobs j ON j.id=t.job_id
-                                      WHERE t.device_id=? AND t.state IN ('assigned','running','awaiting_approval') AND j.attempts=t.n""", (dev["id"],)):
+                                      WHERE t.device_id=? AND t.state IN ('assigned','running','awaiting_approval') AND t.n=(SELECT MAX(n) FROM attempts WHERE job_id=t.job_id)""", (dev["id"],)):
                     if any(i["job"] == a["job_id"] and i["name"] == a["name"] for i in json.loads(r["inputs_json"])):
                         allowed = True
             if not allowed:

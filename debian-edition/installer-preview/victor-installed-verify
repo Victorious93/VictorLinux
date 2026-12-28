@@ -45,6 +45,10 @@ def evaluate(record=False, verify=False):
     for unit in ("apt-daily.timer", "apt-daily-upgrade.timer"):
         _, enabled = call("systemctl", "is-enabled", unit)
         add(unit + "_enabled", enabled == "enabled")
+    _, periodic = call("apt-config", "dump", "APT::Periodic::Unattended-Upgrade")
+    add("auto_security_updates_on", 'APT::Periodic::Unattended-Upgrade "1";' in periodic)
+    _, origins = call("apt-config", "dump", "Unattended-Upgrade::Origins-Pattern")
+    add("auto_updates_security_only", "Debian-Security" in origins and "label=Debian\";" not in origins)
     _, mount = call("findmnt", "-n", "-o", "TARGET", "--mountpoint", str(DATA))
     add("private_data_bind", mount == str(DATA) and ROOT.is_symlink() and ROOT.exists()
         and BASE.exists() and ROOT.samefile(BASE))

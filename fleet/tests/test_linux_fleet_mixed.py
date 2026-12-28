@@ -12,6 +12,7 @@ from unittest.mock import patch
 from test_fleet import Base
 from victorfleet import linux_resources as lr
 from victorfleet import linux_worker as lw
+from victorfleet.protocol import ProtocolError
 from victorfleet.server import FleetService
 
 GIB = 1 << 30
@@ -249,6 +250,39 @@ class MixedLinuxFleet(Base):
         self.assertEqual([r["device_id"] for r in rows], [self.workers[holder].device])  # one attempt, never replayed
         self.assertEqual(self.workers[holder].model.calls, 1)
         self.assertEqual(self.workers[other].model.calls, 0)
+
+    def test_active_plan_quota_refuses_the_extra_plan_and_leaves_running_work_alone(self):
+        # The quota counts proposed/approved plans, whichever worker holds their jobs. A refused plan stores nothing and the
+        # two running jobs finish on their own workers. Current behaviour, pinned as is: a plan whose jobs all succeeded is
+        # still 'approved', so it keeps its slot until the owner cancels it (cancel_plan leaves the finished jobs alone).
+        small, large = (self.workers[n].device for n in ("small", "large"))
+        self.svc.coord.cfg["max_active_plans"] = 2
+        big = self.submit(6)
+        mid = self.submit(1)
+        self.tick()
+        self.assertEqual(self.device_of(big), large)
+        self.assertEqual(self.device_of(mid), small)
+        with self.assertRaises(ProtocolError) as refused:
+            self.submit(1)
+        self.assertEqual(refused.exception.code, "quota_exceeded")
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) c FROM plans")["c"], 2)
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) c FROM jobs")["c"], 2)
+        for _ in range(5):
+            self.cycle("large")
+            self.cycle("small")
+        for pid in (big, mid):
+            self.assertEqual(self.job(pid, "run")["state"], "succeeded")
+        with self.assertRaises(ProtocolError) as still:  # finished, not cancelled: the slots are still taken
+            self.submit(1)
+        self.assertEqual(still.exception.code, "quota_exceeded")
+        self.svc.coord.cancel_plan(mid)
+        self.assertEqual(self.job(mid, "run")["state"], "succeeded")  # cancelling a finished plan rewrites nothing
+        later = self.submit(1)
+        self.tick()
+        self.assertIn(self.device_of(later), (small, large))
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) c FROM plans")["c"], 3)
+        rows = self.svc.store.q("SELECT job_id FROM attempts")
+        self.assertEqual(sorted(r["job_id"] for r in rows), sorted(f"{p}.run" for p in (big, mid, later)))
 
 
 if __name__ == "__main__":

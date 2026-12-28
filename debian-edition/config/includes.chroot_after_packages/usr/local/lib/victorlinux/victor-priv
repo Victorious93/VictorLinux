@@ -521,6 +521,45 @@ def cmd_datacrypt_migrate(device, confirm):
         sys.exit(rc)
 
 
+# ---------------------------------------------------------------------------- optional remote storage
+# SMB/NFS remotes are mounted by root. The shared logic (victorremote.py, also used by the Arch edition) reads credentials
+# from the owner-only credentials file, never from argv, and removes its temporary credentials file right after mounting.
+def _remote_root():
+    from victorlib import remotestore
+    remotestore.module()
+    return remotestore.data_root()
+
+
+def cmd_remote_mount(rid):
+    """remote-mount ID - mount one owner-configured SMB/NFS remote (remote storage must be enabled)."""
+    try:
+        import victorremote
+        _remote_root()
+        rc, out = victorremote.privileged_mount(rid)
+    except ImportError:
+        die("remote storage is not available (shared module missing)")
+    except victorremote.RemoteError as e:
+        die(str(e))
+    if rc != 0:
+        die(out or "mount failed")
+    print(out or "mounted")
+
+
+def cmd_remote_umount(rid):
+    """remote-umount ID - unmount one VictorLinux remote mount."""
+    try:
+        import victorremote
+        _remote_root()
+        rc, out = victorremote.privileged_umount(rid)
+    except ImportError:
+        die("remote storage is not available (shared module missing)")
+    except victorremote.RemoteError as e:
+        die(str(e))
+    if rc != 0:
+        die(out or "unmount failed")
+    print(out or "unmounted")
+
+
 # ---------------------------------------------------------------------------- encrypted (LUKS) drives
 # Unlock/lock EXISTING LUKS1/LUKS2 volumes only (luksunlock.py, shared with the Arch edition). Nothing here formats, re-keys or
 # edits a LUKS header. Key material arrives as JSON on stdin; it is never an argument and is never logged.
@@ -650,7 +689,8 @@ VERBS = {"storage-mount": (cmd_mount, 1), "storage-auto": (cmd_auto, 0), "storag
          "hotspot-fw": (cmd_hotspot_fw, 2),
          "storage-unlock": (cmd_datacrypt_unlock, 0), "storage-passphrase": (cmd_datacrypt_passphrase, 0),
          "storage-migrate": (cmd_datacrypt_migrate, 2),
-         "luks-unlock": (cmd_luks_unlock, 2), "luks-lock": (cmd_luks_lock, 1), "luks-close-all": (cmd_luks_close_all, 0)}
+         "luks-unlock": (cmd_luks_unlock, 2), "luks-lock": (cmd_luks_lock, 1), "luks-close-all": (cmd_luks_close_all, 0),
+         "remote-mount": (cmd_remote_mount, 1), "remote-umount": (cmd_remote_umount, 1)}
 
 if __name__ == "__main__":
     if os.geteuid() != 0:
