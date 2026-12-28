@@ -18,12 +18,20 @@ Labels: **[Certain]** = in the code and covered by tests; **[Likely]** = reasone
 | Arch web Control Center | **Mesh** tab → Headscale URL, pre-auth key, optional device name → **Join mesh** |
 | Debian / Pi desktop (Tk Control Center) | **Mesh** tab, same fields |
 | Any build, headless, Pi Zero 2 W | `victor-mesh join --url https://headscale.example.com [--name my-pc]` (the key prompt is hidden) |
+| Official Tailscale, any build | **Server: Tailscale (official)** in the Mesh tab, or `victor-mesh join --tailscale [--name my-pc]` |
+
+**Tailscale instead of your own Headscale.** Pick **Tailscale (official)** as the server in either Control Center, or run
+`victor-mesh join --tailscale [--name my-pc]`. It is the same `tailscale up`, with `--login-server=https://controlplane.tailscale.com`;
+everything below (tags, toggles, file share, SSH) works the same way. Tailscale's server is run by Tailscale and cannot be
+hosted yourself; only Headscale can. Make an **auth key tagged `tag:victorlinux`** in the Tailscale admin console (the tag
+must be listed in your tailnet policy's `tagOwners`), or `tailscale up` refuses the tag [Likely: built from Tailscale's
+documented flags, not tried against a real tailnet]. Joining again (either kind) logs this PC out of the old mesh and starts a fresh identity.
 
 Make the key on your Headscale server:
 
 ```sh
-headscale preauthkeys create --user don --expiration 1h --tags tag:victorlinux      # PCs
-headscale preauthkeys create --user don --expiration 1h --tags tag:victorlinux-pi   # Raspberry Pi edition
+headscale preauthkeys create --user alex --expiration 1h --tags tag:victorlinux      # PCs
+headscale preauthkeys create --user alex --expiration 1h --tags tag:victorlinux-pi   # Raspberry Pi edition
 ```
 
 What happens [Certain]:
@@ -73,17 +81,17 @@ Same contract as the app's *Mesh file share* (`MeshShareModels.kt`) [Certain]:
 ## Proposed Headscale ACL
 
 Victorious's phones may reach VictorLinux machines on SSH (22), the inference gateway (8080) and the file share (8090). The
-machines themselves can't reach the phones unless you add that. Replace `don@` with your Headscale user.
+machines themselves can't reach the phones unless you add that. Replace `alex@` with your Headscale user.
 
 ```json
 {
   "tagOwners": {
-    "tag:victorlinux":    ["don@"],
-    "tag:victorlinux-pi": ["don@"]
+    "tag:victorlinux":    ["alex@"],
+    "tag:victorlinux-pi": ["alex@"]
   },
   "acls": [
     { "action": "accept",
-      "src": ["don@"],
+      "src": ["alex@"],
       "dst": ["tag:victorlinux:22,8080,8090", "tag:victorlinux-pi:22,8080,8090"] }
   ]
 }

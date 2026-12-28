@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""victor-security: VictorLinux's security switches. Every switch is on by default.
+
+  victor-security status [--json]
+  victor-security on  kernel|wifi-mac|apparmor|auto-updates
+  victor-security off kernel|wifi-mac|apparmor|auto-updates     (asks for the owner password when one is set)
+"""
+import argparse
+import getpass
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ.get("VICTOR_LIB", "/usr/local/lib/victorlinux"))
+import victorsecurity as vs  # noqa: E402
+
+PRIV = os.environ.get("VICTOR_SECURITY_PRIV", "/usr/local/lib/victorlinux/victor-security-priv")
+
+
+def priv(feature, word, password=None):
+    cmd = [PRIV, "set", feature, word] if os.geteuid() == 0 else ["sudo", "-n", PRIV, "set", feature, word]
+    data = (password + "\n") if password is not None else ""
+    r = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise vs.SecurityError((r.stderr or r.stdout).strip() or f"victor-security-priv failed ({r.returncode})")
+    try:
+        return json.loads(r.stdout).get("message", "")
+    except ValueError:
+        return r.stdout.strip()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="victor-security", description="VictorLinux security switches")
+    ap.add_argument("--json", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    st = sub.add_parser("status")
+    st.add_argument("--json", action="store_true", dest="json2")
+    for word in ("on", "off"):
+        p = sub.add_parser(word)
+        p.add_argument("feature", choices=vs.FEATURES)
+        p.add_argument("--password-stdin", action="store_true", help="read the owner password from stdin (for the Control Center)")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "status":
+            items = vs.status()
+            print(json.dumps(items) if (a.json or a.json2) else vs.render_text(items))
+            return 0
+        password = None
+        if a.cmd == "off" and vs.password_needed(owner_hash_for_prompt()):
+            password = sys.stdin.readline().rstrip("\n") if a.password_stdin else getpass.getpass("Owner password: ")
+        msg = priv(a.feature, a.cmd, password)
+        print(json.dumps({"ok": True, "message": msg}) if a.json else msg)
+        return 0
+    except vs.SecurityError as e:
+        print(json.dumps({"ok": False, "error": str(e)}) if a.json else str(e), file=sys.stdout if a.json else sys.stderr)
+        return 1
+
+
+def owner_hash_for_prompt():
+    """The owner cannot read /etc/shadow; ask for the password unless the account is known to have none."""
+    try:
+        r = subprocess.run(["passwd", "-S", "victor"], capture_output=True, text=True, timeout=10)
+        fields = r.stdout.split()
+        if r.returncode == 0 and len(fields) > 1 and fields[1] in ("L", "NP"):
+            return "!"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "$6$unknown$"
+
+
+if __name__ == "__main__":
+    sys.exit(main())
