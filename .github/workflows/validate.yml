@@ -67,6 +67,11 @@ jobs:
         run: python3 -m unittest discover -s tools/night-school -v
       - name: Four simulated phones (approval, permissions, recovery and cancellation)
         run: python3 -m unittest discover -s fleet/tests -p 'test_fleet.py' -k test_four_synthetic_phones -v
+      - name: Never-started assignment recovery and fence checks
+        run: |
+          python3 -m unittest discover -s fleet/tests -p 'test_fleet.py' -k TestAttemptFences -v
+          python3 -m unittest discover -s fleet/tests -p 'test_fleet.py' -k test_never_started_requeue_can_be_assigned_again -v
+          python3 -m unittest discover -s fleet/tests -p 'test_fleet.py' -k test_reassigned_consumer_can_download_only_its_authorized_input -v
       - name: Fleet client API regression (TLS and SQLite)
         run: python3 -m unittest discover -s fleet/tests -p 'test_client_api.py' -v
       - name: Model Link simulated phones (pinned TLS, allowlist, limits, revocation)
@@ -94,7 +99,7 @@ jobs:
         run: |
           for t in test_journal_retention test_linux_worker_backoff test_mic_offer test_terminal_final_input \
                    test_terminal_messaging test_vos_coordinator_integration test_vos_resources \
-                   test_victorroute test_continuity_phase1; do
+                   test_victorroute test_victorroute_replay test_continuity_phase1; do
             python3 -m unittest discover -s fleet/tests -p "$t.py" -v
           done
       - name: Every fleet test file is run by some workflow

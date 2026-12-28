@@ -192,6 +192,64 @@ class TestPlansAndScheduling(Base):
         b.exchange(); self.assertFalse(b.take("assignment"))
 
 
+class TestAttemptFences(unittest.TestCase):
+    """Real coordinator and SQLite, synthetic workers injected without sockets."""
+    def setUp(self):
+        from victorfleet.store import Store
+        from victorfleet.scheduler import Coordinator
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.store = Store(self.tmp.name); self.addCleanup(self.store.close)
+        self.t = 1000000.0
+        self.coord = Coordinator(self.store, {"plan_approval": False}, clock=lambda: self.t)
+        with self.store.tx() as db:
+            db.execute("INSERT INTO devices(id,name,pubkey_pem,key_fpr,token_hash,created_ms) VALUES(?,?,?,?,?,?)",
+                       ("worker", "Fixture", "fixture-key", "worker", "worker", self.coord.now()))
+        self.hello()
+
+    def message(self, kind, payload):
+        from victorfleet.protocol import envelope, validate_worker_payload
+        validate_worker_payload(kind, payload)
+        return self.coord.handle({"id": "worker"}, envelope(kind, "worker", "coordinator", payload))
+
+    def hello(self, running=()):
+        self.message("hello", {"capabilities": {"operations": {"hash_files": {"available": True, "granted": True}},
+                     "root": {"available": False, "granted": False}, "device_state": {"battery_percent": 80, "charging": True,
+                     "thermal": "none", "free_storage_bytes": 10 << 30}, "max_concurrent": 1},
+                     "app_version": "fixture-1", "running": list(running)})
+
+    def take(self):
+        messages = self.coord.drain("worker")
+        self.coord.ack_outbox("worker", [m["msg_id"] for m in messages])
+        return messages
+
+    def job(self, jid):
+        return self.store.one("SELECT * FROM jobs WHERE id=?", (jid,))
+
+    def test_expired_unstarted_lease_does_not_reuse_fence_or_spend_retry(self):
+        pid = self.coord.submit_plan({"jobs": [{"key": "a", "op": "hash_files", "max_attempts": 2}]})
+        jid = f"{pid}.a"
+        self.coord.tick(); old, = self.take(); self.assertEqual(old["payload"]["attempt"], 1)
+        self.t += 200; self.coord.tick()
+        self.assertEqual((self.job(jid)["state"], self.job(jid)["attempts"]), ("queued", 1))  # main (#273): attempts is not decremented
+        self.hello([{"job_id": jid, "attempt": 1}]); self.coord.tick()
+        messages = self.take(); retry, = [m["payload"] for m in messages if m["type"] == "assignment"]
+        self.assertEqual((retry["attempt"], retry["fence"], self.job(jid)["attempts"]), (2, 2, 2))
+        self.assertTrue(any(m["type"] == "cancel" and m["payload"]["attempt"] == 1 for m in messages))
+        with self.assertRaises(ProtocolError) as e:
+            self.message("complete", {"job_id": jid, "attempt": 1, "result": {"stale": True}})
+        self.assertEqual(e.exception.code, "stale_attempt")
+        self.assertEqual(self.job(jid)["state"], "assigned")
+        self.message("ack", {"job_id": jid, "attempt": 2})
+        self.message("fail", {"job_id": jid, "attempt": 2, "error": {"code": "internal", "message": "synthetic"}, "side_effects": "none"})
+        self.coord.tick(); final, = [m["payload"] for m in self.take() if m["type"] == "assignment"]
+        self.assertEqual((final["attempt"], final["fence"], self.job(jid)["attempts"]), (3, 3, 3))
+        self.assertEqual(self.job(jid)["max_attempts"], 3)  # the unstarted loss gave its retry back by raising the limit
+        self.coord.cancel_job(jid)
+        self.assertTrue(any(m["type"] == "cancel" and m["payload"]["attempt"] == 3 for m in self.take()))
+        self.message("cancel_ack", {"job_id": jid, "attempt": 3, "state": "stopped"})
+        self.assertEqual(self.job(jid)["state"], "cancelled")
+
+
 class TestRecovery(Base):
     def _start(self, w, pid, key):
         w.exchange(); a = w.take("assignment")[0]["payload"]
@@ -318,6 +376,7 @@ class TestRecovery(Base):
         j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"], j["max_attempts"]), ("queued", 1, 2))
 
     def test_never_started_requeue_can_be_assigned_again(self):
+        # A never-started attempt consumes no retry, but its fence is never reused.
         # Fixed 2026-12-27 (docs/VICTORLINUX_REMAINING_WORK.md): the requeue used to decrement jobs.attempts while the
         # lost attempt row stayed, so the next assignment reused (job_id, n) and tick() raised IntegrityError.
         w1, w2 = self.worker("one"), self.worker("two")
@@ -326,12 +385,30 @@ class TestRecovery(Base):
         self.coord.revoke_device(holder.device_id)
         j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"], j["max_attempts"]), ("queued", 1, 2))
         self.tick()
+        j = self.job(pid, "a"); self.assertEqual(j["state"], "assigned")
         j = self.job(pid, "a"); self.assertEqual((j["state"], j["attempts"]), ("assigned", 2))
         used = sorted(r["n"] for r in self.coord.s.q("SELECT n FROM attempts WHERE job_id=?", (f"{pid}.a",)))
         self.assertEqual(used, [1, 2])
         other = w2 if holder is w1 else w1
         self.assertEqual(self.coord.s.one("SELECT device_id FROM attempts WHERE job_id=? AND n=2", (f"{pid}.a",))["device_id"],
                          other.device_id)
+        used = [r["n"] for r in self.coord.s.q("SELECT n FROM attempts WHERE job_id=?", (f"{pid}.a",))]
+        self.assertEqual(len(used), len(set(used)))
+        self.assertEqual(sorted(used), [1, 2])
+        self.assertEqual(j["attempts"], 2)  # main (#273, owner option b) keeps the attempt count; the retry is given back via max_attempts.
+        survivor = w2 if holder is w1 else w1
+        _, body = survivor.exchange()
+        current, = [m["payload"] for m in body["messages"] if m["type"] == "assignment"]
+        self.assertEqual((current["attempt"], current["fence"]), (2, 2))
+        self.assertEqual(holder.exchange()[0], 401)
+        st, body, _ = survivor.upload(current["job_id"], 1, "old.bin", b"stale")
+        self.assertEqual(body["error"]["code"], "stale_attempt")
+        st, body, sha = survivor.upload(current["job_id"], 2, "current.bin", b"fixture")
+        self.assertEqual(st, 200, body)
+        _, body = survivor.exchange([survivor.msg("complete", {"job_id": current["job_id"], "attempt": 2,
+                                     "result": {"ok": True}, "artifacts": [{"name": "current.bin", "size": 7, "sha256": sha}]})])
+        self.assertTrue(body["results"][0]["ok"], body)
+        self.assertEqual(self.job(pid, "a")["state"], "succeeded")
 
     def test_never_started_lease_expiry_reassigns_with_new_number_and_fences_old(self):
         w = self.worker()
@@ -468,6 +545,31 @@ class TestArtifactsAndWorkflows(Base):
         st, data = b.download(ref["artifact_id"]); self.assertEqual((st, data), (200, b"PHONE-A-RESULT"))
         st, body = c.download(ref["artifact_id"]); self.assertEqual(st, 401 if False else 400 if False else st); self.assertEqual(body["error"]["code"], "permission_denied")
         st, body = a.download(ref["artifact_id"]); self.assertEqual(st, 200)       # producer may re-read its own output
+
+    def test_reassigned_consumer_can_download_only_its_authorized_input(self):
+        producer = self.worker("producer", ops={"produce": {"available": True}})
+        consumers = [self.worker(name, ops={"consume": {"available": True}}) for name in ("one", "two")]
+        pid = self.coord.submit_plan(workflows.handoff_plan("produce", {}, "consume", {})); self.tick()
+
+        def produce(worker, assignment):
+            data = b"synthetic input"
+            status, body, sha = worker.upload(assignment["job_id"], assignment["attempt"], "output", data)
+            self.assertEqual(status, 200, body)
+            _, body = worker.exchange([worker.msg("complete", {"job_id": assignment["job_id"], "attempt": assignment["attempt"],
+                "result": {}, "artifacts": [{"name": "output", "size": len(data), "sha256": sha}]})])
+            self.assertTrue(body["results"][0]["ok"], body)
+
+        self._run_job(producer, produce); self.tick()
+        consumer_job = self.svc.store.one("SELECT id FROM jobs WHERE plan_id=? AND op='consume'", (pid,))["id"]
+        holder = self.svc.store.latest_attempt(consumer_job)["device_id"]
+        old, new = consumers if consumers[0].device_id == holder else consumers[::-1]
+        self.coord.revoke_device(old.device_id); self.tick()
+        _, body = new.exchange()
+        assignment, = [m["payload"] for m in body["messages"] if m["type"] == "assignment"]
+        self.assertEqual((assignment["attempt"], assignment["fence"]), (2, 2))
+        ref, = assignment["inputs"]
+        self.assertEqual(new.download(ref["artifact_id"]), (200, b"synthetic input"))
+        self.assertEqual(old.download(ref["artifact_id"])[0], 401)
 
     def test_artifact_integrity_and_quota(self):
         w = self.worker(); pid = self.plan([{"key": "a", "op": "hash_files"}]); self.tick()

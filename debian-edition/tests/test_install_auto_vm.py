@@ -121,3 +121,66 @@ class WatchInstallTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpgradeStepTests(unittest.TestCase):
+    """The in-place upgrade step: newer copies of the build's own packages, on a read-only second disk."""
+
+    def test_dpkg_verify_output(self):
+        self.assertTrue(A.verify_clean(0, ""))
+        self.assertTrue(A.verify_clean(0, "\n  \n"))
+        self.assertFalse(A.verify_clean(0, "??5?????? c /etc/x"))
+        self.assertFalse(A.verify_clean(0, "missing     /usr/local/bin/victor-ctl"))
+        self.assertFalse(A.verify_clean(1, ""))
+
+    def test_second_disk_is_read_only(self):
+        orig = A.firmware_args
+        A.firmware_args = lambda firmware, work: []
+        try:
+            cmd = A.base_qemu(pathlib.Path("/tmp"), "bios", "/tmp/d.qcow2", extra="/tmp/u.iso")
+            plain = A.base_qemu(pathlib.Path("/tmp"), "bios", "/tmp/d.qcow2")
+        finally:
+            A.firmware_args = orig
+        self.assertIn("file=/tmp/u.iso,format=raw,if=none,id=upd,readonly=on", cmd)
+        self.assertNotIn("id=upd", " ".join(plain))
+        self.assertIn("-nic", plain)
+        self.assertEqual(plain[plain.index("-nic") + 1], "none")     # still no network in the guest
+
+    @unittest.skipUnless(shutil.which("dpkg-deb") and shutil.which("xorriso"), "needs dpkg-deb and xorriso")
+    def test_newer_packages_raise_the_version_and_add_only_the_marker(self):
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            tree, pkgs, work = d / "tree", d / "pkgs", d / "work"
+            work.mkdir()
+            for rel, mode in (("usr/local/bin/victor-ctl", 0o755), ("usr/local/lib/victorlinux/victor-owner-setup", 0o700)):
+                p = tree / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("#!/bin/sh\n")
+                p.chmod(mode)
+            for t in ("victor-install-finalize", "victor-installed-storage", "victor-installed-verify", "victor-installed-backup"):
+                p = tree / "usr/local/lib/victorlinux" / t
+                p.write_text("#!/bin/sh\n")
+                p.chmod(0o755)
+            v = "0.1~20261227210000+gabc"
+            subprocess.run([sys.executable, "-I", str(HERE.parent / "scripts/victor-pkg.py"), str(tree), str(pkgs),
+                            "--version", v, "--preview"], check=True, capture_output=True)
+            iso, old, new = A.make_newer_packages(pkgs, work)
+            self.assertEqual((old, new), (v, v + "+upgradetest1"))
+            self.assertEqual(subprocess.run(["dpkg", "--compare-versions", new, "gt", old]).returncode, 0)
+            listing = subprocess.run(["xorriso", "-indev", str(iso), "-find", "/", "-name", "*.deb"],
+                                     capture_output=True, text=True).stdout
+            self.assertIn(f"victorlinux-core_{new}_all.deb", listing)
+            self.assertIn(f"victorlinux-installed_{new}_all.deb", listing)
+            core = work / "upgrade" / f"victorlinux-core_{new}_all.deb"
+            inst = work / "upgrade" / f"victorlinux-installed_{new}_all.deb"
+            self.assertEqual(A.deb_field(core, "Version"), new)
+            self.assertEqual(A.deb_field(inst, "Depends"), f"victorlinux-core (= {new})")
+            files = subprocess.run(["dpkg-deb", "-c", str(core)], capture_output=True, text=True, check=True).stdout
+            self.assertIn("./" + A.UPGRADE_MARKER, files)
+            self.assertIn("-rwx------ root/root", [l[:21] for l in files.splitlines() if l.endswith("victor-owner-setup")][0])
+
+    def test_refuses_a_folder_without_both_packages(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(A.InstallTestError):
+                A.make_newer_packages(d, pathlib.Path(d))

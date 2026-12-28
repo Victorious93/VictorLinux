@@ -292,8 +292,10 @@ class Coordinator:
         """Attempt's worker is gone or untrustworthy. Never claim the work did or did not happen when unknown."""
         with self.s.tx() as db:
             j = db.execute("SELECT * FROM jobs WHERE id=?", (a["job_id"],)).fetchone()
-            if j["attempts"] != a["n"] or a["state"] in ("done", "lost", "stale"):
+            latest = db.execute("SELECT * FROM attempts WHERE job_id=? ORDER BY n DESC LIMIT 1", (a["job_id"],)).fetchone()
+            if not latest or latest["n"] != a["n"] or latest["state"] in ("done", "lost", "stale"):
                 return
+            a = latest  # Recheck the current state inside the write transaction.
             db.execute("UPDATE attempts SET state='lost', finished_ms=?, note=? WHERE job_id=? AND n=?", (self.now(), why, a["job_id"], a["n"]))
             never_started = a["state"] == "assigned"
             if j["state"] == "cancelling":
@@ -397,21 +399,23 @@ class Coordinator:
                         best, best_key = d, key
             if not best:
                 continue
-            n = j["attempts"] + 1
             lease = t + self.cfg["lease_s"] * 1000
-            payload = {
-                "job_id": j["id"], "attempt": n, "fence": n, "op": j["op"], "args": json.loads(j["args_json"]),
-                "inputs": refs, "lease_expires_ms": lease, "deadline_ms": j["deadline_ms"],
-                "requires_root": bool(j["requires_root"]), "ui_exclusive": bool(j["ui_exclusive"]),
-                "idempotent": bool(j["idempotent"])}
             plan = self._plan_manifest(j["plan_id"])
-            if plan is not None:
-                payload["plan"] = plan
-            msg = envelope("assignment", "coordinator", best["id"], payload)
             with self.s.tx() as db:
-                cur = db.execute("UPDATE jobs SET state='assigned', attempts=?, updated_ms=? WHERE id=? AND state='queued'", (n, t, j["id"]))
+                # Reserve a budget unit, but allocate the wire fence independently from retained history.
+                # An unstarted lost attempt refunds the budget unit, never its identity.
+                cur = db.execute("UPDATE jobs SET state='assigned', attempts=attempts+1, updated_ms=? WHERE id=? AND state='queued'", (t, j["id"]))
                 if cur.rowcount != 1:
                     continue
+                n = db.execute("SELECT COALESCE(MAX(n),0)+1 FROM attempts WHERE job_id=?", (j["id"],)).fetchone()[0]
+                payload = {
+                    "job_id": j["id"], "attempt": n, "fence": n, "op": j["op"], "args": json.loads(j["args_json"]),
+                    "inputs": refs, "lease_expires_ms": lease, "deadline_ms": j["deadline_ms"],
+                    "requires_root": bool(j["requires_root"]), "ui_exclusive": bool(j["ui_exclusive"]),
+                    "idempotent": bool(j["idempotent"])}
+                if plan is not None:
+                    payload["plan"] = plan
+                msg = envelope("assignment", "coordinator", best["id"], payload)
                 db.execute("INSERT INTO attempts(job_id,n,device_id,state,lease_expires_ms,started_ms) VALUES(?,?,?,?,?,?)",
                            (j["id"], n, best["id"], "assigned", lease, t))
                 self.enqueue(best["id"], msg, db)
@@ -572,7 +576,7 @@ class Coordinator:
                 db.execute("UPDATE jobs SET state='cancelled', cancel_requested=1, note=?, updated_ms=? WHERE id=?", (reason, self.now(), job_id))
                 self.s.event("cancelled", job_id=job_id, detail="before dispatch", db=db)
             return "cancelled"
-        a = self.s.one("SELECT * FROM attempts WHERE job_id=? AND n=?", (job_id, j["attempts"]))
+        a = self.s.latest_attempt(job_id)
         with self.s.tx() as db:
             db.execute("UPDATE jobs SET state='cancelling', cancel_requested=1, note=?, updated_ms=? WHERE id=?", (reason, self.now(), job_id))
             if a:
@@ -623,8 +627,8 @@ class Coordinator:
         j = self.s.one("SELECT * FROM jobs WHERE id=?", (p["job_id"],))
         if not j:
             raise ProtocolError("unknown_job", "no such job")
-        a = self.s.one("SELECT * FROM attempts WHERE job_id=? AND n=?", (p["job_id"], p["attempt"]))
-        if (not a or a["device_id"] != dev["id"] or j["attempts"] != p["attempt"] or a["state"] in ("done", "lost", "stale")):
+        a = self.s.latest_attempt(p["job_id"])
+        if (not a or a["device_id"] != dev["id"] or a["n"] != p["attempt"] or a["state"] in ("done", "lost", "stale")):
             with self.s.tx() as db:
                 self.s.event("stale_result_rejected", "warn", p["job_id"], dev["id"], f"attempt {p['attempt']}", db=db)
                 self.enqueue(dev["id"], envelope("cancel", "coordinator", dev["id"],
@@ -652,9 +656,9 @@ class Coordinator:
         claimed = {(r["job_id"], r["attempt"]) for r in p.get("running", [])}
         stale = []
         for (jid, n) in claimed:
-            a = self.s.one("SELECT * FROM attempts WHERE job_id=? AND n=?", (jid, n))
-            j = self.s.one("SELECT attempts FROM jobs WHERE id=?", (jid,))
-            if a and j and a["device_id"] == dev["id"] and j["attempts"] == n and a["state"] in ("assigned", "running", "awaiting_approval", "cancelling"):
+            a = self.s.latest_attempt(jid)
+            j = self.s.one("SELECT id FROM jobs WHERE id=?", (jid,))
+            if a and j and a["device_id"] == dev["id"] and a["n"] == n and a["state"] in ("assigned", "running", "awaiting_approval", "cancelling"):
                 with self.s.tx() as db:
                     db.execute("UPDATE attempts SET lease_expires_ms=? WHERE job_id=? AND n=?", (self.now() + self.cfg["lease_s"] * 1000, jid, n))
             else:

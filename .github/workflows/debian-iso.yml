@@ -100,6 +100,7 @@ jobs:
             out/debian/*.sha256
             out/debian/*.manifest.json
             out/debian/build-*.log
+            out/debian/packages/*.deb
           retention-days: 14
           if-no-files-found: error
 
@@ -189,8 +190,8 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
           ls -l /dev/kvm || echo "no /dev/kvm: QEMU will use TCG (slow)"
-      - name: Unattended install, then two boots from the installed disk
-        run: python3 -I debian-edition/tests/install_auto_vm.py "$(ls out/debian/*-installer-preview-*.iso | head -1)" out/install-test --firmware ${{ matrix.firmware }}
+      - name: Unattended install, two boots from the installed disk, and an in-place package upgrade between them
+        run: python3 -I debian-edition/tests/install_auto_vm.py "$(ls out/debian/*-installer-preview-*.iso | head -1)" out/install-test --firmware ${{ matrix.firmware }} --upgrade-packages out/debian/packages
       - uses: actions/upload-artifact@v4
         if: always()
         with:
