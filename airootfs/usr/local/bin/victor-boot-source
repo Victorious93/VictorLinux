@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Read-only report: what did this VictorLinux session boot from?
+
+Looks at the live boot medium (/run/archiso/bootmnt on the Arch edition, /run/live/medium on the Debian
+edition) and describes the disk behind it: USB stick, a phone exposing the ISO (USB gadget), optical,
+internal disk, or an installed system. It never writes, mounts or unmounts anything.
+
+A phone in USB gadget mode and a USB stick both appear as USB disks, so the phone answer is only a hint
+based on the USB vendor/product strings. Record the real answer in docs/BOOT_CHECKLIST.md.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+LIVE_MOUNTS = ("/run/archiso/bootmnt", "/run/live/medium")
+GADGET_HINTS = ("linux file-stor gadget", "file-stor gadget", "mass storage gadget", "linux file-cd gadget",
+                "file-cd gadget", "android", "victorious flash", "drivedroid")
+
+
+def run(*args):
+    try:
+        return subprocess.run(list(args), capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def live_medium(root="/"):
+    """(mountpoint, source device) of the live medium, or (None, None)."""
+    for mp in LIVE_MOUNTS:
+        full = os.path.join(root, mp.lstrip("/")) if root != "/" else mp
+        if os.path.ismount(full) or (root != "/" and os.path.isdir(full)):
+            src = run("findmnt", "-n", "-o", "SOURCE", "--mountpoint", full)
+            if src:
+                return mp, src.split("[")[0]
+    return None, None
+
+
+def parent_disk(dev):
+    if not dev.startswith("/dev/"):
+        return dev
+    names = run("lsblk", "-nsro", "NAME,TYPE", dev).splitlines()
+    for line in names:
+        parts = line.split()
+        if len(parts) == 2 and parts[1] in ("disk", "loop", "rom"):
+            return "/dev/" + parts[0]
+    return dev
+
+
+def usb_strings(disk, sys_root="/sys"):
+    """Walk up sysfs from the block device to the USB device and return (vendor, product) strings."""
+    name = os.path.basename(os.path.realpath(disk))
+    path = os.path.realpath(os.path.join(sys_root, "class", "block", name))
+    if sys_root != "/sys" and not os.path.exists(path):
+        path = os.path.join(sys_root, "class", "block", name)
+    while path and path != "/" and path != sys_root:
+        if os.path.exists(os.path.join(path, "idVendor")) and os.path.exists(os.path.join(path, "product")):
+            return read(os.path.join(path, "manufacturer")), read(os.path.join(path, "product"))
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return "", ""
+
+
+def field(disk, col):
+    return run("lsblk", "-dno", col, disk).splitlines()[0].strip() if run("lsblk", "-dno", col, disk) else ""
+
+
+def classify(disk, tran, dtype, vendor, product, removable):
+    text = (vendor + " " + product).lower()
+    if dtype == "rom" or tran in ("sata", "ata") and dtype == "rom":
+        return "optical", "an optical drive"
+    if disk.startswith("/dev/loop"):
+        return "loop", "a loop device (image file)"
+    if tran == "usb":
+        if any(h in text for h in GADGET_HINTS):
+            return "usb-phone-gadget?", "a USB disk whose strings look like a phone exposing an image (hint only)"
+        return "usb", "a USB disk (stick, USB SSD/HDD, card reader, or a phone exposing an image)"
+    if tran:
+        return "internal?", "a disk on transport '%s' (internal disk, or an enclosure that does not report usb)" % tran
+    return "unknown", "transport not reported"
+
+
+def report(root="/", sys_root="/sys", cmdline_path="/proc/cmdline"):
+    cmdline = read(cmdline_path)
+    mp, src = live_medium(root)
+    out = {"live_medium_mount": mp, "live_medium_source": src, "kernel_cmdline": cmdline}
+    m = re.search(r"archisodevice=(\S+)", cmdline)
+    if m:
+        out["archisodevice"] = m.group(1)
+    if not mp:
+        out["boot_kind"] = "installed-or-unknown"
+        out["summary"] = "No live boot medium is mounted: this looks like an installed system, or the live medium is not where it is expected."
+        return out
+    disk = parent_disk(src)
+    tran = field(disk, "TRAN")
+    dtype = field(disk, "TYPE")
+    removable = field(disk, "RM")
+    vendor, product = usb_strings(disk, sys_root)
+    kind, words = classify(disk, tran, dtype, vendor, product, removable)
+    out.update({
+        "disk": disk,
+        "transport": tran,
+        "device_type": dtype,
+        "removable": removable,
+        "model": field(disk, "MODEL"),
+        "usb_manufacturer": vendor,
+        "usb_product": product,
+        "read_only_medium": field(disk, "RO"),
+        "boot_kind": kind,
+        "summary": "Booted from %s: %s." % (disk, words),
+    })
+    return out
+
+
+def main(argv):
+    data = report()
+    if "--json" in argv:
+        print(json.dumps(data, indent=2))
+        return 0
+    print("VictorLinux boot source (read-only report; nothing is changed)")
+    print("  Live medium : %s" % (data["live_medium_mount"] or "none mounted"))
+    if data.get("live_medium_source"):
+        print("  Source      : %s" % data["live_medium_source"])
+    for key, label in (("disk", "Disk"), ("transport", "Transport"), ("model", "Model"),
+                       ("usb_manufacturer", "USB maker"), ("usb_product", "USB product"), ("removable", "Removable")):
+        if data.get(key):
+            print("  %-12s: %s" % (label, data[key]))
+    print("  Result      : %s" % data["summary"])
+    if data.get("boot_kind") == "usb-phone-gadget?":
+        print("  Note        : a phone boot medium is read-only; persistence needs a separate writable drive (victor-storage state DRIVE).")
+    elif data.get("boot_kind") == "usb":
+        print("  Note        : a USB stick and a phone exposing the ISO both look like USB disks; check the USB maker/product strings.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

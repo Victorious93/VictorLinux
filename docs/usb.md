@@ -96,6 +96,35 @@ boot of this ISO remains **unresolved** and is not treated as verified.
 
 A phone-hosted read-only ISO is unaffected: persistence for it comes from a **separate writable drive**, which can now be any ordinary drive chosen with `victor-storage state DRIVE` (needs ext4/btrfs/xfs) plus destinations on anything else.
 
+## External drives that do not report USB transport
+
+Some external drives (certain USB/SATA enclosures, docks, Thunderbolt/USB4 enclosures) are reported by `lsblk` with a transport other than
+`usb`, such as `sata`, `ata`, `nvme`, or with no transport at all. By default `make-usb.sh` refuses them, because an internal disk looks the
+same. You can opt in to such a drive, but only with **two** extra steps on top of the usual serial confirmation:
+
+```sh
+sudo scripts/make-usb.sh list                                                   # says that non-usb drives need the opt-in
+sudo scripts/make-usb.sh plan  --iso out/EXACT.iso --device /dev/sdX --allow-non-usb-external
+# Read the plan and the WARNING. Make sure the drive is external. Back up the target. Then:
+sudo scripts/make-usb.sh write --iso out/EXACT.iso --device /dev/sdX --allow-non-usb-external      --confirm-serial ACTUAL_SERIAL --confirm-external 'EXTERNAL ACTUAL_SERIAL'
+```
+
+* `--allow-non-usb-external` is the opt-in. `plan` then shows the preview plus a warning that the transport is not `usb`.
+* `write` and `update` also need the second confirmation `--confirm-external 'EXTERNAL ACTUAL_SERIAL'`, which names the drive's **serial**.
+  If it is omitted and a terminal is available, the script asks for it. A drive with no serial cannot be confirmed this way and is refused.
+* The opt-in never overrides the other refusals: the disk that backs `/`, `/boot`, `/home` or the build workspace, the medium this live session
+  booted from, mounted drives (including active swap), partitions instead of whole disks, and 4Kn drives stay refused.
+* Internal eMMC (an `mmcblk` device with `boot0`/`boot1` areas) and virtual or mapped disks (`vd*`, `dm-*`, `md*`, ...) are refused even with the opt-in.
+  NVMe is **not** refused by name, because some external enclosures appear as `/dev/nvmeXnY`; for those the warning and the second confirmation are the safeguard.
+* A USB stick or USB drive that reports `usb` works exactly as before; the new flags are not needed and change nothing for it.
+* The raw hybrid ISO stays the default layout, `VICTORDATA` (or a chosen drive) stays the persistence model, and `--layout ventoy` stays optional.
+
+Tested only on file-backed loop devices (`tests/test_usb_external_transport.py`). No physical external drive has been written. [Certain]
+
+## Phone as a read-only boot drive
+
+See [PHONE_BOOT.md](PHONE_BOOT.md) for booting a PC from a rooted phone with Victorious Flash (first test phone: OnePlus Nord 5G).
+
 ## What was actually tested
 
 See [the storage test report](2026-11-15-storage-testing.md): planner unit tests (small drives, 64/128 GB, 1/2/4/8/16 TB, non-round sizes, boundaries around 2³²), real `make-usb.sh write` on file-backed loop devices
