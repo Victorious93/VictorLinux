@@ -60,6 +60,7 @@ Keep this section current: check off or remove items when they ship, and add new
 
 Running dated log. Newest at top. Add an entry every time a feature ships, new code lands, or a PR merges.
 
+- 2026-12-27 — Victorious: fixed the fleet scheduler crash when a job's attempt was lost before it started (worker revoked or lease expired). The job is requeued with its retry given back by raising its own retry limit by one; attempt numbers are never reused, so the next assignment no longer hits the attempts primary key. Tested with the fleet unit suite on simulated workers only.
 - 2026-12-27 — Claude (hourly fleet build): Test-only: active-plan quota with two real Linux workers. Finding for the owner: finished plans keep their `max_active_plans` slot until cancelled (see `docs/VICTORLINUX_REMAINING_WORK.md`, mixed-fleet item). Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. Carried from open PR #256, which wrote this into the former NOTES.md.
 
 - 2026-12-27 — Victorious: merged the earlier separate agent files (Claude tasks, ChatGPT tasks, and the shared handoff log) into this single AGENTS.md. The earlier handoff notes are kept below.
