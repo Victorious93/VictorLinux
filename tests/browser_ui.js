@@ -646,6 +646,48 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   }
   await page.emulateMedia({colorScheme: 'dark'});
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
+  // Remote storage (optional): a card inside the Storage tab, off by default, credentials never echoed back.
+  await page.locator('[data-t="storage"]').click();
+  await page.waitForSelector('#t-storage #rsCard');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage off');
+  assert.equal(await page.locator('#rsBody').isVisible(), false);
+  assert.match(await page.locator('#rsRule').innerText(), /never used for AI inference or as a model fallback/);
+  assert.equal(await page.locator('#nav button[data-t="remote_storage"]').count(), 0);   // not a separate tab
+  await page.click('#rsOn');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage on');
+  assert.equal(await page.locator('#rsBody').isVisible(), true);
+  assert.equal(await page.locator('#rsPass').getAttribute('type'), 'password');
+  const rsSecret = 'ui-secret-' + Date.now();
+  const rsResponses = [];
+  page.on('response', async r => { if (r.url().includes('/api/remote-storage')) { try { rsResponses.push(await r.text()); } catch (e) {} } });
+  await page.selectOption('#rsProto', 'smb');
+  await page.fill('#rsName', 'Test NAS');
+  await page.fill('#rsHost', 'nas.invalid');
+  await page.fill('#rsShare', 'docs');
+  await page.fill('#rsUser', 'me');
+  await page.fill('#rsPass', rsSecret);
+  await page.click('#rsAdd');                       // refused: saving credentials needs the confirmation
+  await page.waitForFunction(() => /Confirm/.test(document.getElementById('toast').textContent));
+  assert.equal(await page.locator('#rsTable tr[data-remote]').count(), 0);
+  await page.check('#rsConfirmCreds');
+  await page.check('.rsRole[value="documents"]');
+  await page.fill('#rsPass', rsSecret);
+  await page.click('#rsAdd');
+  await page.waitForSelector('#rsTable tr[data-remote="test-nas"]');
+  const rsRow = await page.locator('#rsTable tr[data-remote="test-nas"]').innerText();
+  assert.match(rsRow, /\/\/nas\.invalid\/docs/);
+  assert.match(rsRow, /credentials saved/);
+  assert.equal(await page.locator('#rsPass').inputValue(), '');
+  assert.equal((await page.content()).includes(rsSecret), false, 'password echoed into the page');
+  assert.equal(rsResponses.some(t => t.includes(rsSecret)), false, 'password returned by the API');
+  const rsBg = await page.locator('#rsCard').evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.notEqual(rsBg, 'rgb(255, 255, 255)');
+  page.once('dialog', d => d.accept());
+  await page.click('#rsTable tr[data-remote="test-nas"] button[data-rs-act="remove"]');
+  await page.waitForFunction(() => !document.querySelector('#rsTable tr[data-remote="test-nas"]'));
+  await page.click('#rsOff');
+  await page.waitForFunction(() => document.getElementById('rsState').textContent === 'Remote storage off');
+  console.log('PASS remote storage card in Storage: off by default, files-only rule, credential confirmation, no password echo, remove');
   await page.evaluate(() => { sessionStorage.tab = 'obsolete-tab'; });
   await page.reload(); await page.waitForSelector('#t-dash.on');
   assert.deepEqual(errors, []);

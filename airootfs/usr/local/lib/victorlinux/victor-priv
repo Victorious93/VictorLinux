@@ -935,6 +935,35 @@ def cmd_luks_close_all(_a):
     print(json.dumps({"closed": done}))
 
 
+def cmd_remote_mount(a):
+    """remote-mount ID - mount one owner-configured SMB/NFS remote (remote storage must be enabled).
+    Credentials are read from the owner-only credentials file, never from argv."""
+    import victorremote
+    if len(a) != 1:
+        die("usage: remote-mount ID")
+    try:
+        rc, out = victorremote.privileged_mount(a[0])
+    except victorremote.RemoteError as e:
+        die(str(e))
+    if rc != 0:
+        die(out or "mount failed")
+    print(out or "mounted")
+
+
+def cmd_remote_umount(a):
+    """remote-umount ID - unmount one VictorLinux remote mount."""
+    import victorremote
+    if len(a) != 1:
+        die("usage: remote-umount ID")
+    try:
+        rc, out = victorremote.privileged_umount(a[0])
+    except victorremote.RemoteError as e:
+        die(str(e))
+    if rc != 0:
+        die(out or "unmount failed")
+    print(out or "unmounted")
+
+
 COMMANDS = {"list-storage": cmd_list_storage, "persist-mount": cmd_persist_mount, "persist-auto": cmd_persist_auto,
             "persist-temp": cmd_persist_temp, "mount-ro": cmd_mount_ro, "volume-mount": cmd_volume_mount,
             "volume-umount": cmd_volume_umount, "luks-unlock": cmd_luks_unlock, "luks-lock": cmd_luks_lock,
@@ -944,7 +973,8 @@ COMMANDS = {"list-storage": cmd_list_storage, "persist-mount": cmd_persist_mount
             "hotspot-start": cmd_hotspot_start, "hotspot-stop": cmd_hotspot_stop,
             "fw-sync": cmd_fw_sync,
             "datacrypt-unlock": cmd_datacrypt_unlock, "datacrypt-passphrase": cmd_datacrypt_passphrase,
-            "datacrypt-migrate": cmd_datacrypt_migrate}
+            "datacrypt-migrate": cmd_datacrypt_migrate,
+            "remote-mount": cmd_remote_mount, "remote-umount": cmd_remote_umount}
 
 
 def main():
