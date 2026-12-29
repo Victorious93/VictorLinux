@@ -187,6 +187,30 @@ def cmd_hotspot_fw(iface, state):
         die("nft failed: " + r.stderr.strip())
 
 
+def is_pi_usb_gadget(iface):
+    """True when iface is a Raspberry Pi plugged in by USB cable in gadget mode (rpi-usb-gadget: USB 2e8a:0013)."""
+    try:
+        usb = os.path.dirname(os.path.realpath(f"/sys/class/net/{iface}/device"))
+        vid = open(os.path.join(usb, "idVendor")).read().strip().lower()
+        pid = open(os.path.join(usb, "idProduct")).read().strip().lower()
+    except OSError:
+        return False
+    return (vid, pid) == ("2e8a", "0013")
+
+
+def cmd_pi_usb_fw(iface, state):
+    """Let a Pi on a USB cable get an address and DNS from this PC (its shared internet). Nothing else is opened."""
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", iface):
+        die("bad interface name")
+    if state not in ("on", "off"):
+        die("state must be on or off")
+    if state == "on" and not is_pi_usb_gadget(iface):
+        die("not a Raspberry Pi on a USB cable")
+    r = run(["nft", "add" if state == "on" else "delete", "element", *NFT_TABLE, "pi_usb_if", f"{{ {iface} }}"])
+    if r.returncode and state == "on":
+        die("nft failed: " + r.stderr.strip())
+
+
 def owner_hash():
     for l in open("/etc/shadow"):
         f = l.split(":")
@@ -686,7 +710,7 @@ VERBS = {"storage-mount": (cmd_mount, 1), "storage-auto": (cmd_auto, 0), "storag
          "storage-check": (cmd_check, 0), "storage-repair": (cmd_repair, 0), "fw-sync": (cmd_fw_sync, 3),
          "set-password": (cmd_password, 0), "ssh-enable": (cmd_ssh_enable, 2), "ssh-stop": (cmd_ssh_stop, 0), "ssh-status": (cmd_ssh_status, 0), "revoke": (cmd_revoke, 0),
          "reset-owner": (cmd_reset_owner, 0), "owner-status": (cmd_owner_status, 0), "access-apply": (cmd_access_apply, 0), "smart": (cmd_smart, 1), "input-enable": (cmd_input_enable, 2), "input-disable": (cmd_input_disable, 0), "input-status": (cmd_input_status, 0), "bt-start": (cmd_bt_start, 0), "bt-confirm": (cmd_bt_confirm, 0), "bt-cancel": (cmd_bt_cancel, 0), "bt-status": (cmd_bt_status, 0), "bt-list": (cmd_bt_list, 0), "bt-unpair": (cmd_bt_unpair, 1),
-         "hotspot-fw": (cmd_hotspot_fw, 2),
+         "hotspot-fw": (cmd_hotspot_fw, 2), "pi-usb-fw": (cmd_pi_usb_fw, 2),
          "storage-unlock": (cmd_datacrypt_unlock, 0), "storage-passphrase": (cmd_datacrypt_passphrase, 0),
          "storage-migrate": (cmd_datacrypt_migrate, 2),
          "luks-unlock": (cmd_luks_unlock, 2), "luks-lock": (cmd_luks_lock, 1), "luks-close-all": (cmd_luks_close_all, 0),

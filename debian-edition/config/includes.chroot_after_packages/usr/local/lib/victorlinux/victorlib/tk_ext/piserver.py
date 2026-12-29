@@ -18,6 +18,8 @@ NO_FLASH = ("Victorious Flash is not installed on this PC. It does the writing a
 def status_text():
     flash = vp.find_flash()
     lines = [f"Victorious Flash: {'installed (' + flash + ')' if flash else 'not installed'}"]
+    links = vp.usb_links()
+    lines.append("Raspberry Pi on a USB cable: " + (", ".join(links) if links else "none plugged in"))
     found = vp.servers()
     if not found:
         lines.append("No Pi servers made on this PC yet.")
@@ -50,6 +52,18 @@ def build(app):
             messagebox.showinfo("Pi servers", NO_FLASH, parent=app)
         app.after(1500, refresh)
 
+    def usb():
+        links = vp.usb_links()
+        if not links:
+            messagebox.showinfo("Pi servers", "No Raspberry Pi is plugged in by USB cable. Use the Pi's USB-C port (Pi 4, Pi 5) "
+                                "or the micro-USB port next to HDMI (Pi Zero). Cards made by Victorious Flash have USB gadget "
+                                "mode on unless it was turned off.", parent=app)
+            return
+        ok, msg = vp.finish_over_usb(links[0])
+        if not ok:
+            messagebox.showerror("Pi servers", NO_FLASH if not vp.find_flash() else msg, parent=app)
+        app.after(1500, refresh)
+
     prompt = tk.BooleanVar(value=vp.prompt_enabled())
 
     def toggle():
@@ -58,7 +72,8 @@ def build(app):
     bar = ttk.Frame(f)
     bar.pack(fill="x", pady=6, before=out)
     ttk.Button(bar, text="Set up a Pi server", command=start).pack(side="left", padx=(0, 4))
+    ttk.Button(bar, text="Finish a Pi on the USB cable", command=usb).pack(side="left", padx=2)
     ttk.Button(bar, text="Refresh", command=refresh).pack(side="left", padx=2)
-    ttk.Checkbutton(f, text="Ask me when I insert an SD card (only asks; nothing is erased until you type the card's name)",
+    ttk.Checkbutton(f, text="Ask me when I insert an SD card or plug in a Pi by USB (only asks; nothing is erased until you type the card's name)",
                     variable=prompt, command=toggle).pack(anchor="w", before=out)
     refresh()
