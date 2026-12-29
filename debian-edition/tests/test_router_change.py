@@ -318,6 +318,15 @@ class ShippedTests(unittest.TestCase):
         self.assertIn('"apply", {"rollback": True, "timeout": UNDO_SECONDS}', src)
         self.assertEqual(vc.UNDO_SECONDS, 120)
 
+    def test_tab_asks_first_and_offers_keep_and_undo(self):
+        tab = (LIB / "victorlib/tk_ext/router.py").read_text()
+        for text in ('"Show switches"', '"Turn on"', '"Turn off"', '"Keep change"', '"Undo now"', "askyesno",
+                     "after 2 minutes unless you press Keep", '"acl", "--changes"'):
+            self.assertIn(text, tab)
+        # The tab passes --yes only from change(), right after its own question.
+        self.assertEqual(tab.count('"--yes"'), 1)
+        self.assertLess(tab.index("askyesno"), tab.index('"--yes"'))
+
     def test_read_client_refuses_change_calls(self):
         c = vr.Client("https://192.168.1.1", connect=lambda: self.fail("must not connect"))
         for method in ("get", "set", "apply", "confirm"):
