@@ -47,6 +47,10 @@ How it stays safe [Certain, `debian-edition/tests/test_router.py`, against a fak
 
 ## Safe changes (optional): Wi-Fi and VPN on or off
 
+In the **Router** tab: **Show switches**, pick one, **Turn on** or **Turn off**, answer the question, then **Keep
+change** within the countdown (or **Undo now**). If you do nothing, the router puts the old setting back. A change that
+is still waiting shows again when you reopen the tab. Or from a terminal:
+
 ```sh
 victor-router acl --changes            # the one-time step on the router (below)
 victor-router switches                 # what can be switched, and whether each is on
