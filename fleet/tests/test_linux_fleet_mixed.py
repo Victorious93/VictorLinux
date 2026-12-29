@@ -324,6 +324,64 @@ class MixedLinuxFleet(Base):
         self.assertEqual(self.workers[holder].model.calls, 1)  # only the first job's single try
         self.assertEqual(self.workers[other].model.calls, 0)   # the dependent job was never given to the other worker
 
+    def test_revoking_the_worker_that_holds_an_unstarted_job_requeues_it_for_the_other_worker_once(self):
+        job = self.submit(1)
+        self.tick()
+        first = self.device_of(job)
+        holder = next(n for n, w in self.workers.items() if w.device == first)
+        other = "small" if holder == "large" else "large"
+        self.assertEqual(self.job(job, "run")["state"], "assigned")  # leased, but the worker has not run it
+        self.svc.coord.revoke_device(first)
+        self.assertEqual(self.job(job, "run")["state"], "queued")  # nothing ran, so it can safely go again
+        with self.assertRaises(lw.WorkerError):
+            self.cycle(holder)  # the revoked worker is refused and never runs it
+        self.cycle(other)
+        self.tick()
+        for _ in range(6):
+            self.cycle(other)
+            self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "succeeded")
+        self.assertEqual(json.loads(row["result_json"])["output"], "ok")
+        rows = self.svc.store.q("SELECT device_id, n, state FROM attempts WHERE job_id=? ORDER BY n", (f"{job}.run",))
+        self.assertEqual([(r["device_id"], r["n"], r["state"]) for r in rows],
+                         [(first, 1, "lost"), (self.workers[other].device, 2, "done")])  # the number is never reused
+        self.assertEqual(self.workers[holder].model.calls, 0)
+        self.assertEqual(self.workers[other].model.calls, 1)
+
+    def test_revoking_a_worker_in_the_middle_of_a_run_is_not_replayed_on_the_other_worker(self):
+        job = self.submit(1)
+        self.tick()
+        first = self.device_of(job)
+        holder = next(n for n, w in self.workers.items() if w.device == first)
+        other = "small" if holder == "large" else "large"
+        model = self.workers[holder].model
+        real_complete = model.complete
+
+        def revoke_then_finish(prompt, max_tokens, seconds, cancelled):
+            self.svc.coord.revoke_device(first)  # the owner revokes while the model is running
+            return real_complete(prompt, max_tokens, seconds, cancelled)
+
+        model.complete = revoke_then_finish
+        try:
+            for _ in range(4):
+                try:
+                    self.cycle(holder)
+                except lw.WorkerError:
+                    break
+                self.tick()
+        finally:
+            model.complete = real_complete
+        for _ in range(6):
+            self.cycle(other)
+            self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "needs_review")  # outcome unknown: held for the owner, never auto-replayed
+        self.assertIsNone(row["result_json"])  # the revoked worker's result is not accepted
+        self.assertEqual(self.workers[other].model.calls, 0)  # and the job is not run again somewhere else
+        rows = self.svc.store.q("SELECT device_id FROM attempts WHERE job_id=?", (f"{job}.run",))
+        self.assertEqual([r["device_id"] for r in rows], [first])
+
 
 if __name__ == "__main__":
     unittest.main()
