@@ -248,6 +248,22 @@ python3 -m pytest -q tests debian-edition/tests/test_logic.py debian-edition/tes
 node tests/browser_ui.js
 ```
 
+### Offline agent gateway test suite
+
+`fleet/agent_eval/` runs deterministic, offline security and evaluation scenarios against the real proposal-only [agent gateway](fleet/docs/AGENT_GATEWAY.md) and a throw-away coordinator on `127.0.0.1`. It checks that unknown and coordinator operations, extra approval fields, path traversal in plan ids, public or DNS coordinator URLs, wrong certificate pins and revoked clients are refused, that one client cannot read another client's plan, and that prompt-injection text in a proposal is stored only as a proposal that still needs owner approval.
+
+```sh
+python3 fleet/agent_eval/harness.py --release-check          # exit 0 only if every required scenario passes
+python3 fleet/agent_eval/harness.py --trace /tmp/vl-trace.jsonl   # optional local JSONL trace, content redacted by default
+python3 -m unittest discover -s fleet/tests -p 'test_agent_gateway_eval.py' -v
+
+# Optional scoring with agent-learning-kit (pinned, installed from PyPI, not vendored):
+python3 -m venv .venv-eval && .venv-eval/bin/pip install -r fleet/agent_eval/requirements-eval.txt
+.venv-eval/bin/python fleet/agent_eval/harness.py --kit
+```
+
+Tracing is off unless `--trace PATH` is given. It only appends to that local file (no exporter, no network), and records scenario, step, outcome and pass/fail with the step inputs redacted unless `--trace-content` is also passed. Before importing agent-learning-kit, the suite sets `AGENT_LEARNING_TELEMETRY=off` and `AGENT_LEARNING_SYNC=local`, turns off `FI_AUTO_INSTRUMENT`, and removes Future AGI / agent-learning API keys from its environment. The default run does not import the kit.
+
 ## Commands after the rename
 
 | Previous | Now | | Previous | Now |
