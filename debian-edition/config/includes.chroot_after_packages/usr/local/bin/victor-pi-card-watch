@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+"""Asks once when an SD card (or USB drive) is plugged in: make it a Raspberry Pi server card with Victorious Flash?
+
+Runs in the desktop session (started by /etc/xdg/autostart/victor-pi-card-watch.desktop). It only asks; it never
+erases anything. Saying yes opens Victorious Flash in Pi server mode with that card preselected, where the typed
+device name is still required. Silent when Victorious Flash is not installed or the prompt is turned off in the
+Control Center's "Pi servers" tab. Checks every few seconds with lsblk, so it needs no root and no udev rule.
+"""
+import sys
+import time
+
+sys.path.insert(0, "/usr/local/lib/victorlinux")
+import victorpiserver as vp  # noqa: E402
+
+POLL_SECONDS = 3
+
+
+def ask(card):
+    import tkinter as tk
+    from tkinter import messagebox
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        return messagebox.askyesno(
+            "Pi server card",
+            f"New card: {vp.describe(card)}.\n\nMake it a Raspberry Pi server card (WireGuard VPN or Headscale) with "
+            "Victorious Flash? Nothing is erased until you type the card's name there.", parent=root)
+    finally:
+        root.destroy()
+
+
+def main():
+    known = vp.list_cards()          # cards already in at login are not asked about
+    while True:
+        time.sleep(POLL_SECONDS)
+        try:
+            now = vp.list_cards()
+        except Exception as e:  # noqa: BLE001 - keep watching; lsblk can fail briefly while a card settles
+            print(f"victor-pi-card-watch: {e}", file=sys.stderr)
+            continue
+        fresh = vp.new_cards(known, now)
+        known = now
+        if not fresh or not vp.prompt_enabled() or not vp.find_flash():
+            continue
+        card = fresh[0]
+        if ask(card):
+            vp.launch(card["path"])
+
+
+if __name__ == "__main__":
+    if "--once" in sys.argv:  # for testing by hand: list what would be offered
+        print([vp.describe(c) for c in vp.list_cards()])
+    else:
+        main()

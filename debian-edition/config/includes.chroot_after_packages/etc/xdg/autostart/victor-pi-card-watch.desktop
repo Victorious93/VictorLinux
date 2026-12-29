@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VictorLinux Pi server card prompt
+Comment=Asks whether a newly inserted SD card should become a Raspberry Pi server card (turn off in Control Center > Pi servers)
+Exec=/usr/local/bin/victor-pi-card-watch
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
