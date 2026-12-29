@@ -38,6 +38,12 @@ The optional `--installer-preview` build includes Debian Installer's live instal
 
 VictorLinux's own files ship as packages (`victorlinux-core`, and `victorlinux-installed` in preview builds) so an installed PC can later be updated in place with a newer build's `.deb`. See [UPDATES.md](docs/UPDATES.md).
 
+## Optional Debian tools
+
+- **Security switches:** kernel hardening, Wi-Fi MAC privacy, AppArmor, and automatic security updates. See [SECURITY.md](docs/SECURITY.md).
+- **WireGuard:** import a WireGuard config file or QR picture for a VPN you already run. VictorLinux does not run a VPN server here. See [VPN.md](docs/VPN.md).
+- **Router:** read-only OpenWrt router status from the Control Center **Router** tab or `victor-router status`. It never changes the router. See [ROUTER.md](docs/ROUTER.md).
+
 ## Quick start
 
 ```sh

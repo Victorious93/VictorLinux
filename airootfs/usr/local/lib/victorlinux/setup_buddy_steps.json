@@ -1,0 +1,102 @@
+{
+  "schema_version": 2,
+  "id": "victorlinux-setup-buddy",
+  "title": "VictorLinux Setup Buddy",
+  "description": "Step-by-step offline guide for setting up and testing VictorLinux on this PC. Generic in-app setup guidance for VictorLinux itself.",
+  "gpu_backends": {
+    "primary_gpu_backend": "vulkan",
+    "experimental_gpu_backend": "rocm"
+  },
+  "rules": {
+    "rocm_warning_rule": "A failed ROCm check is reported as WARNING (not FAIL) when both the Vulkan check and the local model answer check pass. If Vulkan or the model answer fails, a failed ROCm check remains FAIL.",
+    "no_automatic_downloads": "Never download models, install packages, or clone repositories until the user clicks and explicitly confirms after seeing the exact command.",
+    "no_disk_formatting": "Never format, wipe, or partition drives, and never flash a phone or unlock a bootloader.",
+    "offline_brain": "Interactive guidance runs only on a local llama.cpp model on 127.0.0.1 with no cloud fallback and no telemetry. When no local model is running, Setup Buddy uses deterministic built-in guidance from this file."
+  },
+  "steps": [
+    {
+      "id": "pc_checks",
+      "order": 1,
+      "title": "PC and hardware checks",
+      "short_label": "PC checks",
+      "summary": "See which operating system, memory, and graphics hardware this PC has before changing anything.",
+      "plain_english": "This first step looks at the computer you booted: the operating system, the memory, and any graphics card. Nothing is changed or downloaded during this check.",
+      "what_you_should_see": "PASS for os (the running system is detected) and PASS for gpu (a graphics card is detected). A PC with no graphics card can still use the CPU.",
+      "check_ids": ["os", "gpu"],
+      "command_preview": "victor-hardware",
+      "mutates_or_downloads": false,
+      "requires_confirmation": false,
+      "troubleshooting": {
+        "os": "The operating system could not be read. Restart once and run the checks again.",
+        "gpu": "No graphics card was detected. Local models can still run on the CPU. If you have a graphics card, make sure the monitor cable is plugged into it (not the motherboard), restart once, and run the checks again."
+      }
+    },
+    {
+      "id": "gpu_vulkan_rocm",
+      "order": 2,
+      "title": "GPU driver, Vulkan & ROCm",
+      "short_label": "GPU + Vulkan/ROCm",
+      "summary": "Check the graphics driver, Vulkan (primary GPU path), and ROCm/HIP (experimental).",
+      "plain_english": "VictorLinux runs local AI models on the graphics card through Vulkan first. ROCm/HIP is an experimental second path for some AMD cards. If ROCm does not work, that is only a WARNING as long as Vulkan passes and the local model answers.",
+      "what_you_should_see": "PASS for gpu_driver and PASS for vulkan. ROCm may show PASS or WARNING (if Vulkan and the model test pass).",
+      "check_ids": ["gpu_driver", "vulkan", "rocm"],
+      "command_preview": "victor-check",
+      "mutates_or_downloads": false,
+      "requires_confirmation": false,
+      "troubleshooting": {
+        "gpu_driver": "No graphics driver is loaded. Restart the PC once and run the checks again. Models can still run on the CPU.",
+        "vulkan": "Vulkan did not see a graphics device. Run victor-check for a plain explanation and concrete fixes. Models can still run on the CPU.",
+        "rocm": "ROCm/HIP is experimental. If Vulkan and the local model answer both pass, this is a WARNING and you can continue. If Vulkan or the model test also failed, restart once and run the checks again."
+      }
+    },
+    {
+      "id": "llama_cpp",
+      "order": 3,
+      "title": "Model runtime (llama.cpp)",
+      "short_label": "llama.cpp",
+      "summary": "Check that the llama.cpp runtime shipped with VictorLinux is present.",
+      "plain_english": "llama.cpp is the local engine that runs AI models right on your PC with no internet needed. VictorLinux already includes it, with CPU and Vulkan builds.",
+      "what_you_should_see": "PASS for llama (Model runtime llama-server is present).",
+      "check_ids": ["llama"],
+      "command_preview": "victor-diag",
+      "mutates_or_downloads": false,
+      "requires_confirmation": false,
+      "troubleshooting": {
+        "llama": "llama-server was not found in this image. Run victor-diag and check that you booted a VictorLinux image that includes the llama.cpp builds."
+      }
+    },
+    {
+      "id": "local_model",
+      "order": 4,
+      "title": "Choose a local model",
+      "short_label": "Local model",
+      "summary": "Use a GGUF model you already have, or import one. A download happens only if you choose it and confirm.",
+      "plain_english": "Pick a GGUF model that is already on one of your drives, or import one with victor-model-import. Small models (around 0.6B to 2B parameters) answer fastest on modest PCs. VictorLinux never downloads models automatically; a download happens only if you choose one and confirm.",
+      "what_you_should_see": "PASS for model-file (a local GGUF model was found).",
+      "check_ids": ["model-file"],
+      "command_preview": "victor-model-import FILE.gguf",
+      "mutates_or_downloads": true,
+      "requires_confirmation": true,
+      "troubleshooting": {
+        "model-file": "No local GGUF model was found. Connect the drive that holds your models and choose it in Storage, or import a model with victor-model-import FILE.gguf."
+      }
+    },
+    {
+      "id": "self_test",
+      "order": 5,
+      "title": "Run self-test",
+      "short_label": "Self-test",
+      "summary": "Check that the local model answers on 127.0.0.1 and summarize every check.",
+      "plain_english": "This final step asks the local model a short test prompt on 127.0.0.1, applies the ROCm WARNING rule, and summarizes every check as PASS, WARNING, or FAIL.",
+      "what_you_should_see": "PASS for model-answer and model-local, and Overall: PASS (a ROCm WARNING is allowed when Vulkan and model-answer both pass).",
+      "check_ids": ["model-answer", "model-local", "rocm"],
+      "command_preview": "victor-diag",
+      "mutates_or_downloads": false,
+      "requires_confirmation": false,
+      "troubleshooting": {
+        "model-answer": "The local model did not answer on 127.0.0.1. Start a local model on the Dashboard and run the self-test again.",
+        "model-local": "The local model service is not reachable on 127.0.0.1. Start a local model on the Dashboard first."
+      }
+    }
+  ]
+}
