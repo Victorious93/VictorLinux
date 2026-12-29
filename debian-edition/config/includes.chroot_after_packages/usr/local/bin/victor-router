@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""victor-router: read-only status of your OpenWrt router. VictorLinux never changes a router setting.
+"""victor-router: your OpenWrt router's status, and safe on/off changes that the router undoes after 2 minutes
+unless you keep them.
 
-  victor-router acl                                   how to make the read-only router account (run on the router)
+  victor-router acl [--changes]                       router steps: read-only account (and, optional, changes)
   victor-router fingerprint --url https://192.168.1.1 show the router's certificate fingerprint
   victor-router setup --url https://192.168.1.1 --user victorlinux [--fingerprint FP] [--password-stdin]
   victor-router status [--json]
+  victor-router switches                              Wi-Fi radios, Wi-Fi networks and VPN interfaces you can switch
+  victor-router change ID on|off [--yes]              make one change; the router undoes it in 2 minutes...
+  victor-router keep                                  ...unless you keep it
+  victor-router undo                                  put it back now
+  victor-router pending                               the change waiting for keep or undo, if any
   victor-router forget
 """
 import argparse
@@ -15,6 +21,7 @@ import sys
 
 sys.path.insert(0, os.environ.get("VICTOR_LIB", "/usr/local/lib/victorlinux"))
 import victorrouter as vr  # noqa: E402
+import victorrouter_change as vc  # noqa: E402
 
 
 def data_base():
@@ -46,11 +53,38 @@ def show_status(st):
     return "\n".join(lines)
 
 
+def show_switches(items, pending):
+    lines = [f"{'on ' if s['on'] else 'off'}  {s['id']:<28} {s['label']}" + (f"  ({s['note']})" if s.get("note") else "")
+             for s in items] or ["No Wi-Fi radio, Wi-Fi network or VPN interface found."]
+    if pending:
+        lines.append(show_pending(pending))
+    return "\n".join(lines)
+
+
+def show_pending(p):
+    if not p:
+        return "No router change is waiting."
+    return (f"Waiting: turn {'on' if p['on'] else 'off'} {p['label']}. The router undoes it in {p['seconds_left']} s "
+            "unless you run `victor-router keep`." + (" (VictorLinux could not tell whether the router took it.)"
+                                                      if p.get("uncertain") else ""))
+
+
+def saved(base):
+    cfg = vr.load_config(base)
+    if not cfg:
+        raise vr.RouterError("No router is set up yet. Run `victor-router acl` for the router steps, then `victor-router setup`.")
+    return cfg
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="victor-router", description="Read-only OpenWrt router status")
+    ap = argparse.ArgumentParser(prog="victor-router", description="OpenWrt router status and safe on/off changes")
     ap.add_argument("--json", action="store_true")
     sp = ap.add_subparsers(dest="cmd", required=True)
-    sp.add_parser("acl"); sp.add_parser("status"); sp.add_parser("forget")
+    ac = sp.add_parser("acl"); ac.add_argument("--changes", action="store_true", help="also the optional change step")
+    sp.add_parser("status"); sp.add_parser("forget"); sp.add_parser("switches"); sp.add_parser("keep")
+    sp.add_parser("undo"); sp.add_parser("pending")
+    ch = sp.add_parser("change"); ch.add_argument("switch"); ch.add_argument("state", choices=["on", "off"])
+    ch.add_argument("--yes", action="store_true", help="skip the question (the screens ask first)")
     fp = sp.add_parser("fingerprint"); fp.add_argument("--url", required=True)
     su = sp.add_parser("setup")
     su.add_argument("--url", required=True); su.add_argument("--user", required=True)
@@ -60,7 +94,8 @@ def main(argv=None):
     out = (lambda obj, text: print(json.dumps(obj) if a.json else text))
     try:
         if a.cmd == "acl":
-            out({"ok": True, "acl": vr.acl_json(), "steps": vr.router_steps()}, vr.router_steps())
+            steps = vr.router_steps() + ("\n" + vc.change_steps() if a.changes else "")
+            out({"ok": True, "acl": vr.acl_json(), "change_acl": vc.change_acl_json(), "steps": steps}, steps)
             return 0
         if a.cmd == "fingerprint":
             c = vr.Client(a.url)
@@ -88,13 +123,37 @@ def main(argv=None):
             out({"ok": True, "status": st, "message": "Router saved."}, "Router saved.\n" + show_status(st))
             return 0
         if a.cmd == "forget":
+            vc.clear_pending(data_base())
             gone = vr.forget(data_base())
             out({"ok": True, "message": "Router forgotten." if gone else "No router was saved."},
                 "Router forgotten." if gone else "No router was saved.")
             return 0
-        cfg = vr.load_config(data_base())
-        if not cfg:
-            raise vr.RouterError("No router is set up yet. Run `victor-router acl` for the router steps, then `victor-router setup`.")
+        base = data_base()
+        if a.cmd == "pending":
+            p = vc.public(vc.load_pending(base))
+            out({"ok": True, "pending": p}, show_pending(p))
+            return 0
+        if a.cmd in ("keep", "undo"):
+            client_for = (lambda p: vc.ChangeClient(saved(base)["url"], pin=saved(base).get("pin")))
+            r = (vc.keep if a.cmd == "keep" else vc.undo)(base, client_for)
+            out(dict(r, ok=True), r["message"])
+            return 0
+        cfg = saved(base)
+        if a.cmd == "switches":
+            items = vc.list_switches(vc.ChangeClient(cfg["url"], pin=cfg.get("pin")), cfg["user"], cfg["password"])
+            p = vc.public(vc.load_pending(base))
+            out({"ok": True, "switches": items, "pending": p}, show_switches(items, p))
+            return 0
+        if a.cmd == "change":
+            on = a.state == "on"
+            if not a.yes and (not sys.stdin.isatty() or input(
+                    f"Turn {a.state} {a.switch}? The router undoes it in 2 minutes unless you run `victor-router keep`. "
+                    "[y/N] ").strip().lower() != "y"):
+                raise vr.RouterError("Not confirmed. Nothing was changed.")
+            r = vc.apply_change(vc.ChangeClient(cfg["url"], pin=cfg.get("pin")), cfg["user"], cfg["password"], base,
+                                a.switch, on)
+            out(dict(r, ok=True), r["message"] + (f"\n{r['warning']}" if r.get("warning") else ""))
+            return 0
         st = vr.read_status(vr.Client(cfg["url"], pin=cfg.get("pin")), cfg["user"], cfg["password"])
         out({"ok": True, "status": st}, show_status(st))
         return 0
