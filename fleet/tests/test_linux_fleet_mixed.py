@@ -284,6 +284,46 @@ class MixedLinuxFleet(Base):
         rows = self.svc.store.q("SELECT job_id FROM attempts")
         self.assertEqual(sorted(r["job_id"] for r in rows), sorted(f"{p}.run" for p in (big, mid, later)))
 
+    def chain(self):
+        def job(key, deps):
+            return {"key": key, "op": lw.INFERENCE_OP, "deps": deps,
+                    "args": {"model_id": "victor-local", "prompt": "hi", "estimated_bytes": 1 * GIB}}
+        return self.plan([job("first", []), job("second", ["first"])], auto_approve=True)
+
+    def test_dependent_job_waits_for_its_dependency_across_real_workers_then_runs(self):
+        pid = self.chain()
+        self.tick()
+        self.assertEqual(self.job(pid, "second")["state"], "queued")
+        self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{pid}.second",)))
+        for _ in range(8):
+            self.cycle("large")
+            self.cycle("small")
+            self.tick()
+        self.assertEqual(self.job(pid, "first")["state"], "succeeded")
+        self.assertEqual(self.job(pid, "second")["state"], "succeeded")
+        rows = self.svc.store.q("SELECT job_id FROM attempts ORDER BY job_id")
+        self.assertEqual([r["job_id"] for r in rows], [f"{pid}.first", f"{pid}.second"])  # one attempt each
+        self.assertEqual(sum(w.model.calls for w in self.workers.values()), 2)
+
+    def test_failed_dependency_ends_the_dependent_job_without_running_it_on_any_worker(self):
+        pid = self.chain()
+        self.tick()
+        first_device = self.svc.store.one("SELECT device_id FROM attempts WHERE job_id=?", (f"{pid}.first",))["device_id"]
+        holder = next(n for n, w in self.workers.items() if w.device == first_device)
+        other = "small" if holder == "large" else "large"
+        self.workers[holder].model.down = True  # the model dies after the first job was assigned
+        for _ in range(8):
+            self.cycle(holder)
+            self.cycle(other)
+            self.tick()
+        self.assertEqual(self.job(pid, "first")["state"], "failed")
+        second = self.job(pid, "second")
+        self.assertEqual(second["state"], "dep_failed")
+        self.assertIn("failed", second["note"])
+        self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{pid}.second",)))
+        self.assertEqual(self.workers[holder].model.calls, 1)  # only the first job's single try
+        self.assertEqual(self.workers[other].model.calls, 0)   # the dependent job was never given to the other worker
+
 
 if __name__ == "__main__":
     unittest.main()
