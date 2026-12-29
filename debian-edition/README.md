@@ -42,7 +42,7 @@ VictorLinux's own files ship as packages (`victorlinux-core`, and `victorlinux-i
 
 - **Security switches:** kernel hardening, Wi-Fi MAC privacy, AppArmor, and automatic security updates. See [SECURITY.md](docs/SECURITY.md).
 - **WireGuard:** import a WireGuard config file or QR picture for a VPN you already run. VictorLinux does not run a VPN server here. See [VPN.md](docs/VPN.md).
-- **Router:** read-only OpenWrt router status from the Control Center **Router** tab or `victor-router status`. It never changes the router. See [ROUTER.md](docs/ROUTER.md).
+- **Router:** OpenWrt router status from the Control Center **Router** tab or `victor-router status`, plus optional safe changes (`victor-router switches`, `change`, `keep`, `undo`): a Wi-Fi radio, a Wi-Fi network or a VPN interface on or off, and the router undoes each change by itself after 2 minutes unless you keep it. See [ROUTER.md](docs/ROUTER.md).
 
 ## Quick start
 

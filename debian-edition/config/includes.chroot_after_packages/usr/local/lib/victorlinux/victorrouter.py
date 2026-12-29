@@ -34,7 +34,15 @@ TIMEOUT = 8
 
 
 class RouterError(Exception):
-    """Error with a message that is safe to show (never contains the password)."""
+    """Error with a message that is safe to show (never contains the password). `code` is the ubus status, if any."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+class NoAnswer(RouterError):
+    """The request may have reached the router, but no answer came back (for example the network dropped)."""
 
 
 def normalize_url(url):
@@ -107,7 +115,9 @@ def router_steps(user="victorlinux"):
 
 
 class Client:
-    """Minimal ubus JSON-RPC client. `connect` is injectable so tests run without a router."""
+    """Minimal ubus JSON-RPC client. `connect` is injectable so tests run without a router.
+    ALLOWED is the only list of calls this client sends; this read-only client allows READ_CALLS and nothing else."""
+    ALLOWED = READ_CALLS
 
     def __init__(self, url, pin=None, connect=None):
         self.url = normalize_url(url)
@@ -145,7 +155,7 @@ class Client:
         return conn
 
     def rpc(self, session, obj, method, args=None, conn=None):
-        if obj != "session" and method not in READ_CALLS.get(obj, []):
+        if obj != "session" and method not in self.ALLOWED.get(obj, []):
             raise RouterError(f"{obj} {method} is not one of VictorLinux's read-only calls.")
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "call",
                            "params": [session, obj, method, args or {}]})
@@ -156,7 +166,7 @@ class Client:
             resp = conn.getresponse()
             data = resp.read(2 << 20)
         except (OSError, http.client.HTTPException, socket.timeout) as e:
-            raise RouterError(f"The router did not answer ({e.__class__.__name__}).")
+            raise NoAnswer(f"The router did not answer ({e.__class__.__name__}).")
         finally:
             if own:
                 conn.close()
@@ -166,21 +176,24 @@ class Client:
             msg = json.loads(data)
         except ValueError:
             raise RouterError("The router's answer was not JSON. Is this an OpenWrt router?")
+        if not isinstance(msg, dict):
+            raise RouterError("The router's answer was not a ubus answer. Is this an OpenWrt router?")
         if "error" in msg:
-            raise RouterError(f"The router refused the call: {str(msg['error'].get('message', ''))[:80]}.")
+            err = msg["error"] if isinstance(msg.get("error"), dict) else {}
+            raise RouterError(f"The router refused the call: {str(err.get('message', ''))[:80]}.", err.get("code"))
         res = msg.get("result") or []
         code = res[0] if res else -1
         if code == 6:
-            raise RouterError(f"The router account may not read {obj} {method}. Check the ACL from `victor-router acl`.")
+            raise RouterError(f"The router account may not read {obj} {method}. Check the ACL from `victor-router acl`.", 6)
         if code != 0:
-            raise RouterError(f"The router answered {obj} {method} with error {code}.")
+            raise RouterError(f"The router answered {obj} {method} with error {code}.", code)
         return res[1] if len(res) > 1 else {}
 
     def login(self, user, password, conn=None):
         try:
             r = self.rpc(NULL_SESSION, "session", "login", {"username": user, "password": password}, conn=conn)
         except RouterError as e:
-            if "error 6" in str(e) or "may not read" in str(e):
+            if e.code == 6:
                 raise RouterError("The router did not accept that user name and password.")
             raise
         sid = r.get("ubus_rpc_session") if isinstance(r, dict) else None
