@@ -93,6 +93,69 @@ class Settings(unittest.TestCase):
             self.assertEqual(vp.servers(os.path.join(home, "missing")), [])
 
 
+class UsbCable(unittest.TestCase):
+    """A Raspberry Pi plugged in by USB cable in gadget mode (USB 2e8a:0013)."""
+
+    def fake_sys(self):
+        root = tempfile.mkdtemp()
+        def usbdev(path, vid, pid):
+            d = os.path.join(root, "devices", path)
+            os.makedirs(os.path.join(d, "iface"))
+            open(os.path.join(d, "idVendor"), "w").write(vid + "\n")
+            open(os.path.join(d, "idProduct"), "w").write(pid + "\n")
+            return os.path.join(d, "iface")
+        def net(name, target):
+            n = os.path.join(root, "class", "net", name)
+            os.makedirs(n)
+            if target:
+                os.symlink(target, os.path.join(n, "device"))
+        net("enx0211223344aa", usbdev("usb1/1-1", "2e8a", "0013"))
+        net("enx02bbbbbbbbbb", usbdev("usb1/1-2", "2E8A", "0013"))
+        net("enx00e04c680001", usbdev("usb2/2-1", "0bda", "8153"))  # an ordinary USB network adapter
+        net("wlan0", None)
+        return root
+
+    def test_finds_only_pi_gadget_links(self):
+        self.assertEqual(vp.usb_links(self.fake_sys()), ["enx0211223344aa", "enx02bbbbbbbbbb"])
+        self.assertEqual(vp.usb_links("/nonexistent"), [])
+
+    def test_firewall_goes_through_victor_priv_for_that_interface_only(self):
+        calls = []
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        self.assertEqual(vp.usb_firewall("enx0211223344aa", True, run), (True, ""))
+        self.assertEqual(calls, [["sudo", "-n", "/usr/local/lib/victorlinux/victor-priv", "pi-usb-fw", "enx0211223344aa", "on"]])
+        for bad in ("", "-x", "a b", "enx0211223344aabb", "../x"):
+            self.assertFalse(vp.usb_firewall(bad, True, run)[0])
+        self.assertEqual(len(calls), 1)
+
+    def test_finish_opens_dhcp_then_flash_on_its_finish_step(self):
+        launched = []
+        ok = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "")
+        fail = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "nft failed")
+        self.assertEqual(vp.finish_over_usb("enx0211223344aa", run=ok, popen=lambda c, **k: launched.append(c), flash="/usr/bin/victorious-flash"), (True, ""))
+        self.assertEqual(launched, [["/usr/bin/victorious-flash", "--pi-server", "--finish"]])
+        self.assertFalse(vp.finish_over_usb("enx0211223344aa", run=fail, popen=lambda c, **k: launched.append(c), flash="/usr/bin/victorious-flash")[0])
+        self.assertEqual(len(launched), 1)
+        old = vp.find_flash
+        vp.find_flash = lambda path=None: None
+        try:
+            self.assertFalse(vp.finish_over_usb("enx0211223344aa", run=ok, popen=lambda c, **k: launched.append(c))[0])
+        finally:
+            vp.find_flash = old
+
+    def test_root_helper_and_firewall_open_only_dhcp_and_dns(self):
+        priv = (LIB / "victor-priv").read_text()
+        self.assertIn('"pi-usb-fw": (cmd_pi_usb_fw, 2)', priv)
+        self.assertIn('return (vid, pid) == ("2e8a", "0013")', priv)
+        self.assertIn('die("not a Raspberry Pi on a USB cable")', priv)
+        nft = (INC / "etc" / "nftables.conf").read_text()
+        self.assertIn("set pi_usb_if { type ifname; }", nft)
+        rules = [l.strip() for l in nft.splitlines() if "@pi_usb_if" in l]
+        self.assertEqual(rules, ["iifname @pi_usb_if udp dport { 53, 67 } accept", "iifname @pi_usb_if tcp dport 53 accept"])
+
+
 class Shipped(unittest.TestCase):
     def test_watcher_autostart_and_tab_are_in_place(self):
         w = INC / "usr/local/bin/victor-pi-card-watch"

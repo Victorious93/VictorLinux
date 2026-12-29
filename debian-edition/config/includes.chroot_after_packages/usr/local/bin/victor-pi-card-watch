@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Asks once when an SD card (or USB drive) is plugged in: make it a Raspberry Pi server card with Victorious Flash?
+Also asks once when a Raspberry Pi is plugged in by USB cable (gadget mode): finish its setup over the cable?
 
 Runs in the desktop session (started by /etc/xdg/autostart/victor-pi-card-watch.desktop). It only asks; it never
 erases anything. Saying yes opens Victorious Flash in Pi server mode with that card preselected, where the typed
@@ -29,10 +30,43 @@ def ask(card):
         root.destroy()
 
 
+def ask_usb(iface):
+    import tkinter as tk
+    from tkinter import messagebox
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        return messagebox.askyesno(
+            "Raspberry Pi on USB",
+            f"A Raspberry Pi is plugged into this PC by USB cable ({iface}).\n\nLet it use this PC's internet and finish "
+            "its Pi server setup in Victorious Flash? This lets the Pi get an address and DNS from this PC on that cable "
+            "only; you start the sharing in Victorious Flash.", parent=root)
+    finally:
+        root.destroy()
+
+
+def watch_usb(known):
+    """One check for Pis on a USB cable. Returns the links present now."""
+    now = vp.usb_links()
+    for gone in sorted(set(known) - set(now)):
+        vp.usb_firewall(gone, False)  # close DHCP for a Pi that was unplugged
+    fresh = [i for i in now if i not in known]
+    if fresh and vp.prompt_enabled() and vp.find_flash() and ask_usb(fresh[0]):
+        ok, msg = vp.finish_over_usb(fresh[0])
+        if not ok:
+            print(f"victor-pi-card-watch: {msg}", file=sys.stderr)
+    return now
+
+
 def main():
     known = vp.list_cards()          # cards already in at login are not asked about
+    links = vp.usb_links()
     while True:
         time.sleep(POLL_SECONDS)
+        try:
+            links = watch_usb(links)
+        except Exception as e:  # noqa: BLE001 - keep watching
+            print(f"victor-pi-card-watch: {e}", file=sys.stderr)
         try:
             now = vp.list_cards()
         except Exception as e:  # noqa: BLE001 - keep watching; lsblk can fail briefly while a card settles
@@ -49,6 +83,6 @@ def main():
 
 if __name__ == "__main__":
     if "--once" in sys.argv:  # for testing by hand: list what would be offered
-        print([vp.describe(c) for c in vp.list_cards()])
+        print([vp.describe(c) for c in vp.list_cards()], vp.usb_links())
     else:
         main()
