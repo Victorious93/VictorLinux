@@ -58,6 +58,7 @@ Keep this section current: check off or remove items when they ship, and add new
 
 ## Changelog
 
+- 2026-12-29 — Victorious: Debian edition **Pi servers** Tk tab (`tk_ext/piserver.py`) with a "Set up a Pi server" button, and `victor-pi-card-watch` (XDG autostart, on by default, turn off in the tab) that asks when a new SD card or USB drive appears. Both open Victorious Flash with `--pi-server [--device]` (victorious-flash #38); VictorLinux never writes a card. Logic in `victorpiserver.py`, host tests in `debian-edition/tests/test_piserver.py`. Victorious Flash is not in the image yet (no release). Not tested on hardware. Fleet Guide handbook: entry in the PR description. Arch edition port is a follow-up.
 - 2026-12-28c — Claude (hourly fleet build): Test-only: VictorRoute replay (`fleet/tests/test_victorroute_replay.py`): phone-only request, pinned PC disconnect, denied cloud route and duplicate completion on the real coordinator with simulated workers; prompt, path and device id stay out of job receipts. No source change. Fleet Guide handbook: no handbook file lives in this repo; the PR description carries the entry. README: no behaviour change, so no README edit.
 - 2026-12-27 — Victorious: Arch Control Center model picker shows RAM-fit labels (Fits / Tight / Won't fit), warns before loading a model that won't fit, and adds an on-demand local tokens/sec benchmark per model; Control Center API refuses cross-origin browser requests. Debian Tk picker is a follow-up.
 
