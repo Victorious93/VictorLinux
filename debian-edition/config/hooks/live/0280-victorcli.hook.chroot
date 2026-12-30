@@ -1,0 +1,46 @@
+#!/bin/bash
+# VictorCLI (Victorious93/VictorCLI) built into the Debian edition: the `victor` and `vl` terminal coding assistant. Installed from a
+# pinned, checksummed .deb from a VictorCLI release at BUILD time; nothing is downloaded at boot. Any failure stops the build.
+#
+# No Ollama is installed. /usr/local/bin/victor and /usr/local/bin/vl point VictorCLI at the built-in AI runtime (the inference
+# gateway on 127.0.0.1, which answers the Ollama-style /api/tags and /api/chat) unless the user sets VICTOR_PORT. No model is bundled.
+set -Eeuo pipefail
+
+log() { echo "victorcli: $*" >&2; }
+
+if [ -f /usr/share/victorlinux/versions.env ]; then
+  # shellcheck source=/dev/null
+  . /usr/share/victorlinux/versions.env
+fi
+
+: "${VICTORCLI_REPO:?}" "${VICTORCLI_TAG:?}" "${VICTORCLI_VERSION:?}" "${VICTORCLI_DEB_SHA256_AMD64:?}"
+if ! [[ "$VICTORCLI_DEB_SHA256_AMD64" =~ ^[0-9a-f]{64}$ ]]; then
+  log "no release checksum is pinned yet (VICTORCLI_DEB_SHA256_AMD64=$VICTORCLI_DEB_SHA256_AMD64 in versions.env). Refusing to install."
+  exit 1
+fi
+arch="$(dpkg --print-architecture)"
+if [ "$arch" != "amd64" ]; then
+  log "only an amd64 package is pinned (this image is $arch). Refusing to guess."
+  exit 1
+fi
+export DEBIAN_FRONTEND=noninteractive
+deb="/tmp/victor-cli.deb"
+trap 'rm -f "$deb"' EXIT
+
+url="$VICTORCLI_REPO/releases/download/$VICTORCLI_TAG/victor-cli_${VICTORCLI_VERSION}_amd64.deb"
+curl -fsSL --proto '=https' --tlsv1.2 -o "$deb" "$url" || { log "download failed ($url)."; exit 1; }
+got="$(sha256sum "$deb" | cut -d' ' -f1)"
+if [ "$got" != "$VICTORCLI_DEB_SHA256_AMD64" ]; then
+  log "checksum mismatch: got $got, pinned $VICTORCLI_DEB_SHA256_AMD64. Refusing to install."
+  exit 1
+fi
+chmod 0644 "$deb"
+apt-get install -y --no-install-recommends "$deb"
+
+[ -x /usr/bin/victor ] && [ -x /usr/bin/vl ] || { log "install failed: /usr/bin/victor or /usr/bin/vl missing"; exit 1; }
+have="$(dpkg-query -W -f='${Version}' victor-cli)"
+[ "$have" = "$VICTORCLI_VERSION" ] || { log "installed version $have, pinned $VICTORCLI_VERSION"; exit 1; }
+out="$(/usr/bin/victor --version)"
+[ "$out" = "victor $VICTORCLI_VERSION" ] || { log "unexpected 'victor --version' output: $out"; exit 1; }
+chmod 0755 /usr/local/bin/victor /usr/local/bin/vl /usr/local/lib/victorlinux/victorcli-port
+log "installed victor-cli $have"

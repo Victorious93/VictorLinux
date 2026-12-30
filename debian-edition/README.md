@@ -20,7 +20,7 @@ and an optional isolated Kali container.
 | Desktop | Xorg, Xfce 4.20, LightDM autologin to the unprivileged `victor` user, Firefox ESR; **always dark** (Adwaita-dark GTK, terminal, greeter, rounded Control Center tabs and chat browser). `victor-theme apply` enforces dark at login and ignores older light preferences; `victor-theme status` reports `dark` |
 | Inference | llama.cpp (pinned commit, see `versions.env`): **Vulkan** (Mesa RADV) + **CPU** (all x86-64 variants, chosen at runtime), HTTPS support compiled in, built-in download disabled. The gateway also answers the Ollama-style `/api/tags`, `/api/chat`, `/api/generate` and `/api/version` (text only, not real Ollama) for Ollama-only clients |
 | Control | `victor-control` (Tk GUI, including a **Linked devices** tab for Model Link named keys), `victor-ctl` (CLI behind it, including `hw recommend` for estimated model-fit advice and `link` for local key admin), `victor-priv` (single validated root helper), first-run wizard |
-| Dev/diag | git, Python 3 (+venv, pipx, pip), gcc/make, ADB, Fastboot, Nmap, Wireshark, tcpdump |
+| Dev/diag | git, Python 3 (+venv, pipx, pip), gcc/make, ADB, Fastboot, Nmap, Wireshark, tcpdump, VictorCLI (`victor`, `vl`; pinned release `.deb`, uses the built-in runtime on 127.0.0.1, no Ollama) |
 | Containers | rootless Podman for the **optional** Kali environment (no Kali repos on the host) |
 
 **Not included:** model weights (supply GGUF files yourself), ROCm/HIP (experimental, see [docs/GPU.md](docs/GPU.md)), image-generation apps
