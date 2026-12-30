@@ -27,11 +27,16 @@ from . import llama
 from . import linkkeys
 from . import modellink
 from . import nodeinfo
+from . import vision
 from .common import VictorError
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
        "transfer-encoding", "upgrade", "host", "content-length", "authorization"}
 UPSTREAM_PORT = 18081
+# Ollama-compatible subset, translated here because llama-server has no /api/* routes.
+# Same behaviour as the Arch gateway: no pull, push, create, delete or tools.
+OLLAMA_ROUTES = ("/api/version", "/api/tags", "/api/generate", "/api/chat")
+NO_MODEL = "No model is loaded. Start the inference server from the VictorLinux Control Center."
 
 
 class State:
@@ -305,7 +310,149 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/victor/link" and pol is None:
             # Named unlinked keys and the legacy token keep proxying unknown paths, as before.
             pass
+        if path in OLLAMA_ROUTES:
+            return self._ollama(path)
         return self._proxy()
+
+    def _up(self, method, path, body):
+        headers = {"Content-Type": "application/json"}
+        if self.cfg.get("upstream_key"):
+            headers["Authorization"] = "Bearer " + self.cfg["upstream_key"]
+        conn = http.client.HTTPConnection("127.0.0.1", self.cfg["upstream_port"], timeout=600)
+        conn.request(method, path, body=json.dumps(body).encode(), headers=headers)
+        return conn, conn.getresponse()
+
+    def _ndjson_start(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def _ndjson(self, obj):
+        data = (json.dumps(obj) + "\n").encode()
+        self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+        self.wfile.flush()
+
+    @staticmethod
+    def _sse_events(resp):
+        buf = b""
+        while True:
+            chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                line = line.strip()
+                if line.startswith(b"data:"):
+                    data = line[5:].strip()
+                    if data and data != b"[DONE]":
+                        try:
+                            yield json.loads(data)
+                        except ValueError:
+                            pass
+
+    def _ollama(self, path):
+        """Ollama-compatible subset on top of llama-server (OpenAI routes). Text only."""
+        model = self.cfg.get("model_path")
+        if path == "/api/version":
+            return self._json(200, {"version": "victor-compat (not Ollama)"})
+        if path == "/api/tags":
+            size = os.path.getsize(model) if model and os.path.isfile(model) else 0
+            name = os.path.basename(model) if model else ""
+            return self._json(200, {"models": [{"name": "victor-local", "model": "victor-local", "size": size,
+                                                "details": {"family": "llama.cpp", "format": "gguf", "file": name}}]})
+        if self.command != "POST":
+            return self._json(405, {"error": "use POST"}, {"Allow": "POST"})
+        try:
+            body = json.loads(self._read_body() or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("invalid JSON body")
+        except ValueError as exc:
+            msg = str(exc) if "large" in str(exc) or "Content-Length" in str(exc) else "invalid JSON body"
+            return self._json(413 if "large" in msg else 400, {"error": msg})
+        if path == "/api/chat" and vision.ollama_has_images(body):
+            return self._json(400, {"error": {"message": vision.OLLAMA_IMAGES, "type": "invalid_request"}})
+        stream = bool(body.get("stream", True))  # Ollama streams unless told not to
+        opts = body.get("options") if isinstance(body.get("options"), dict) else {}
+        name = body.get("model") if isinstance(body.get("model"), str) and body.get("model") else "victor-local"
+        gen = path == "/api/generate"
+        try:
+            if gen:
+                up = {"prompt": str(body.get("prompt", "")), "stream": stream}
+                if "num_predict" in opts:
+                    up["n_predict"] = int(opts["num_predict"])
+                for key in ("temperature", "top_p", "top_k", "seed"):
+                    if key in opts:
+                        up[key] = opts[key]
+                conn, resp = self._up("POST", "/completion", up)
+            else:
+                messages = body.get("messages")
+                if not isinstance(messages, list):
+                    return self._json(400, {"error": "messages must be a list"})
+                up = {"messages": messages, "stream": stream}  # 'tools' intentionally dropped
+                if "num_predict" in opts:
+                    up["max_tokens"] = int(opts["num_predict"])
+                if "temperature" in opts:
+                    up["temperature"] = opts["temperature"]
+                conn, resp = self._up("POST", "/v1/chat/completions", up)
+        except (TypeError, ValueError):
+            return self._json(400, {"error": "invalid options"})
+        except OSError:
+            return self._json(503, {"error": NO_MODEL})
+        stamp = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # noqa: E731
+        try:
+            if resp.status != 200:
+                err = resp.read()[:500].decode("utf-8", "replace")
+                return self._json(resp.status if resp.status < 500 else 502, {"error": "upstream %d: %s" % (resp.status, err)})
+            if not stream:
+                try:
+                    d = json.loads(resp.read())
+                    if gen:
+                        out = {"model": name, "created_at": stamp(), "response": d.get("content", ""), "done": True,
+                               "done_reason": "stop", "prompt_eval_count": d.get("tokens_evaluated"),
+                               "eval_count": d.get("tokens_predicted")}
+                    else:
+                        usage = d.get("usage") or {}
+                        text = d["choices"][0]["message"].get("content") or ""
+                        out = {"model": name, "created_at": stamp(), "done": True, "done_reason": "stop",
+                               "message": {"role": "assistant", "content": text},
+                               "prompt_eval_count": usage.get("prompt_tokens"),
+                               "eval_count": usage.get("completion_tokens")}
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                    return self._json(502, {"error": "upstream sent an unreadable reply"})
+                return self._json(200, out)
+            self._ndjson_start()
+            last = {}
+            try:
+                for ev in self._sse_events(resp):
+                    if gen:
+                        last = ev
+                        self._ndjson({"model": name, "created_at": stamp(), "response": ev.get("content", ""),
+                                      "done": False})
+                        continue
+                    choice = (ev.get("choices") or [{}])[0]
+                    text = (choice.get("delta") or {}).get("content") or ""
+                    if ev.get("usage"):
+                        last = ev["usage"]
+                    if text:
+                        self._ndjson({"model": name, "created_at": stamp(),
+                                      "message": {"role": "assistant", "content": text}, "done": False})
+                fin = {"model": name, "created_at": stamp(), "done": True, "done_reason": "stop"}
+                if gen:
+                    fin.update(response="", prompt_eval_count=last.get("tokens_evaluated"),
+                               eval_count=last.get("tokens_predicted"))
+                else:
+                    fin.update(message={"role": "assistant", "content": ""},
+                               prompt_eval_count=last.get("prompt_tokens"), eval_count=last.get("completion_tokens"))
+                self._ndjson(fin)
+                self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        finally:
+            conn.close()
 
     def _proxy(self):
         try:

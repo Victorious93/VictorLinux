@@ -33,7 +33,7 @@ Auth column below is for the usual remote case (remote access on, or a non-loopb
 | Other `/victor/*` | any | Bearer when auth is required | `404` unknown victor endpoint |
 | `/v1/models`, `/v1/chat/completions`, `/v1/completions` | GET / POST as in OpenAI | Bearer when auth is required | OpenAI-compatible, proxied to llama-server. SSE streaming is supported. |
 | `/v1/embeddings` | POST | Bearer when auth is required | Listed in the capabilities `endpoints` array as "if model supports it" |
-| `/api/version`, `/api/tags`, `/api/generate`, `/api/chat` | GET / POST | Bearer when auth is required | Ollama-compatible subset. `/api/version` returns `victor-compat (not Ollama)`, not a real Ollama version. `tools` are dropped. No pull, push, create, or delete. |
+| `/api/version`, `/api/tags`, `/api/generate`, `/api/chat` | GET / POST | Bearer when auth is required | Ollama-compatible subset. `/api/version` returns `victor-compat (not Ollama)`, not a real Ollama version. `tools` are dropped. No pull, push, create, or delete. Pictures are refused. Arch and Debian editions both translate these to llama-server's OpenAI routes (Debian since 2026-12-30). |
 | `/completion`, `/props`, `/tokenize`, `/detokenize` | as in llama.cpp | Bearer when auth is required | Native llama.cpp API, proxied |
 | `/slots`, `/health`, `/metrics`, and other `/v1/*` prefixes allowed by the proxy | as upstream | Bearer when auth is required | Allowed through the gateway's prefix list to llama-server. Prefer the documented OpenAI, Ollama, or victor routes above. |
 
