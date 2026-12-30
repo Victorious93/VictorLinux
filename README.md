@@ -233,6 +233,12 @@ Import a model with `victor-model-import FILE.gguf` (or `--to-storage` for a cho
 [Task adapters](docs/TASK_ADAPTERS.md) · [Phone mirroring](docs/phone-mirroring.md) · [Phone as keyboard](docs/phone-as-keyboard.md) · [Victorious Mesh](docs/victorious-mesh.md) · [Debian edition](debian-edition/README.md) · [Raspberry Pi edition](docs/raspberry-pi.md)
 [Fleet integration plan](docs/FLEET_INTEGRATION_PLAN.md) · [Clients](docs/clients.md) · [Security backend (SET/Metasploit)](docs/security-backend.md) · [Setup Buddy](docs/SETUP_BUDDY.md) · [Agent rules](AGENTS.md)
 
+## Night School demo
+
+Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Set `training_demo_device` in the coordinator's `config.json` to the enrolled device ID, leave `training_receipt_path` unset and restart. Remove the setting and restart to disable. The demo fits a line to generated numbers. It never reads texts or changes a language model.
+
+The approved phone can check progress, start one run or cancel by run ID. A retry with the same ID cannot restart it. Restarting the coordinator marks unfinished runs failed when the demo next loads. The local SQLite registry accepts up to 1,000 runs.
+
 ## Status and testing
 
 * **No VictorLinux release is published.** For build artifacts and QEMU reports, see the [Arch ISO workflow](https://github.com/Victorious93/VictorLinux/actions/workflows/build-iso.yml) and [Debian ISO workflow](https://github.com/Victorious93/VictorLinux/actions/workflows/debian-iso.yml). Check the source commit on the run before using a result. See the [boot checklist](docs/BOOT_CHECKLIST.md) for the physical PC test.
