@@ -415,6 +415,32 @@ class MixedLinuxFleet(Base):
         rows = self.svc.store.q("SELECT device_id FROM attempts WHERE job_id=?", (f"{job}.run",))
         self.assertEqual([r["device_id"] for r in rows], [first])
 
+    def test_worker_silent_with_an_unstarted_lease_loses_it_to_the_other_worker_and_never_runs_it_on_return(self):
+        job = self.submit(1)
+        self.tick()
+        first = self.device_of(job)
+        holder = next(n for n, w in self.workers.items() if w.device == first)
+        other = "small" if holder == "large" else "large"
+        self.assertEqual(self.job(job, "run")["state"], "assigned")  # leased; the worker has not exchanged since
+        self.tick(advance=200)  # past lease_s (90) and offline_after_s (45): the holder is silent
+        self.cycle(other)  # only the other worker keeps talking
+        self.tick()
+        for _ in range(6):
+            self.cycle(other)
+            self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "succeeded")  # nothing ran on the silent worker, so it moved safely
+        self.assertEqual(json.loads(row["result_json"])["output"], "ok")
+        for _ in range(3):  # the silent worker comes back: it must not run or report the job it lost
+            self.cycle(holder)
+            self.tick()
+        self.assertEqual(self.workers[holder].model.calls, 0)
+        self.assertEqual(self.workers[other].model.calls, 1)
+        rows = self.svc.store.q("SELECT device_id, n, state FROM attempts WHERE job_id=? ORDER BY n", (f"{job}.run",))
+        self.assertEqual([(r["device_id"], r["n"], r["state"]) for r in rows],
+                         [(first, 1, "lost"), (self.workers[other].device, 2, "done")])
+        self.assertEqual(self.job(job, "run")["state"], "succeeded")
+
 
 if __name__ == "__main__":
     unittest.main()
