@@ -7,11 +7,12 @@ from .client_api import ClientAPI, MAX_BODY, RequestConflict, parse_body, token_
 from .model_link import (apply as apply_model_link, apply_default_deny, default_deny_status,
                          listing as model_link_listing, parse as parse_model_link, set_default_deny)
 from .store import Store, sha256_hex
+from . import training_status
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
                   "max_artifact_bytes": 256 << 20, "artifact_quota_bytes": 2 << 30, "plan_approval": True,
                   "share_plan_with_phones": False, "max_devices": 4, "long_poll_max_s": 25, "health_ttl_s": 120,
-                  "default_deny_inference": False}
+                  "default_deny_inference": False, "training_receipt_path": None}
 # Per-request socket timeout for reading headers and the body (F-15). Long-poll waits are
 # time.sleep loops, not socket reads, so they are not cut short by this value.
 REQUEST_READ_TIMEOUT = 15
@@ -468,6 +469,10 @@ class WorkerHandler(Base):
             dev = self._auth()
             if path.startswith("/v1/continuity/requests/"):
                 self._json(200, self.service.coord.continuity.request_status(path.rsplit("/", 1)[1], dev["id"]))
+                return
+            if path == "/v1/training/receipt":
+                # Read-only Training Center status: the owner-configured receipt log, never a path or text.
+                self._json(200, training_status.status(self.service.cfg.get("training_receipt_path"), self.service.coord.now()))
                 return
             parts = path.strip("/").split("/")
             if len(parts) != 3 or parts[:2] != ["v1", "artifacts"]:
