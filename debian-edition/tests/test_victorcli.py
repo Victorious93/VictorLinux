@@ -33,7 +33,7 @@ class Pins(unittest.TestCase):
         self.assertEqual(v["VICTORCLI_REPO"], "https://github.com/Victorious93/VictorCLI")
         self.assertRegex(v["VICTORCLI_VERSION"], r"^\d+\.\d+\.\d+$")
         self.assertEqual(v["VICTORCLI_TAG"], "v" + v["VICTORCLI_VERSION"])
-        self.assertIn("VICTORCLI_DEB_SHA256_AMD64", v)
+        self.assertRegex(v["VICTORCLI_DEB_SHA256_AMD64"], r"^[0-9a-f]{64}$")
 
     def test_hook_checks_the_checksum_before_installing(self):
         with open(HOOK) as f:
