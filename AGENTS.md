@@ -60,6 +60,7 @@ Keep this section current: check off or remove items when they ship, and add new
 
 ## Changelog
 
+- 2026-12-30 (g) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: after a Linux worker's job has succeeded, the same worker sending another `complete` with a different result for that attempt is refused (`stale_result_rejected` event), the first stored result stands, and nothing runs again (1 attempt `done`, 1 model call). Mutation-checked once (letting `done` attempts accept results makes it fail). The whole file passed (18 tests, ~6.5 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
 - 2026-12-30 — Night School adds an optional 30-step synthetic CPU demo for one approved paired phone.
 
 - 2026-12-30 (f) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: an enrolled Linux worker that sends a made-up `complete` for a job leased to the other worker is refused (`stale_result_rejected` event), the job stays with its holder, and the holder's real result is the one stored (one attempt, one model call). Mutation-checked once (dropping the device check in `_attempt_for` makes it fail). The whole file passed (17 tests, ~6 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
