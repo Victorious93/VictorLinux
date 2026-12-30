@@ -341,6 +341,22 @@ class MixedLinuxFleet(Base):
         self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{pid}.second",)))
         self.assertEqual(sum(w.model.calls for w in self.workers.values()), 0)  # neither job ever reached a model
 
+    def test_cancelling_a_queued_job_before_dispatch_means_no_worker_ever_gets_or_runs_it(self):
+        big = self.submit(12)  # fits neither worker (3 and 7 GiB budgets), so it stays queued
+        fits = self.submit(1)
+        self.tick()
+        self.assertEqual(self.job(big, "run")["state"], "queued")
+        self.assertEqual(self.svc.coord.cancel_job(f"{big}.run"), "cancelled")  # queued: ends at once, nothing to tell a worker
+        self.assertEqual(self.svc.coord.cancel_job(f"{big}.run"), "cancelled")  # asking again changes nothing
+        for _ in range(6):
+            self.cycle("large")
+            self.cycle("small")
+            self.tick()
+        self.assertEqual(self.job(big, "run")["state"], "cancelled")
+        self.assertIsNone(self.device_of(big))  # never leased to any worker
+        self.assertEqual(self.job(fits, "run")["state"], "succeeded")  # other work is untouched
+        self.assertEqual(sum(w.model.calls for w in self.workers.values()), 1)  # only the other job reached a model
+
     def test_revoking_the_worker_that_holds_an_unstarted_job_requeues_it_for_the_other_worker_once(self):
         job = self.submit(1)
         self.tick()
