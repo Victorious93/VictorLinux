@@ -8,6 +8,12 @@ from unittest.mock import patch
 import config as c
 import desk
 import train
+import importlib.util
+
+_spec = importlib.util.spec_from_file_location(
+    "training_receipt", Path(__file__).resolve().parents[2] / "fleet" / "experiments" / "training_receipt.py")
+receipt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(receipt)
 
 class DeskTests(unittest.TestCase):
     def setUp(self):
@@ -80,6 +86,60 @@ class DeskTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Reserved"):
                 desk.route("late_parcel:en:4:0")
             mock.assert_not_called()
+
+class ReceiptTests(unittest.TestCase):
+    """Night School writes TRAINING_RECEIPT v1 frames the coordinator's status reader accepts."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.log = self.root / "state" / "receipt.jsonl"
+        self.patch = patch.multiple(c, DB=self.root / "test.sqlite", TEACHER="reference", IDLE_SECONDS=60, RECEIPT=self.log)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+        desk.seed()
+
+    def frames(self):
+        lines = self.log.read_bytes().splitlines()
+        frames = [receipt.decode(line) for line in lines]
+        previous = None
+        for f in frames:
+            self.assertTrue(receipt.accepts(previous, f, frames[0]["run_id"]), f)
+            previous = f
+        return frames
+
+    def test_export_only_is_queued(self):
+        out = desk.idle_once(self.root / "out")
+        self.assertEqual([f["stage"] for f in self.frames()], ["queued"])
+        raw = self.log.read_text()
+        self.assertNotIn(Path(out["training_file"]).stem, raw)  # no snapshot hash
+        self.assertNotIn(str(self.root), raw)  # no paths
+
+    def test_trained_run_is_queued_running_completed(self):
+        desk.idle_once(self.root / "out", [sys.executable, "-c", "pass"])
+        frames = self.frames()
+        self.assertEqual([f["stage"] for f in frames], ["queued", "running", "completed"])
+        self.assertEqual(frames[-1]["progress"], {"done": 1, "total": 1})
+        self.assertEqual(self.log.stat().st_mode & 0o077, 0)
+
+    def test_failed_run_ends_failed_and_a_retry_is_a_new_run(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            desk.idle_once(self.root / "out", [sys.executable, "-c", "raise SystemExit(2)"])
+        failed = self.frames()
+        self.assertEqual([f["stage"] for f in failed], ["queued", "running", "failed"])
+        with patch.object(desk.time, "time", return_value=4102444800.0):
+            desk.idle_once(self.root / "out", [sys.executable, "-c", "pass"])
+        again = self.frames()
+        self.assertNotEqual(again[0]["run_id"], failed[0]["run_id"])
+        self.assertEqual(again[-1]["stage"], "completed")
+
+    def test_unset_receipt_writes_nothing(self):
+        with patch.object(c, "RECEIPT", None):
+            desk.idle_once(self.root / "out", [sys.executable, "-c", "pass"])
+        self.assertFalse(self.log.exists())
+        self.assertEqual(list(self.log.parent.glob("*")) if self.log.parent.exists() else [], [])
+
 
 if __name__ == "__main__":
     unittest.main()

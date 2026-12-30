@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 
 DB = Path(os.getenv("NIGHT_DB", "night-school.sqlite3"))
+# Optional TRAINING_RECEIPT v1 log for the coordinator's read-only status; unset writes none.
+RECEIPT = Path(os.environ["NIGHT_RECEIPT"]) if os.getenv("NIGHT_RECEIPT") else None
 OLLAMA = "http://127.0.0.1:11434"
 TEACHER = os.getenv("NIGHT_TEACHER", "reference")  # reference | ollama
 TEACHER_MODEL = os.getenv("NIGHT_TEACHER_MODEL", "qwen2.5:1.5b")

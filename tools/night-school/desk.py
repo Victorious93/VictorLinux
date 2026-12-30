@@ -272,6 +272,36 @@ def evaluate(model, promote=False):
                              (model, digest, c.POLICY_VERSION, canonical(report)))
         return {**report, "promoted": promote and passed, "digest": digest}
 
+class Receipts:
+    """TRAINING_RECEIPT v1 frames for one trainer run, rewritten atomically to c.RECEIPT.
+
+    Only the run ID, revision, stage and progress (one run = one unit) are written. No paths,
+    snapshot hashes, model names or examples. Nothing is written when c.RECEIPT is unset.
+    """
+
+    def __init__(self, snapshot, started):
+        seed = f"{snapshot}:{started!r}"
+        self.run_id = "synthetic-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+        self.frames = []
+
+    def emit(self, stage, progress=None):
+        if c.RECEIPT is None:
+            return
+        self.frames.append({"version": 1, "synthetic": True, "run_id": self.run_id,
+                            "revision": len(self.frames) + 1, "stage": stage, "progress": progress})
+        path = Path(c.RECEIPT)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".receipt-", dir=path.parent)
+        try:
+            with open(fd, "w", encoding="ascii") as f:
+                for frame in self.frames:
+                    f.write(json.dumps(frame, separators=(",", ":"), sort_keys=True) + "\n")
+            Path(tmp).replace(path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+
 def idle_once(directory, command=()):
     """Claim a training snapshot only while quiet. Never hand the trainer the exam or DB."""
     if c.IDLE_SECONDS < 0:
@@ -301,8 +331,11 @@ def idle_once(directory, command=()):
             job = conn.execute("INSERT INTO jobs(snapshot,started,ended,status) VALUES(?,?,?,?)",
                                (snapshot, now, ended, status)).lastrowid
         conn.commit()
+    receipts = Receipts(snapshot, now)
+    receipts.emit("queued")
     if not command:
         return {"status": "exported", "training_file": str(path)}
+    receipts.emit("running")
     status = "failed"
     try:
         subprocess.run([*command, str(path)], check=True, timeout=7200)
@@ -311,6 +344,9 @@ def idle_once(directory, command=()):
     finally:
         with closing(db()) as conn, conn:
             conn.execute("UPDATE jobs SET ended=?,status=? WHERE id=?", (time.time(), status, job))
+        # "completed" means this trainer run ended; the candidate still needs the held-out exam.
+        receipts.emit("completed" if status == "trained_unverified" else "failed",
+                      {"done": 1, "total": 1} if status == "trained_unverified" else None)
 
 def metrics():
     with closing(db()) as conn:
