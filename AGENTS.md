@@ -46,6 +46,8 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
+
 ### Status (from the former Claude guide)
 
 No release has been published. ISOs and images are CI artifacts only. Live-boot CI passes for the
@@ -59,6 +61,8 @@ Keep this section current: check off or remove items when they ship, and add new
 ## Changelog
 
 - 2026-12-30 (g) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: after a Linux worker's job has succeeded, the same worker sending another `complete` with a different result for that attempt is refused (`stale_result_rejected` event), the first stored result stands, and nothing runs again (1 attempt `done`, 1 model call). Mutation-checked once (letting `done` attempts accept results makes it fail). The whole file passed (18 tests, ~6.5 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
+- 2026-12-30 — Night School adds an optional 30-step synthetic CPU demo for one approved paired phone.
+
 - 2026-12-30 (f) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: an enrolled Linux worker that sends a made-up `complete` for a job leased to the other worker is refused (`stale_result_rejected` event), the job stays with its holder, and the holder's real result is the one stored (one attempt, one model call). Mutation-checked once (dropping the device check in `_attempt_for` makes it fail). The whole file passed (17 tests, ~6 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
 - 2026-12-30 (e) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: a Linux worker that goes silent while holding a leased, unstarted job loses the lease after it expires, the job runs once on the other worker, and the first worker, when it returns, never runs it (attempts: 1 `lost`, 2 `done`). Silence is simulated by advancing the coordinator clock, not a real network fault. Mutation-checked once (no clock advance makes it fail). The whole file passed (16 tests, ~6 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
 - 2026-12-30 (d) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: cancelling a still-queued job across two real Linux workers ends it `cancelled` with no attempt, repeating the cancel is harmless, and other work still runs once. Only the new test was run (passed, ~27 s); the rest of the file and CI were not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
