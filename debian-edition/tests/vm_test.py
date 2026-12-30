@@ -285,6 +285,12 @@ def full(iso, model, out):
         time.sleep(15)
         rc, o = ctl(vm, "api selftest --tools", 300); rec("loopback API self-test (health/models/chat/stream)", '"streaming": "verified"' in o and '"chat_completions": "verified"' in o, o[-500:])
         rec("tool calling NOT advertised for the tiny test model", '"tool_calling": "failed"' in o or '"tool_calling": "untested"' in o, "")
+        probe = ("import json,urllib.request as u;"
+                 "r=u.urlopen(u.Request('http://127.0.0.1:8080/api/chat',data=json.dumps({'stream':False,'options':{'num_predict':8},"
+                 "'messages':[{'role':'user','content':'Once upon a time'}]}).encode()),timeout=120);"
+                 "d=json.load(r);print(d['done'],d['message']['role'],len(d['message']['content']))")
+        rc, o = vm.sh(f"python3 -I -c \"{probe}\" 2>&1", 180)
+        rec("Ollama-style /api/chat answers from the real llama-server (loopback)", rc == 0 and re.search(r"True assistant \d+", o) is not None, o[-300:])
         rc, o = ctl(vm, "llama stop"); rec("service stop", rc == 0, o)
         # ---- remote mode: non-loopback address + TLS + key + firewall
         rc, o = vm.sh("ip -4 -o addr show scope global | awk '{print $4}' | head -1"); ip = o.strip().split("/")[0] or "10.0.2.15"
