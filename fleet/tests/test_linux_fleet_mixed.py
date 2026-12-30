@@ -324,6 +324,23 @@ class MixedLinuxFleet(Base):
         self.assertEqual(self.workers[holder].model.calls, 1)  # only the first job's single try
         self.assertEqual(self.workers[other].model.calls, 0)   # the dependent job was never given to the other worker
 
+    def test_cancelled_dependency_ends_the_dependent_job_without_running_it_on_any_worker(self):
+        pid = self.chain()
+        self.tick()
+        first = f"{pid}.first"
+        self.assertEqual(self.job(pid, "first")["state"], "assigned")
+        self.assertEqual(self.svc.coord.cancel_job(first), "cancelling")  # held by a worker that has not started it
+        for _ in range(8):
+            self.cycle("large")
+            self.cycle("small")
+            self.tick()
+        self.assertEqual(self.job(pid, "first")["state"], "cancelled")
+        second = self.job(pid, "second")
+        self.assertEqual(second["state"], "dep_failed")
+        self.assertIn("cancelled", second["note"])
+        self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{pid}.second",)))
+        self.assertEqual(sum(w.model.calls for w in self.workers.values()), 0)  # neither job ever reached a model
+
     def test_revoking_the_worker_that_holds_an_unstarted_job_requeues_it_for_the_other_worker_once(self):
         job = self.submit(1)
         self.tick()
