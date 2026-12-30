@@ -8,6 +8,7 @@ from .model_link import (apply as apply_model_link, apply_default_deny, default_
                          listing as model_link_listing, parse as parse_model_link, set_default_deny)
 from .store import Store, sha256_hex
 from . import training_status
+from .training_demo import TrainingDemo
 
 DEFAULT_CONFIG = {"bind": "127.0.0.1", "port": 19970, "network_enabled": False, "allow_wildcard": False,
                   "max_artifact_bytes": 256 << 20, "artifact_quota_bytes": 2 << 30, "plan_approval": True,
@@ -62,6 +63,10 @@ class FleetService:
         from . import workflows
         workflows.register(self.coord)
         self.clients = ClientAPI(self.store, self.coord)
+        owner = self.cfg.get("training_demo_device")
+        if owner and self.cfg.get("training_receipt_path"):
+            raise ValueError("choose one training status source")
+        self.training_demo = TrainingDemo(self.dir, owner, self.coord.now) if owner else None
         self.bind = effective_bind(self.cfg)
         names = {self.bind} if self.bind not in ("0.0.0.0", "::") else set()
         self.crt, self.key = tlsutil.ensure_cert(os.path.join(self.dir, "tls"), names | {socket.gethostname()})
@@ -102,6 +107,8 @@ class FleetService:
         while not self._stop.wait(1.0):
             try:
                 self.coord.tick()
+                if self.training_demo:
+                    self.training_demo.tick()
                 n += 1
                 if n % 3600 == 0:
                     self.store.prune_seen()
@@ -348,6 +355,12 @@ class WorkerHandler(Base):
             path = urllib.parse.urlparse(self.path).path
             if path.startswith("/v1/client/"):
                 self._client_route("POST", path)
+            elif path == "/v1/training/demo":
+                dev = self._auth()
+                raw = self._body(256)
+                if not self.service.training_demo:
+                    return self._json(404, {"error": {"code": "bad_request", "message": "demo disabled"}})
+                self._json(200, self.service.training_demo.request(dev["id"], raw))
             elif path == "/v1/enroll":
                 body = json.loads(self._body(MAX_MESSAGE_BYTES) or b"{}")
                 self._json(200, self.service.enroll(body))
@@ -376,7 +389,7 @@ class WorkerHandler(Base):
                 self._json(404, {"error": {"code": "bad_request", "message": "no such endpoint"}})
         except ProtocolError as e:
             self._err(e)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             self._err(ProtocolError("bad_request", "malformed JSON"))
 
     def _exchange(self, dev):
@@ -471,6 +484,12 @@ class WorkerHandler(Base):
                 self._json(200, self.service.coord.continuity.request_status(path.rsplit("/", 1)[1], dev["id"]))
                 return
             if path == "/v1/training/receipt":
+                if s.training_demo:
+                    reply = s.training_demo.request(dev["id"])
+                    if urllib.parse.urlparse(self.path).query == "demo=1":
+                        reply["demo"] = True
+                    self._json(200, reply)
+                    return
                 # Read-only Training Center status: the owner-configured receipt log, never a path or text.
                 self._json(200, training_status.status(self.service.cfg.get("training_receipt_path"), self.service.coord.now()))
                 return

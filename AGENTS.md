@@ -46,6 +46,8 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
+
 ### Status (from the former Claude guide)
 
 No release has been published. ISOs and images are CI artifacts only. Live-boot CI passes for the
@@ -57,6 +59,8 @@ Keep this section current: check off or remove items when they ship, and add new
 - 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
 
 ## Changelog
+
+- 2026-12-30 — Night School adds an optional 30-step synthetic CPU demo for one approved paired phone.
 
 - 2026-12-30 (f) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: an enrolled Linux worker that sends a made-up `complete` for a job leased to the other worker is refused (`stale_result_rejected` event), the job stays with its holder, and the holder's real result is the one stored (one attempt, one model call). Mutation-checked once (dropping the device check in `_attempt_for` makes it fail). The whole file passed (17 tests, ~6 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
 - 2026-12-30 (e) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: a Linux worker that goes silent while holding a leased, unstarted job loses the lease after it expires, the job runs once on the other worker, and the first worker, when it returns, never runs it (attempts: 1 `lost`, 2 `done`). Silence is simulated by advancing the coordinator clock, not a real network fault. Mutation-checked once (no clock advance makes it fail). The whole file passed (16 tests, ~6 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
