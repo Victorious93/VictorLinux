@@ -441,6 +441,35 @@ class MixedLinuxFleet(Base):
                          [(first, 1, "lost"), (self.workers[other].device, 2, "done")])
         self.assertEqual(self.job(job, "run")["state"], "succeeded")
 
+    def test_a_result_sent_by_the_wrong_worker_is_refused_and_the_real_holder_still_finishes_the_job(self):
+        job = self.submit(1)
+        self.tick()
+        first = self.device_of(job)
+        holder = next(n for n, w in self.workers.items() if w.device == first)
+        other = "small" if holder == "large" else "large"
+        liar = self.workers[other]
+        self.assertEqual(self.job(job, "run")["state"], "assigned")
+        with liar.j.db:  # the other (enrolled, trusted) worker sends a made-up result for a job it does not hold
+            liar.j.queue(liar.device, "complete", {"job_id": f"{job}.run", "attempt": 1, "result": {"output": "forged"}})
+        self.cycle(other)
+        self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "assigned")  # nothing was accepted; the job is still the holder's
+        self.assertIsNone(row["result_json"])
+        self.assertEqual(self.device_of(job), first)
+        self.assertTrue(self.svc.store.one("SELECT 1 FROM events WHERE kind='stale_result_rejected' AND job_id=? AND device_id=?",
+                                           (f"{job}.run", liar.device)))
+        for _ in range(6):
+            self.cycle(holder)
+            self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "succeeded")
+        self.assertEqual(json.loads(row["result_json"])["output"], "ok")  # the holder's real result, not the forged one
+        self.assertEqual(self.workers[holder].model.calls, 1)
+        self.assertEqual(liar.model.calls, 0)
+        rows = self.svc.store.q("SELECT device_id, n, state FROM attempts WHERE job_id=?", (f"{job}.run",))
+        self.assertEqual([(r["device_id"], r["n"], r["state"]) for r in rows], [(first, 1, "done")])
+
 
 if __name__ == "__main__":
     unittest.main()
