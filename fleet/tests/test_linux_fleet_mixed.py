@@ -470,6 +470,33 @@ class MixedLinuxFleet(Base):
         rows = self.svc.store.q("SELECT device_id, n, state FROM attempts WHERE job_id=?", (f"{job}.run",))
         self.assertEqual([(r["device_id"], r["n"], r["state"]) for r in rows], [(first, 1, "done")])
 
+    def test_a_late_duplicate_result_from_the_holder_after_the_job_finished_changes_nothing(self):
+        job = self.submit(1)
+        self.tick()
+        first = self.device_of(job)
+        holder = next(n for n, w in self.workers.items() if w.device == first)
+        w = self.workers[holder]
+        for _ in range(6):
+            self.cycle(holder)
+            self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "succeeded")
+        before = row["result_json"]
+        with w.j.db:  # the holder (e.g. after a lost ACK) sends a different "complete" for the finished attempt again
+            w.j.queue(w.device, "complete", {"job_id": f"{job}.run", "attempt": 1, "result": {"output": "late"}})
+        for _ in range(3):
+            self.cycle(holder)
+            self.tick()
+        row = self.job(job, "run")
+        self.assertEqual(row["state"], "succeeded")
+        self.assertEqual(row["result_json"], before)  # the first stored result stands
+        self.assertEqual(json.loads(row["result_json"])["output"], "ok")
+        self.assertEqual(w.model.calls, 1)  # and nothing ran again
+        self.assertTrue(self.svc.store.one("SELECT 1 FROM events WHERE kind='stale_result_rejected' AND job_id=? AND device_id=?",
+                                           (f"{job}.run", w.device)))  # the late frame was seen and refused, not just ignored
+        rows = self.svc.store.q("SELECT device_id, n, state FROM attempts WHERE job_id=?", (f"{job}.run",))
+        self.assertEqual([(r["device_id"], r["n"], r["state"]) for r in rows], [(first, 1, "done")])
+
 
 if __name__ == "__main__":
     unittest.main()
