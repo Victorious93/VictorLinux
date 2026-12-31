@@ -57,8 +57,17 @@ def persist_base():
     return base if persistent else None
 
 
-def open_base(create=True):
-    base = persist_base()
+def server_base():
+    """Persistent folder for the private server's key. The Debian boot-time mount hands everything under secrets/ to the
+    desktop user, so a root-only folder there is refused after a reboot. The key lives beside it and stays root's."""
+    base, data = persist_base(), os.path.join(rv.RUN, "data")
+    if base == os.path.join(data, "secrets", "rustdeskv"):
+        return os.path.join(data, "rustdeskv-server")
+    return base
+
+
+def open_base(create=True, base=None):
+    base = base or persist_base()
     if not base:
         return None
     try:
@@ -207,7 +216,7 @@ def cmd_restore():
 
 def with_base(fn, create=True):
     """Run a server verb with the persistent folder (or None), turning its errors into one clear line."""
-    dfd = open_base(create=create)
+    dfd = open_base(create=create, base=server_base())
     try:
         return fn(dfd)
     except (rs.ServerError, OSError) as e:

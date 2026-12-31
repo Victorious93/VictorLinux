@@ -82,7 +82,8 @@ What keeps it private and secure:
 
 After a reboot: an installed system starts the server again. A live USB does not; run `server on` again. Its key is kept
 on VICTORDATA when you have one, so your devices need no change. The data drive is never allowed to turn the server on by
-itself (it is untrusted storage). A home-network address can change: if `server info` warns about it, run `server on lan`
+itself (it is untrusted storage). The key sits in a root-only folder on that drive (`rustdeskv-server/` on the Debian edition).
+Someone who can edit the drive on another computer could swap it; `server reset` makes a fresh one. A home-network address can change: if `server info` warns about it, run `server on lan`
 again, or reserve the address on your router.
 
 **Which machine should run it?** A server is only useful while it is on. A PC that sleeps, or a live USB, is fine for a

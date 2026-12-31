@@ -1,5 +1,7 @@
 """The private RustDeskV server: private networks only, off until turned on, key kept, never a public address."""
 import base64
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -211,3 +213,18 @@ def test_both_editions_pin_the_same_server():
     hook = read(os.path.join(ROOT, "debian-edition", "config", "hooks", "live", "0270-rustdeskv.hook.chroot"))
     prep = read(os.path.join(ROOT, "scripts", "prepare-sources.sh"))
     assert "server checksum mismatch" in hook and "opt checksums rustdeskv_server" in prep
+
+
+def test_server_key_folder_is_outside_the_secrets_tree_the_boot_mount_reowns(monkeypatch):
+    """Booting a persistent drive chowns secrets/ to the desktop user, so a root-only folder in there is refused."""
+    path = os.path.join(ROOT, "airootfs", "usr", "local", "lib", "victorlinux", "victor-rustdeskv-priv")
+    loader = importlib.machinery.SourceFileLoader("victor_rustdeskv_priv_srv", path)
+    priv = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(priv)
+    data = os.path.join(priv.rv.RUN, "data")
+    monkeypatch.setattr(priv, "persist_base", lambda: os.path.join(data, "secrets", "rustdeskv"))
+    assert priv.server_base() == os.path.join(data, "rustdeskv-server")
+    monkeypatch.setattr(priv, "persist_base", lambda: "/mnt/x/security/rustdeskv")   # Arch layout: unchanged
+    assert priv.server_base() == "/mnt/x/security/rustdeskv"
+    monkeypatch.setattr(priv, "persist_base", lambda: None)                          # temporary session
+    assert priv.server_base() is None
