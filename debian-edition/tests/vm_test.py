@@ -246,7 +246,7 @@ def full(iso, model, out):
     kern = extract_kernel(iso, f"{w}/k")
     disk = f"{w}/data.img"; make_data_disk(disk, 2048, model)
     # ---- boot 1: offline (restrict=on), data disk attached
-    vm = VM(iso, w, "boot1", disks=[(disk, False)], net_restrict=True, kernel=kern, hostfwd=[(18443, 18443)])
+    vm = VM(iso, w, "boot1", disks=[(disk, False)], net_restrict=True, kernel=kern, hostfwd=[(18443, 18443), (21116, 21116)])
     try:
         t = vm.connect(); rec("VM boot to a root debug shell (BIOS-less direct kernel boot, TCG)", True, f"{t:.0f}s")
         rc, o = vm.sh("cat /proc/cmdline; uname -r; . /etc/os-release; echo $PRETTY_NAME"); rec("kernel + Debian release", "Debian" in o, o.replace("\n", " | "))
@@ -291,6 +291,10 @@ def full(iso, model, out):
                  "d=json.load(r);print(d['done'],d['message']['role'],len(d['message']['content']))")
         rc, o = vm.sh(f"python3 -I -c \"{probe}\" 2>&1", 180)
         rec("Ollama-style /api/chat answers from the real llama-server (loopback)", rc == 0 and re.search(r"True assistant \d+", o) is not None, o[-300:])
+        rc, o = vm.sh("runuser -u victor -- sh -c 'unset VICTOR_PORT; victor --version && victor --no-stream \"Once upon a time\" </dev/null; echo victor-exit=$?'", 420)
+        rec("VictorCLI chats with the built-in runtime (no Ollama installed)", "victor-exit=0" in o, o[-400:])
+        rc, o = vm.sh("command -v ollama || echo no-ollama; ss -ltnH | awk '{print $4}' | grep -c ':11434$' || true")
+        rec("no Ollama binary and nothing on port 11434", "no-ollama" in o and o.strip().endswith("0"), o)
         rc, o = ctl(vm, "llama stop"); rec("service stop", rc == 0, o)
         # ---- remote mode: non-loopback address + TLS + key + firewall
         rc, o = vm.sh("ip -4 -o addr show scope global | awk '{print $4}' | head -1"); ip = o.strip().split("/")[0] or "10.0.2.15"
@@ -316,6 +320,27 @@ def full(iso, model, out):
         time.sleep(1)
         rec("revoke closes the firewall while the server is STILL listening (probe from outside)", host_probe().startswith("closed"), host_probe() + " | " + o)
         ctl(vm, "llama stop")
+        # ---- RustDeskV private server: off until asked, reachable on the private network, key enforced
+        rc, o = vm.sh("systemctl is-active victor-rustdeskv-hbbs victor-rustdeskv-hbbr; nft list set inet victor rdsrv_src")
+        rec("RustDeskV server is off and its firewall set empty until the owner turns it on", "inactive" in o and "elements" not in o, o)
+        rc, o = vm.sh("runuser -u victor -- /usr/local/bin/victor-rustdeskv server on lan 2>&1", 180)
+        rec("victor-rustdeskv server on lan starts the private server", rc == 0 and "RustDeskV server: ON" in o, o[-700:])
+        key = re.search(r"Key:\s+(\S+)", o); key = key.group(1) if key else ""
+        rc, o = vm.sh("systemctl is-active victor-rustdeskv-hbbs victor-rustdeskv-hbbr; ps -o user= -C hbbs,hbbr; ss -ltnH | awk '{print $4}'; nft list set inet victor rdsrv_src")
+        rec("both servers run unprivileged, listen, and the firewall names one interface and network", o.split()[:2] == ["active", "active"] and "root" not in o and ":21116" in o and ":21117" in o and "10.0.2.0/24" in o, o[-500:])
+        def punch_without_key():
+            # RustDesk framing: length<<2, then RendezvousMessage.punch_hole_request{id} with no licence key
+            body = b"B\x0b\n\t123456789"
+            try:
+                with socket.create_connection(("127.0.0.1", 21116), timeout=10) as s:
+                    s.settimeout(10); s.sendall(bytes([len(body) << 2]) + body)
+                    return s.recv(64).hex()
+            except OSError as e:
+                return f"error:{type(e).__name__}"
+        reply = punch_without_key()
+        rec("from outside the guest: the server answers and refuses a client without the key (LICENSE_MISMATCH)", reply.endswith("5a021803"), reply)
+        rc, o = vm.sh("runuser -u victor -- /usr/local/bin/victor-rustdeskv server off 2>&1; systemctl is-active victor-rustdeskv-hbbs victor-rustdeskv-hbbr; nft list set inet victor rdsrv_src", 120)
+        rec("server off stops both and closes the firewall", "stopped" in o and "inactive" in o and "elements" not in o, o[-400:])
         # ---- kali: no silent pulls
         rc, o = ctl(vm, "kali start"); rec("Kali start refuses without installed pack (no silent pull)", rc != 0 and "not installed" in o, o)
         rc, o = vm.sh("grep -ril kali /etc/apt/ 2>/dev/null || echo no-kali-repo"); rec("no Kali repositories on host", "no-kali-repo" in o, o)
@@ -349,6 +374,8 @@ def full(iso, model, out):
         rc, o = ctl(vm, "llama start", 120); rec("service starts again from persisted settings, offline", rc == 0, o[-200:])
         time.sleep(15); rc, o = ctl(vm, "api selftest", 200); rec("inference works again offline after reboot", '"chat_completions": "verified"' in o, o[-300:])
         ctl(vm, "llama stop")
+        rc, o = vm.sh("runuser -u victor -- /usr/local/bin/victor-rustdeskv server info; runuser -u victor -- /usr/local/bin/victor-rustdeskv server on lan 2>&1; runuser -u victor -- /usr/local/bin/victor-rustdeskv server off", 180)
+        rec("PERSIST: the RustDeskV server stays off after reboot and keeps its key when turned on again", "server: OFF" in o and bool(key) and key in o, o[-700:])
         rc, o = vm.sh("ping -c1 -W2 1.1.1.1 2>&1 | tail -1; getent hosts deb.debian.org || echo no-dns"); rec("OFFLINE: no external connectivity during boot2 (QEMU restrict=on)", "no-dns" in o or "100% packet loss" in o or "unreachable" in o.lower(), o)
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("OFFLINE: no established external connections (no telemetry)", "no-external-connections" in o, o)
     finally:
@@ -427,6 +454,9 @@ def smoke(iso, out):
         rc, o = vm.sh("ss -ltnH | awk '{print $4}'")
         rec("nothing listening on a non-loopback address at boot", not re.search(r"(0\.0\.0\.0|\*|\[::\]):\d+", o), o)
         rc, o = vm.sh("pgrep -a llama-server || echo no-llama-running"); rec("no AI service started at boot", "no-llama-running" in o, o)
+        rc, o = vm.sh("runuser -u victor -- sh -c 'command -v victor vl; victor --version; vl --help >/dev/null && echo vl-ok'")
+        rec("VictorCLI is in the image and `victor --version` runs", rc == 0 and "/usr/local/bin/victor" in o and "vl-ok" in o
+            and re.search(r"(?m)^victor \d+\.\d+\.\d+\s*$", o) is not None, o[-300:])
         rc, o = vm.sh("cat /run/victor/storage.json"); rec("storage auto-mounted VICTORDATA", '"state": "mounted-rw"' in o, o[:300])
         rc, o = ctl(vm, "model fit"); rec("model memory labels run from the image's shared modules", rc == 0 and '"backend"' in o, o[-400:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("no established external connections", "no-external-connections" in o, o)

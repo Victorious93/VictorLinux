@@ -36,7 +36,8 @@ INSTALLED_TOOLS = ("victor-install-finalize", "victor-installed-storage", "victo
                    "victor-installed-backup")
 # Must match remove_wiring() in config/hooks/live/0270-rustdeskv.hook.chroot (paths outside /etc).
 RUSTDESKV_FILES = ("usr/local/bin/victor-rustdeskv", "usr/local/lib/victorlinux/victor-rustdeskv-priv",
-                   "usr/local/lib/victorlinux/victorrustdeskv.py", "usr/share/applications/victor-rustdeskv.desktop",
+                   "usr/local/lib/victorlinux/victorrustdeskv.py", "usr/local/lib/victorlinux/victorrdserver.py",
+                   "usr/share/applications/victor-rustdeskv.desktop",
                    "usr/share/applications/victor-rustdeskv-setup.desktop")
 # Must match the chmod lines in config/hooks/live/0200-victor-config.hook.chroot: the hook runs after the package is
 # installed, and a mode the hook changes would read as a local change to dpkg and be reset by the next upgrade.

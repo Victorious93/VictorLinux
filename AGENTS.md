@@ -46,8 +46,6 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
-- PLANNED: Pi 5 always-on hub with optional Pyra Claw wake service and on-demand PC worker. Follow H0–H5 in `docs/raspberry-pi.md`; do not duplicate the coordinator or enable remote/power services by default. First prove the base image and an isolated wake-only adapter.
-
 - Debian edition virus scan (ClamAV, on demand) is built; a real definition download and scan on a built image or PC is still open.
 - Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
 
@@ -57,6 +55,8 @@ No release has been published. ISOs and images are CI artifacts only. Live-boot 
 Arch ISO; physical-hardware and installed-OS acceptance are still open (remaining-work P1/P2).
 Another agent is pushing fleet-terminal work today (`auto/` branches): check open PRs first.
 
+- PLANNED: Pi 5 always-on hub with optional Pyra Claw wake service and on-demand PC worker. Follow H0–H5 in `docs/raspberry-pi.md`; do not duplicate the coordinator or enable remote/power services by default. First prove the base image and an isolated wake-only adapter.
+
 Keep this section current: check off or remove items when they ship, and add new ones as they come up.
 
 - 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
@@ -65,6 +65,7 @@ Keep this section current: check off or remove items when they ship, and add new
 
 - 2026-12-31 — Victorious: document the optional Pi 5 always-on hub topology, Pyra Claw boundary and staged hardware gates. Plan only; no runtime changes or hardware tests. Fleet Guide: handoff in PR description.
 
+- 2026-12-31 — Victorious: tests only. The `victor-mic serve` end-to-end test picked its own port inside Linux's ephemeral range and failed Validate on `main` once (connection refused); the server now picks a free port and the test reads it from the "listening" line. The likely cause (port already in use) was not provable from the CI log. Fleet Guide: no user-visible change. README: no change.
 - 2026-12-31 — Victorious: **virus scan report fixes** (Debian edition), found by running the module against a real ClamAV 1.5.5 with a test signature: (1) a clean folder with one unreadable file said "0 file(s) flagged"; (2) a file over ClamAV's size limit was passed over and reported as clean, now listed as too large to check (`--alert-exceeds-max=yes`), and every report says large files inside archives are not checked, because ClamAV gives no line for those; (3) an infected file whose name is not UTF-8 crashed the scan and lost the report. `virus-scan` exits 3 when flagged or not fully checked. Tests: 7 new in `debian-edition/tests/test_clamav.py`, lines copied from real output. Not run: Debian's ClamAV build, real definitions, a built image or hardware. Fleet Guide handbook: entry in the PR description.
 - 2026-12-31 — Victorious: Debian edition model picker gets the **RAM-fit labels** (Fits / Tight / Won't fit) the Arch Control Center already has: `victor-ctl model fit`, labels in the Tk **Models** tab, a warning on select and a confirmation before Start when the model won't fit (advice only, never a block). The GGUF estimate and memory-pool choice moved to `modelmem.py` (standard library only), used by `victorcommon`, `hostplan` and the Debian image; no behaviour change on Arch. Tests: `debian-edition/tests/test_model_fit.py`, a smoke check in `vm_test.py`, the main and Debian unit suites passed locally, and the Tk tab was driven under Xvfb with a stubbed `victor-ctl`. Not run on real hardware or with a real GPU. Fleet Guide handbook: entry in the PR description.
 - 2026-12-31 — Claude: Debian edition **virus scan with ClamAV**, on demand. New `victorclam.py`; `victor-security virus-status|virus-update|virus-scan [PATH]`; root helper gains one fixed verb, `virus-update` (runs `freshclam`, no arguments, no password); Security tab gains a Virus scan card (Update virus definitions, Scan my files, Scan a folder). Packages `clamav` and `clamav-freshclam`; the updater service and its one-shot boot updater and timer (`clamav-freshclam-once`) are disabled and masked at boot, no daemon, no on-access scanning, so the PC contacts ClamAV only when the owner presses Update. Scans run as the owner and only read (never `--remove`/`--move`). Tests: `debian-edition/tests/test_clamav.py` (23, fake ClamAV) pass here, and the whole Debian unit suite passed here (349). Not run: a real definition download or scan on a built image or hardware. Fleet Guide handbook: entry in the PR description. README: Debian edition README gains a Virus scan bullet.
@@ -93,6 +94,7 @@ Keep this section current: check off or remove items when they ship, and add new
 
 Running dated log. Newest at top. Add an entry every time a feature ships, new code lands, or a PR merges.
 
+- 2026-12-31: Victorious: **private RustDeskV server** on the PC, both editions: `victor-rustdeskv server on [mesh|lan] | info | off | reset`. Unmodified rustdesk-server 1.1.16 (AGPL-3.0, pinned SHA-256), unprivileged units with `IPAddressDeny=any` plus private ranges, firewall set `rdsrv_src` (interface and subnet, empty unless running), key required by ID server and relay, key kept on the data drive but the drive cannot turn it on. Tested: unit tests; the real server binaries behind the nftables rules in network namespaces; VM checks added to both editions. Not tested with real devices or hardware. Fleet Guide handbook: how to run your own RustDesk server is in `docs/rustdeskv.md`.
 - 2026-12-31 — Victorious: Debian **Pi servers** tab gets **RustDesk server on a Pi Zero**: opens Victorious Flash with `--pi-server --rustdesk --pi-zero` (victorious-flash #41). Unit test of the command only; not run on hardware. Fleet Guide handbook: README "Pi servers".
 
 - 2026-12-27 — Victorious: added an offline agent gateway test suite in `fleet/agent_eval/` (deterministic security and evaluation scenarios against the real proposal-only gateway), opt-in local JSONL tracing (`--trace`, content redacted by default) and optional agent-learning-kit scoring (`--kit`, pinned, telemetry off). README and `fleet/docs/AGENT_GATEWAY.md` updated. Fleet Guide: please record this in the handbook; no runtime behaviour changed.
