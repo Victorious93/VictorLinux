@@ -20,6 +20,11 @@ SKIP_DIRS = ("/proc", "/sys", "/dev", "/run")
 SCAN_TIMEOUT = 6 * 3600
 UPDATE_TIMEOUT = 30 * 60
 MAX_FINDINGS = 500
+MAX_SKIPPED_SHOWN = 20
+# With --alert-exceeds-max, clamscan reports a file it did not check because of a size or depth limit under this name.
+# It is not a finding. A big file packed inside an archive is passed over without any line at all, hence LIMIT_NOTE.
+LIMIT_SIGNATURE = "Heuristics.Limits.Exceeded"
+LIMIT_NOTE = "ClamAV does not check very large files, including large files packed inside archives."
 
 
 class ClamError(Exception):
@@ -27,7 +32,8 @@ class ClamError(Exception):
 
 
 def _run(argv, timeout=120):
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    # File names are bytes: one that is not UTF-8 must not throw away the whole scan report.
+    return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)
 
 
 def definitions_present(root="/"):
@@ -99,7 +105,7 @@ def check_scan_path(path):
 
 def scan_argv(path):
     """clamscan reads only: no --remove, --move or --copy, ever. Only infected files are listed."""
-    argv = ["clamscan", "--recursive", "--infected", "--stdout"]
+    argv = ["clamscan", "--recursive", "--infected", "--stdout", "--alert-exceeds-max=yes"]
     for skip in SKIP_DIRS:
         argv.append("--exclude-dir=^" + re.escape(skip) + "(/|$)")
     argv += ["--", check_scan_path(path)]
@@ -111,7 +117,7 @@ SUMMARY_KEYS = {"Scanned files": "scanned", "Infected files": "infected", "Total
 
 def parse_scan(stdout, returncode):
     """clamscan exits 0 (clean), 1 (something found) or 2 (an error, which can come with findings)."""
-    findings, counts, in_summary = [], {}, False
+    findings, skipped, flagged, counts, in_summary = [], [], 0, {}, False
     for line in (stdout or "").splitlines():
         if line.startswith("----------- SCAN SUMMARY"):
             in_summary = True
@@ -127,16 +133,26 @@ def parse_scan(stdout, returncode):
         if line.endswith(" FOUND"):
             path, sep, sig = line[: -len(" FOUND")].rpartition(": ")
             if sep and path:
+                if sig.strip().startswith(LIMIT_SIGNATURE):
+                    skipped.append(path)
+                    continue
+                flagged += 1
                 if len(findings) < MAX_FINDINGS:
                     findings.append({"path": path, "signature": sig.strip()})
     if returncode not in (0, 1, 2):
         raise ClamError(f"The scan stopped unexpectedly (exit {returncode}).")
     if returncode == 2 and not counts:
         raise ClamError("The scan could not run. Check that virus definitions are present.")
-    infected = counts.get("infected", len(findings))
-    return {"clean": infected == 0 and returncode == 0, "infected": infected, "findings": findings,
-            "scanned": counts.get("scanned"), "errors": counts.get("errors", 0),
-            "truncated": infected > len(findings)}
+    # ClamAV versions differ on whether a skipped file counts as infected or as an error, so with any skipped file the
+    # flagged lines themselves are counted.
+    infected = flagged if skipped else counts.get("infected", flagged)
+    counted_as_infected = bool(skipped) and counts.get("infected", 0) >= flagged + len(skipped)
+    unreadable = max(0, counts.get("errors", 0) - (0 if counted_as_infected else len(skipped)))
+    if returncode == 2 and not skipped:
+        unreadable = max(1, unreadable)
+    return {"clean": not infected and not skipped and returncode == 0, "infected": infected, "findings": findings,
+            "scanned": counts.get("scanned"), "errors": counts.get("errors", 0), "unreadable": unreadable,
+            "skipped": skipped[:MAX_FINDINGS], "skipped_count": len(skipped), "truncated": infected > len(findings)}
 
 
 def scan(path, runner=_run):
@@ -174,13 +190,26 @@ def update_definitions(runner=_run):
 
 
 def render_scan(result):
-    if result["clean"]:
-        n = result["scanned"]
-        return f"No viruses found in {result['path']}" + (f" ({n} files scanned)." if n is not None else ".")
-    lines = [f"{result['infected']} file(s) flagged in {result['path']}. Nothing was deleted or moved:"]
-    lines += [f"  {f['path']}: {f['signature']}" for f in result["findings"]]
-    if result["truncated"]:
-        lines.append(f"  (first {len(result['findings'])} shown)")
-    if result["errors"]:
-        lines.append(f"{result['errors']} file(s) could not be read (no permission, or too large).")
+    n = result["scanned"]
+    checked = f" ({n} files scanned)" if n is not None else ""
+    skipped, unreadable = result.get("skipped", []), result.get("unreadable", 0)
+    if result["infected"]:
+        lines = [f"{result['infected']} file(s) flagged in {result['path']}. Nothing was deleted or moved:"]
+        lines += [f"  {f['path']}: {f['signature']}" for f in result["findings"]]
+        if result["truncated"]:
+            lines.append(f"  (first {len(result['findings'])} shown)")
+    elif skipped or unreadable:
+        lines = [f"No viruses found in {result['path']} in the files that could be checked{checked}. "
+                 "This is not a full result:"]
+    else:
+        return f"No viruses found in {result['path']}{checked}. {LIMIT_NOTE}"
+    if skipped:
+        total = result.get("skipped_count", len(skipped))
+        lines.append(f"{total} file(s) too large to check:")
+        lines += [f"  {path}" for path in skipped[:MAX_SKIPPED_SHOWN]]
+        if total > MAX_SKIPPED_SHOWN:
+            lines.append(f"  (first {MAX_SKIPPED_SHOWN} shown)")
+    if unreadable:
+        lines.append(f"{unreadable} file(s) could not be read (no permission, or damaged).")
+    lines.append(LIMIT_NOTE)
     return "\n".join(lines)

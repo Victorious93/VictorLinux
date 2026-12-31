@@ -10,11 +10,9 @@ import json
 import os
 
 import victorcommon as tc
+from modelmem import (GIB, GPU_FRACTION, RAM_FRACTION, SHARED_MEM_MAX_DEDICATED,  # noqa: F401
+                      select_device)
 
-GIB = 2**30
-GPU_FRACTION = 0.88          # share of free device memory we plan to use
-RAM_FRACTION = 0.75          # share of available system RAM we plan to use
-SHARED_MEM_MAX_DEDICATED = 1 * GIB   # [Likely] a "VRAM" carve-out this small means shared/system memory
 CTX_STEPS = (131072, 65536, 32768, 24576, 16384, 12288, 8192, 6144, 4096, 3072, 2048)
 CTX_AUTO_CAP = 32768         # automatic mode never goes above this; owners may set more manually
 CTX_MIN = 2048
@@ -61,81 +59,6 @@ def default_threads():
     """Safe default: leave one core for the OS/UI on machines with more than 4."""
     n = physical_threads()
     return n if n <= 4 else n - 1
-
-
-# ----------------------------------------------------------- device --
-def _free(g):
-    if g.get("vram_total") is None:
-        return None
-    return max(0, g["vram_total"] - (g.get("vram_used") or 0))
-
-
-def _dedicated(g):
-    return g.get("vram_total") is not None and g["vram_total"] >= SHARED_MEM_MAX_DEDICATED and not g.get("shared_memory")
-
-
-def select_device(backend, gpu_list, ram, vk=None):
-    """Pick the memory pool the model will really live in.
-
-    Never adds VRAM to RAM, never pools different GPUs, never calls shared memory VRAM.
-    Returns a dict: kind (dedicated|shared|system|unknown), budget (bytes), device, others, notes.
-    """
-    ram_avail = ram.get("available", 0) or 0
-    ram_budget = int(ram_avail * RAM_FRACTION)
-    if backend in (None, "cpu"):
-        return {"kind": "system", "device": None, "free": ram_avail, "budget": ram_budget, "others": [],
-                "ambiguous": False, "notes": ["CPU inference uses available system RAM."]}
-    vendor_for = {"cuda": "nvidia", "hip": "amd"}.get(backend)
-    cands = [g for g in gpu_list if vendor_for is None or g.get("vendor") == vendor_for]
-    notes = []
-    if vk is not None and backend == "vulkan":
-        # Software renderers are not devices we may count; they never show up in gpu_list (sysfs/nvidia-smi) anyway.
-        real = [d for d in vk.get("devices", []) if not any(
-            x in (d.get("deviceName", "") or "").lower() for x in ("llvmpipe", "lavapipe", "swiftshader", "softpipe"))
-            and "CPU" not in (d.get("deviceType", "") or "").upper()]
-        if not real:
-            return {"kind": "system", "device": None, "free": ram_avail, "budget": ram_budget, "others": [],
-                    "ambiguous": False, "notes": ["No hardware Vulkan device; using system RAM."]}
-    dedicated = [g for g in cands if _dedicated(g)]
-    if dedicated:
-        dedicated.sort(key=lambda g: _free(g) or 0, reverse=True)
-        ambiguous = False
-        if len(dedicated) > 1:
-            if backend == "vulkan":
-                # Vulkan enumeration order is not guaranteed to match sysfs order, and llama.cpp may split layers
-                # across every visible device. Plan against the smallest so we cannot overcommit any one card.
-                pick = dedicated[-1]
-                ambiguous = True
-                notes.append("Several GPUs: memory is not pooled. Planning against the smallest card because the "
-                             "Vulkan device order cannot be matched to a card automatically; set GGML_VK_VISIBLE_DEVICES to pin one.")
-            else:
-                pick = dedicated[0]
-                notes.append("Several GPUs: using the one with the most free memory; others are not counted.")
-        else:
-            pick = dedicated[0]
-        free = _free(pick)
-        return {"kind": "dedicated", "device": pick, "free": free, "budget": int(free * GPU_FRACTION),
-                "others": [g for g in dedicated if g is not pick], "ambiguous": ambiguous, "notes": notes,
-                "index": _device_index(pick)}
-    if cands:
-        g = cands[0]
-        if g.get("vram_total") is None:
-            notes.append("GPU memory size unknown: planning against system RAM, not assuming dedicated VRAM.")
-            kind = "unknown"
-        else:
-            notes.append("Integrated/shared graphics memory is system RAM, not extra VRAM.")
-            kind = "shared"
-        return {"kind": kind, "device": g, "free": ram_avail, "budget": ram_budget, "others": cands[1:],
-                "ambiguous": False, "notes": notes}
-    return {"kind": "system", "device": None, "free": ram_avail, "budget": ram_budget, "others": [], "ambiguous": False,
-            "notes": ["No GPU matching this backend was enumerated; using system RAM."]}
-
-
-def _device_index(g):
-    card = g.get("card", "")
-    if card.startswith("nvidia") and card[6:].isdigit():
-        return int(card[6:])
-    return None
 
 
 # ---------------------------------------------------------- context --
