@@ -29,6 +29,7 @@ HBBR_UNIT = "victor-rustdeskv-hbbr.service"
 NFT_SET = ("inet", "victor", "rdsrv_src")
 MESH_IF = "tailscale0"
 MESH_NET = ipaddress.ip_network("100.64.0.0/10")
+NOT_LAN = ("lo", MESH_IF, "wg", "tun", "tap", "docker", "podman", "veth", "br-", "virbr", "cni")   # prefixes
 LAN_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 RELAY_MARK = "# Written by: victor-rustdeskv server (removed again by: victor-rustdeskv server off)"
 KEY_FILE, PUB_FILE, CONF_FILE = "id_ed25519", "id_ed25519.pub", "server.json"
@@ -109,14 +110,29 @@ def detect(scope):
         raise ServerError("Victorious Mesh is not connected on this PC. Join it first (victor-mesh), "
                           "or serve your home network with: victor-rustdeskv server on lan")
     for route in _ip_json("route", "show", "default"):
-        iface = route.get("dev", "")
-        if iface in ("", "lo", MESH_IF):
-            continue
-        for addr, prefix in _addresses(iface):
-            net = ipaddress.ip_network(f"{addr}/{prefix}", strict=False)
-            if prefix < 32 and any(net.subnet_of(p) for p in LAN_NETS):
-                return validate_scope({"scope": "lan", "iface": iface, "addr": addr, "subnet": str(net)})
+        found = _lan_on(route.get("dev", ""))
+        if found:
+            return found[0]
+    # A home network with no internet router has no default route: take the only private network there is.
+    found = [c for link in _ip_json("addr", "show") for c in _lan_on(link.get("ifname", ""))]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        raise ServerError("more than one private network and no default route: "
+                          + ", ".join(f"{c['subnet']} on {c['iface']}" for c in found)
+                          + ". Disconnect the ones you do not want to serve, or use: victor-rustdeskv server on")
     raise ServerError("no private home-network address found (only 10.x, 172.16-31.x and 192.168.x are accepted)")
+
+
+def _lan_on(iface):
+    """The private network on this interface as a one-item list, or [] when it cannot be a home network."""
+    if not iface or iface.startswith(NOT_LAN):
+        return []
+    for addr, prefix in _addresses(iface):
+        net = ipaddress.ip_network(f"{addr}/{prefix}", strict=False)
+        if prefix < 32 and any(net.subnet_of(p) for p in LAN_NETS):
+            return [validate_scope({"scope": "lan", "iface": iface, "addr": addr, "subnet": str(net)})]
+    return []
 
 
 # ------------------------------------------------------------------ firewall

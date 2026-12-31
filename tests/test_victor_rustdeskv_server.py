@@ -57,14 +57,18 @@ class Host:
     def __init__(self):
         self.calls, self.active, self.fail = [], set(), False
         self.mesh, self.lan = "100.64.0.10", ("192.168.1.8", 24)
+        self.routed, self.extra = True, {}
 
     def __call__(self, cmd, timeout=30):
         self.calls.append(cmd)
         out = ""
         if cmd[0] == "ip" and "route" in cmd:
-            out = json.dumps([{"dev": "eth0"}] if self.lan else [])
+            out = json.dumps([{"dev": "eth0"}] if self.lan and self.routed else [])
+        elif cmd[0] == "ip" and "dev" not in cmd:
+            out = json.dumps([{"ifname": n} for n in ("lo", "tailscale0", "docker0", "eth0", *self.extra)])
         elif cmd[0] == "ip":
-            addr = {"tailscale0": (self.mesh, 32) if self.mesh else None, "eth0": self.lan}[cmd[-1]]
+            addr = {"tailscale0": (self.mesh, 32) if self.mesh else None, "eth0": self.lan,
+                    "lo": ("127.0.0.1", 8), "docker0": ("172.17.0.1", 16), **self.extra}[cmd[-1]]
             out = json.dumps([{"addr_info": [{"family": "inet", "local": addr[0], "prefixlen": addr[1]}]}] if addr else [])
         elif cmd[:2] == ["systemctl", "start"] and not self.fail:
             self.active.update(cmd[2:])
@@ -101,6 +105,14 @@ def test_default_is_mesh_and_lan_must_be_asked_for(host):
     with pytest.raises(rs.ServerError, match="server on lan"):
         rs.turn_on("mesh", None)
     assert not os.path.exists(rs.marker())
+
+
+def test_home_network_without_an_internet_router(host):
+    host.routed = False
+    assert rs.detect("lan") == LAN                             # the only private network (docker0 is not one)
+    host.extra = {"wlan0": ("10.42.0.1", 24)}
+    with pytest.raises(rs.ServerError, match="more than one private network"):
+        rs.detect("lan")
 
 
 def test_lan_address_must_be_private(host):
