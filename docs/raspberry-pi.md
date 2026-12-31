@@ -88,6 +88,36 @@ it is key-only (`victor-priv ssh-enable`).
 TODO hooks print `TODO(name)` and exit 3 without changing anything. When those tools land on main, the dispatcher
 (`pi-edition/overlay/usr/local/lib/victorlinux/pi/hooks/run-hook`) should call them instead of duplicating them.
 
+
+## Planned Pi 5 always-on Fleet hub (Pyra Claw)
+
+**Status: PLANNED (2026-12-31).** Owner objective: keep the PC asleep or shut down when it is not needed, while retaining an always-available private Fleet entry point. Use this existing arm64 edition, not a new OS/repository. Start with `pi-headless`; keep `pi-desktop` optional. Nothing in this plan enables power control, remote access, installs packages, or changes the existing PC-based coordinator.
+
+### Ownership and existing pieces
+
+| Role | Existing project / boundary |
+|---|---|
+| Pi 5 always-on hub | VictorLinux Pi edition: existing gateway, coordinator, durable SQLite task state, worker leases and receipts, small CPU inference when the owner selects a compatible model |
+| Optional hardware/power service | [Pyra Claw](https://github.com/Victorious93/Pyra-Claw): existing hub, Wake-on-LAN, ESP32 and charging schedules; not an AI job scheduler |
+| On-demand PC | Existing [Linux worker](../fleet/docs/LINUX_WORKER.md) on a separately enrolled installed OS; GPU inference, coding/harness jobs and Night School training only within existing scopes |
+| Private remote transport | [Victorious Mesh](victorious-mesh.md), owner-selected private endpoint; avoid routing through a server that turns off with the PC |
+| Phone clients | DroidCommand-AI (paired chat, voice and policy), VictorBots (bot proposals and job progress), VictorSuite (terminal/coding handoff), RustDeskV (separately approved desktop access after the PC is online), VictorSMS (owner-reviewed messaging, no power or SMS approval inheritance) |
+| Provisioning | Existing image build/first boot; reuse Victorious Flash's explicit target and verified-image workflow if extended to this image, not its separate Raspberry Pi OS server image as a substitute |
+
+One active coordinator remains the task authority. The current default is the PC. The new opt-in topology makes the Pi that authority and the PC a worker, but requires explicit backup, migration/re-enrollment and reconciliation first; do not copy a live credential/SQLite store into a second active coordinator, or silently move a user's existing queues. If the private network is offline, local approved tasks may still run; remote clients must see unavailable/unknown, not a false success.
+
+### Implementation order and gates
+
+- [ ] **H0: Pi base acceptance.** Build the exact headless image with checksum and manifest. Test boot on a spare card/drive, first boot, persistent data, network, temperature/storage status and reboot on a real Pi 5 before calling it working. Keep the owner's current card/install unchanged. Verify the gateway and coordinator in isolated fixtures, then local read-only requests.
+- [ ] **H1: Optional Pyra package/preflight.** The current Pyra installer targets Pi OS Bookworm, whereas this edition is Debian Trixie; it can install packages, replace the time service, enable MQTT and change firewall rules. Do not run it wholesale at first boot. Pin and review the Pyra source/dependencies and license; test an isolated unprivileged service on arm64/Trixie, with independent config/credential storage and explicit enable/disable. Keep automatic downloads, broad firewall changes, default auth tokens, public MQTT/HTTP and query-string bearer logging out of the integrated path. Use a local-only wake adapter, independent wake-only capability and owner-selected target, not a general command proxy or the full hub/admin token. ESP32 is optional for ordinary LAN wake.
+- [ ] **H2: Readiness and durable wake handoff.** Reuse the existing task scheduler and Linux worker. A scoped approved job requiring the PC may enter a bounded waiting-for-worker state under an explicit owner-enabled wake policy. Pyra's wake receipt only means the packet was requested/sent, not that the PC is running. Wait for the paired worker's authenticated fresh readiness/capabilities and existing job lease before dispatch; no raw shell or model calls from Pyra. Coalesce concurrent wake requests by target, bound attempts/timeouts, honor stop/revoke, keep jobs durable on hub restart, and never use an ambiguous receipt to repeat side effects. Test unavailable PC, failed wake, wrong/expired worker, duplicate requests, cancellation and resumed leases with fakes before hardware.
+- [ ] **H3: Real private PC acceptance.** Use a wired LAN and independently confirm BIOS/NIC/OS Wake-on-LAN support from each intended sleep/off state; no firmware changes or PC power toggles without owner setup. One synthetic owner-approved checksum job through the Pi to the real PC, correlated completion and revocation denial. Test away-from-home over the selected private mesh; no public port forwarding. Repeat private voice and RustDeskV sessions separately; neither is proof of compute readiness.
+- [ ] **H4: Optional energy policy.** Default off. Add graceful PC sleep/shutdown only on explicit owner enrollment and configured idle delay, after the worker/OS confirms no active leases, queued PC work, training, remote session, unsaved work/inhibitor or unknown activity. New work cancels the countdown; ambiguous state leaves the PC on. Do not use the Pyra power-pulse or ESP32 charge/power commands as automatic shutdown/reset. No physical cut, relay or pulse fallback. Verify failure and interruption cases, then one real wake–job–idle–sleep–wake cycle with owner authorization.
+- [ ] **H5: Client/status UI.** Reuse the existing Fleet device/job status and Pyra app; show Pi reachable, PC waiting/waking/ready/unknown, queue, approval and idle policy. DroidCommand and VictorBots may request jobs, not gain general power permission; VictorSuite and RustDeskV remain optional clients. Add local model selection/benchmarks only after small-model RAM/latency/thermal measurements. Defer extra home automation/charging schedules until the core cycle is verified.
+
+The first deployable target is the Pi itself plus a single physical PC and one synthetic job, with rollback to the existing PC coordinator. No new control plane, additional subscriptions, cloud fallback, real message sends, or model training are needed to prove this topology.
+
+
 ## Build
 
 ```bash

@@ -55,11 +55,15 @@ No release has been published. ISOs and images are CI artifacts only. Live-boot 
 Arch ISO; physical-hardware and installed-OS acceptance are still open (remaining-work P1/P2).
 Another agent is pushing fleet-terminal work today (`auto/` branches): check open PRs first.
 
+- PLANNED: Pi 5 always-on hub with optional Pyra Claw wake service and on-demand PC worker. Follow H0–H5 in `docs/raspberry-pi.md`; do not duplicate the coordinator or enable remote/power services by default. First prove the base image and an isolated wake-only adapter.
+
 Keep this section current: check off or remove items when they ship, and add new ones as they come up.
 
 - 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
 
 ## Changelog
+
+- 2026-12-31 — Victorious: document the optional Pi 5 always-on hub topology, Pyra Claw boundary and staged hardware gates. Plan only; no runtime changes or hardware tests. Fleet Guide: handoff in PR description.
 
 - 2026-12-31 — Victorious: tests only. The `victor-mic serve` end-to-end test picked its own port inside Linux's ephemeral range and failed Validate on `main` once (connection refused); the server now picks a free port and the test reads it from the "listening" line. The likely cause (port already in use) was not provable from the CI log. Fleet Guide: no user-visible change. README: no change.
 - 2026-12-31 — Victorious: **virus scan report fixes** (Debian edition), found by running the module against a real ClamAV 1.5.5 with a test signature: (1) a clean folder with one unreadable file said "0 file(s) flagged"; (2) a file over ClamAV's size limit was passed over and reported as clean, now listed as too large to check (`--alert-exceeds-max=yes`), and every report says large files inside archives are not checked, because ClamAV gives no line for those; (3) an infected file whose name is not UTF-8 crashed the scan and lost the report. `virus-scan` exits 3 when flagged or not fully checked. Tests: 7 new in `debian-edition/tests/test_clamav.py`, lines copied from real output. Not run: Debian's ClamAV build, real definitions, a built image or hardware. Fleet Guide handbook: entry in the PR description.
