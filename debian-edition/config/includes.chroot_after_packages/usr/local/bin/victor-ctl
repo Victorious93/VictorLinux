@@ -284,7 +284,7 @@ def main():
     st["encrypt-existing"].add_argument("device")
     st["encrypt-existing"].add_argument("--confirm", required=True)
     hwp = g("hw", "snapshot", "backend", "recommend")
-    mo = g("model", "list", "import", "inspect", "select", "remove", "library", "hash", "remember", "accept")
+    mo = g("model", "list", "import", "inspect", "select", "remove", "library", "hash", "remember", "accept", "fit")
     mo["hash"].add_argument("names", nargs="*"); mo["hash"].add_argument("--expected")
     mo["remember"].add_argument("name"); mo["remember"].add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     mo["accept"].add_argument("name")
@@ -356,6 +356,9 @@ def main():
                 out(a, hw.select_backend(c["backend"], d["devices"], None))
         elif a.grp == "model":
             if a.cmd == "list": out(a, models.list_models())
+            elif a.cmd == "fit":
+                from victorlib import fit
+                out(a, fit.report())
             elif a.cmd == "import": out(a, models.import_model(a.src, a.sha256, a.move, llama.load_config()["ctx"]))
             elif a.cmd == "inspect":
                 i = models.inspect_gguf(a.path); i["estimate"] = models.estimate(i["size"]); out(a, i)

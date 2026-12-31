@@ -40,6 +40,7 @@ VictorLinux's own files ship as packages (`victorlinux-core`, and `victorlinux-i
 
 ## Optional Debian tools
 
+- **Model fit labels:** the **Models** tab marks each imported model **Fits**, **Tight** or **Won't fit** for this PC's free memory (graphics memory when a card with its own memory is used), at the saved context length. It warns on a model that won't fit and asks before loading it. Also `victor-ctl model fit`. Estimates, not a load test.
 - **Security switches:** kernel hardening, Wi-Fi MAC privacy, AppArmor, and automatic security updates. See [SECURITY.md](docs/SECURITY.md).
 - **Virus scan (ClamAV):** scan your files on demand from the Security tab or `victor-security virus-scan`. Reads only, never deletes; virus definitions download only when you press Update. See [SECURITY.md](docs/SECURITY.md).
 - **WireGuard:** import a WireGuard config file or QR picture for a VPN you already run. VictorLinux does not run a VPN server here. See [VPN.md](docs/VPN.md).

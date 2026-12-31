@@ -80,6 +80,11 @@ install -m 0755 "$HERE/../airootfs/usr/local/lib/victorlinux/victordatacrypt.py"
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/victordatacrypt.py
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/model_advisor.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/model_advisor.py
+# model picker RAM-fit labels and the memory estimate behind them, shared with the Arch edition
+for f in modelmem.py modelfit.py; do
+  install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/$f" \
+    "config/includes.chroot_after_packages/usr/local/lib/victorlinux/$f"
+done
 # encrypted-drive unlock/lock: one shared implementation (also used by the Arch edition)
 install -m 0644 "$HERE/../airootfs/usr/local/lib/victorlinux/luksunlock.py" \
   config/includes.chroot_after_packages/usr/local/lib/victorlinux/luksunlock.py

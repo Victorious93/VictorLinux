@@ -250,6 +250,27 @@ class App(tk.Tk):
         ttk.Label(f, text="Image generation: optional pack, not installed in this image (see docs/PACKS.md).").pack(anchor="w", pady=4)
 
     def start(self):
+        def get():
+            fit, cfg = self.model_fit(), ctl("llama", "config")
+            return fit.get(cfg.get("model"))
+        def done(row):
+            if self.confirm_fit(row):
+                self.start_now()
+        self.bg(get, done, "checking memory...")
+
+    def model_fit(self):
+        """{model name: fit row}; empty when the estimate is unavailable (the labels never block anything)."""
+        try:
+            return {r["name"]: r for r in ctl("model", "fit", timeout=90)["models"]}
+        except Exception:  # noqa: BLE001 - advice only
+            return {}
+
+    def confirm_fit(self, row):
+        if not row or not row.get("wont_fit"):
+            return True
+        return messagebox.askyesno("Model may not fit", f"{row['name']}: {row['label']}.\n\n{row.get('warning', '')}\n\nLoad it anyway?")
+
+    def start_now(self):
         def done(r):
             msg = ""
             if r["backend"]["accelerated"]:
@@ -349,14 +370,18 @@ class App(tk.Tk):
             proj = [m for m in d["models"] if "mmproj" in m["name"].lower()]
             self.model_list.delete(0, "end")
             for m in chat:
-                self.model_list.insert("end", f"{m['name']}   ({m['size']/2**30:.2f} GiB)")
+                row = d["fit"].get(m["name"])
+                self.model_list.insert("end", f"{m['name']}   ({m['size']/2**30:.2f} GiB)" + (f"   {row['label']}" if row else ""))
+            self._fit = d["fit"]
             self._models = chat
             for k in self.vars: self.vars[k].set(str(d["cfg"][k]))
             self.jinja.set(bool(d["cfg"]["jinja"]))
             self.mmproj.set(str(d["cfg"].get("mmproj") or ""))
             extra = (" Projectors found: " + ", ".join(m["name"] for m in proj) + ".") if proj else ""
+            if d["fit"]:
+                extra += " Memory labels are estimates at the saved context length."
             self.models_msg.set(f"selected: {d['cfg']['model'] or '(none)'}.{extra}")
-        self.bg(lambda: {"models": ctl("model", "list"), "cfg": ctl("llama", "config")}, done)
+        self.bg(lambda: {"models": ctl("model", "list"), "cfg": ctl("llama", "config"), "fit": self.model_fit()}, done)
 
     def hash_model(self):
         n = self._sel()
@@ -380,7 +405,11 @@ class App(tk.Tk):
         self.bg(lambda: ctl(*args), done, "copying + validating...")
 
     def select_model(self):
-        n = self._sel(); self.bg(lambda: ctl("model", "select", n), lambda r: self.load_models())
+        n = self._sel()
+        row = getattr(self, "_fit", {}).get(n)
+        if row and row.get("wont_fit"):
+            messagebox.showwarning("Model may not fit", f"{n}: {row['label']}.\n\n{row.get('warning', '')}")
+        self.bg(lambda: ctl("model", "select", n), lambda r: self.load_models())
 
     def remove_model(self):
         n = self._sel()
@@ -389,7 +418,7 @@ class App(tk.Tk):
 
     def apply_cfg(self):
         sets = [f"{k}={v.get()}" for k, v in self.vars.items()] + [f"jinja={'1' if self.jinja.get() else '0'}", f"mmproj={self.mmproj.get().strip()}"]
-        self.bg(lambda: ctl("llama", "config", "--set", *sets), lambda r: self.models_msg.set("settings saved"))
+        self.bg(lambda: ctl("llama", "config", "--set", *sets), lambda r: (self.models_msg.set("settings saved"), self.load_models()))
 
     # ---- Remote
     def tab_remote(self):
