@@ -7,6 +7,7 @@
   victor-security virus-status                 ClamAV version and virus definition date
   victor-security virus-update                 download new virus definitions from ClamAV (only when you run it)
   victor-security virus-scan [PATH]            scan a folder or file as you (default: your home folder); reads only
+                                               exit 0 nothing found, 3 flagged or some files not checked
 """
 import argparse
 import getpass

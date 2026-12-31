@@ -64,6 +64,70 @@ def db_root(test, parts=("main.cvd", "daily.cld", "bytecode.cvd")):
     return str(d)
 
 
+# Lines as real clamscan 1.5.5 printed them (clean run with one unreadable file; one file over the size limit).
+UNREADABLE = CLEAN.replace("Infected files: 0", "Infected files: 0\nTotal errors: 1")
+BIG = """/home/victor/m150.bin: Heuristics.Limits.Exceeded.MaxFileSize FOUND
+
+----------- SCAN SUMMARY -----------
+Scanned files: 0
+Infected files: 0
+Total errors: 1
+"""
+
+
+class IncompleteScanTests(unittest.TestCase):
+    """A scan that found nothing but did not check everything must say so, and must not read as a finding."""
+
+    def render(self, out, rc):
+        r = vc.parse_scan(out, rc)
+        return r, vc.render_scan({**r, "path": "/home/victor"})
+
+    def test_unreadable_file_is_not_reported_as_flagged(self):
+        r, text = self.render(UNREADABLE, 2)
+        self.assertEqual((r["clean"], r["infected"], r["unreadable"]), (False, 0, 1))
+        self.assertNotIn("flagged", text)
+        self.assertIn("No viruses found", text)
+        self.assertIn("not a full result", text)
+        self.assertIn("1 file(s) could not be read", text)
+
+    def test_a_file_over_the_size_limit_is_skipped_not_flagged(self):
+        r, text = self.render(BIG, 2)
+        self.assertEqual((r["clean"], r["infected"], r["findings"]), (False, 0, []))
+        self.assertEqual((r["skipped"], r["skipped_count"], r["unreadable"]), (["/home/victor/m150.bin"], 1, 0))
+        self.assertIn("1 file(s) too large to check:", text)
+        self.assertNotIn("could not be read", text)
+
+    def test_real_findings_and_skipped_files_are_counted_apart(self):
+        found = "/home/victor/eicar.com: Eicar-Test-Signature FOUND\n"
+        for infected, errors in ((1, 1), (2, 0)):   # a skipped file counted as an error, or as infected
+            out = found + BIG.replace("Infected files: 0", f"Infected files: {infected}").replace(
+                "Total errors: 1", f"Total errors: {errors}")
+            r, text = self.render(out, 1)
+            self.assertEqual((r["infected"], r["skipped_count"], r["unreadable"], r["truncated"]), (1, 1, 0, False))
+            self.assertIn("1 file(s) flagged", text)
+            self.assertIn("too large to check", text)
+
+    def test_long_skipped_list_is_cut_and_counted(self):
+        out = "".join(f"/big/{i}: Heuristics.Limits.Exceeded.MaxFileSize FOUND\n" for i in range(30))
+        r, text = self.render(out + CLEAN, 1)
+        self.assertEqual(r["infected"], 0)
+        self.assertIn("30 file(s) too large to check:", text)
+        self.assertIn("(first 20 shown)", text)
+
+    def test_clean_report_states_the_limit(self):
+        r, text = self.render(CLEAN, 0)
+        self.assertTrue(r["clean"])
+        self.assertIn(vc.LIMIT_NOTE, text)
+
+    def test_scan_asks_for_limit_reports(self):
+        self.assertIn("--alert-exceeds-max=yes", vc.scan_argv("/usr"))
+
+    def test_a_file_name_that_is_not_utf8_does_not_lose_the_report(self):
+        r = vc._run([sys.executable, "-I", "-c",
+                     "import sys; sys.stdout.buffer.write(b'/x/caf\\xe9.com: Sig FOUND\\n')"])
+        self.assertEqual(vc.parse_scan(r.stdout, 1)["findings"], [{"path": "/x/caf\ufffd.com", "signature": "Sig"}])
+
+
 class VersionTests(unittest.TestCase):
     def test_with_and_without_definitions(self):
         self.assertEqual(vc.parse_version("ClamAV 1.4.3/27500/Tue Dec 30 09:22:01 2026\n"),
