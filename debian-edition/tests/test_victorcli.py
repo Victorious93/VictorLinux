@@ -35,15 +35,21 @@ class Pins(unittest.TestCase):
         self.assertEqual(v["VICTORCLI_TAG"], "v" + v["VICTORCLI_VERSION"])
         self.assertRegex(v["VICTORCLI_DEB_SHA256_AMD64"], r"^[0-9a-f]{64}$")
 
-    def test_hook_checks_the_checksum_before_installing(self):
+    def test_build_checks_the_checksum_and_installs_with_the_packages(self):
+        """The .deb goes in config/packages.chroot (installed with victorlinux-core, kept by the installer), never via a hook."""
+        with open(os.path.join(EDITION, "build.sh")) as f:
+            build = f.read()
+        self.assertIn('vcli="config/packages.chroot/victor-cli_${VICTORCLI_VERSION}_amd64.deb"', build)
+        self.assertIn("releases/download/$VICTORCLI_TAG/victor-cli_${VICTORCLI_VERSION}_amd64.deb", build)
+        self.assertIn("--proto '=https'", build[build.index('vcli="'):])
+        self.assertIn('[ "$got" = "$VICTORCLI_DEB_SHA256_AMD64" ]', build)
+        self.assertLess(build.index('vcli="'), build.index("lb build") if "lb build" in build else len(build))
         with open(HOOK) as f:
             hook = f.read()
         self.assertTrue(os.stat(HOOK).st_mode & stat.S_IXUSR)
-        self.assertIn("releases/download/$VICTORCLI_TAG/victor-cli_${VICTORCLI_VERSION}_amd64.deb", hook)
-        self.assertIn("--proto '=https'", hook)
-        self.assertLess(hook.index('sha256sum "$deb"'), hook.index('apt-get install'))
-        self.assertIn("^[0-9a-f]{64}$", hook)
-        self.assertNotIn("ollama", hook.lower().replace("no ollama is installed", "").replace("ollama-style", ""))
+        self.assertNotIn("curl", hook)
+        self.assertNotIn("apt-get install", hook)
+        self.assertIn("dpkg-query -W", hook)
         r = subprocess.run(["bash", "-n", HOOK], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 

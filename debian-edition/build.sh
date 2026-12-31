@@ -129,6 +129,15 @@ pkg_args=(--version "$VICTOR_PKG_VERSION")
 install -d config/packages.chroot "$OUT/packages"; rm -f "$OUT"/packages/victorlinux-*.deb
 python3 -I "$HERE/scripts/victor-pkg.py" config/includes.chroot_after_packages config/packages.chroot "${pkg_args[@]}"
 cp -f config/packages.chroot/victorlinux-*.deb "$OUT/packages/"
+# VictorCLI (victor, vl): a pinned release .deb, checked here and installed by live-build with the packages above. A package that
+# a chroot hook installs exists only in the live image: the installer takes it off an installed PC. Hook 0280 checks the result.
+vcli="config/packages.chroot/victor-cli_${VICTORCLI_VERSION}_amd64.deb"
+curl -fsSL --proto '=https' --tlsv1.2 -o "$vcli" \
+  "$VICTORCLI_REPO/releases/download/$VICTORCLI_TAG/victor-cli_${VICTORCLI_VERSION}_amd64.deb" \
+  || { rm -f "$vcli"; echo "VictorCLI download failed ($VICTORCLI_REPO release $VICTORCLI_TAG)" >&2; exit 1; }
+got="$(sha256sum "$vcli" | cut -d' ' -f1)"
+[ "$got" = "$VICTORCLI_DEB_SHA256_AMD64" ] \
+  || { rm -f "$vcli"; echo "VictorCLI checksum mismatch: got $got, pinned $VICTORCLI_DEB_SHA256_AMD64" >&2; exit 1; }
 
 log="$OUT/build-$(date -u +%Y%m%dT%H%M%SZ).log"
 echo "build log: $log"
