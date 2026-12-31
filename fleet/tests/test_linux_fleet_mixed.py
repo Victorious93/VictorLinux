@@ -415,6 +415,41 @@ class MixedLinuxFleet(Base):
         rows = self.svc.store.q("SELECT device_id FROM attempts WHERE job_id=?", (f"{job}.run",))
         self.assertEqual([r["device_id"] for r in rows], [first])
 
+    def test_revoking_the_worker_mid_run_of_a_dependency_ends_the_dependent_job_without_running_it(self):
+        pid = self.chain()
+        self.tick()
+        first_id = f"{pid}.first"
+        device = self.svc.store.one("SELECT device_id FROM attempts WHERE job_id=?", (first_id,))["device_id"]
+        holder = next(n for n, w in self.workers.items() if w.device == device)
+        other = "small" if holder == "large" else "large"
+        model = self.workers[holder].model
+        real_complete = model.complete
+
+        def revoke_then_finish(prompt, max_tokens, seconds, cancelled):
+            self.svc.coord.revoke_device(device)  # the owner revokes while the dependency is running
+            return real_complete(prompt, max_tokens, seconds, cancelled)
+
+        model.complete = revoke_then_finish
+        try:
+            for _ in range(4):
+                try:
+                    self.cycle(holder)
+                except lw.WorkerError:
+                    break
+                self.tick()
+        finally:
+            model.complete = real_complete
+        for _ in range(6):
+            self.cycle(other)
+            self.tick()
+        self.assertEqual(self.job(pid, "first")["state"], "needs_review")  # outcome unknown: held, not replayed
+        second = self.job(pid, "second")
+        self.assertEqual(second["state"], "dep_failed")
+        self.assertIn("needs_review", second["note"])
+        self.assertIsNone(self.svc.store.one("SELECT 1 FROM attempts WHERE job_id=?", (f"{pid}.second",)))
+        self.assertEqual(self.workers[other].model.calls, 0)  # neither job was handed to the other worker
+        self.assertEqual(model.calls, 1)  # the dependency ran once, on the revoked worker only
+
     def test_worker_silent_with_an_unstarted_lease_loses_it_to_the_other_worker_and_never_runs_it_on_return(self):
         job = self.submit(1)
         self.tick()
