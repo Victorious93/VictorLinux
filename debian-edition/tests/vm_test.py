@@ -435,6 +435,7 @@ def smoke(iso, out):
         rec("VictorCLI is in the image and `victor --version` runs", rc == 0 and "/usr/local/bin/victor" in o and "vl-ok" in o
             and re.search(r"(?m)^victor \d+\.\d+\.\d+\s*$", o) is not None, o[-300:])
         rc, o = vm.sh("cat /run/victor/storage.json"); rec("storage auto-mounted VICTORDATA", '"state": "mounted-rw"' in o, o[:300])
+        rc, o = ctl(vm, "model fit"); rec("model memory labels run from the image's shared modules", rc == 0 and '"backend"' in o, o[-400:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("no established external connections", "no-external-connections" in o, o)
         vm.screenshot(f"{out}/smoke-boot.png")
     except Exception as e:

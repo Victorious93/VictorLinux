@@ -60,6 +60,10 @@ class FlashLaunch(unittest.TestCase):
             self.assertEqual(calls, [[p, "--pi-server", "--device", "/dev/sdb"]])
             self.assertEqual(vp.flash_command(p), [p, "--pi-server"])
 
+    def test_rustdesk_button_preselects_a_pi_zero_server(self):
+        self.assertEqual(vp.flash_command("flash", "/dev/sdb", rustdesk_zero=True),
+                         ["flash", "--pi-server", "--rustdesk", "--pi-zero", "--device", "/dev/sdb"])
+
     def test_no_flash_means_no_launch(self):
         calls = []
         old = vp.find_flash

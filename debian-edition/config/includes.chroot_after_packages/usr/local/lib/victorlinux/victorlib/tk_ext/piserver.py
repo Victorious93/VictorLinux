@@ -40,15 +40,17 @@ def build(app):
     ttk.Label(f, wraplength=860, text="Turn a Raspberry Pi (5, 4, 3 or Zero 2 W) into your own WireGuard VPN server, "
               "Headscale server, or both. Put an SD card in this PC, press the button, and Victorious Flash writes "
               "Raspberry Pi OS with setup files. Put the card in the Pi and power it on: it sets itself up on first boot. "
-              "The Pi makes its own WireGuard key; your device keys stay on this PC.").pack(anchor="w")
+              "The Pi makes its own WireGuard key; your device keys stay on this PC.\n"
+              "RustDesk server on a Pi Zero: your own remote-desktop server on a Pi Zero (it needs a USB Ethernet or "
+              "Wi-Fi adapter for its network). Needs a Victorious Flash new enough to offer it.").pack(anchor="w")
     out = app.mkout(f)
 
     def refresh():
         app.out(out, status_text())
 
-    def start():
+    def start(rustdesk_zero=False):
         cards = vp.list_cards()
-        if not vp.launch(cards[0]["path"] if len(cards) == 1 else None):
+        if not vp.launch(cards[0]["path"] if len(cards) == 1 else None, rustdesk_zero=rustdesk_zero):
             messagebox.showinfo("Pi servers", NO_FLASH, parent=app)
         app.after(1500, refresh)
 
@@ -72,6 +74,7 @@ def build(app):
     bar = ttk.Frame(f)
     bar.pack(fill="x", pady=6, before=out)
     ttk.Button(bar, text="Set up a Pi server", command=start).pack(side="left", padx=(0, 4))
+    ttk.Button(bar, text="RustDesk server on a Pi Zero", command=lambda: start(rustdesk_zero=True)).pack(side="left", padx=2)
     ttk.Button(bar, text="Finish a Pi on the USB cable", command=usb).pack(side="left", padx=2)
     ttk.Button(bar, text="Refresh", command=refresh).pack(side="left", padx=2)
     ttk.Checkbutton(f, text="Ask me when I insert an SD card or plug in a Pi by USB (only asks; nothing is erased until you type the card's name)",
