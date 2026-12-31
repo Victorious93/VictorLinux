@@ -47,7 +47,8 @@ victor-security virus-update          # download new definitions from ClamAV's s
 victor-security virus-scan            # scan your home folder; or give a folder or file: victor-security virus-scan /media/usb
 ```
 
-* **Nothing runs by itself.** The `clamav-freshclam` updater ships disabled and masked (hook `0200`), there is no
+* **Nothing runs by itself.** The `clamav-freshclam` updater and its one-shot boot updater and timer
+  (`clamav-freshclam-once`) ship disabled and masked (hook `0200`), there is no
   `clamav-daemon` and no on-access scanning. The PC contacts ClamAV's update servers only when you press
   **Update virus definitions** (`victor-security-priv virus-update`, a fixed verb with no arguments that runs
   `freshclam`; it needs no password because it only adds protection). On a temporary session the definitions last

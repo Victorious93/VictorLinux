@@ -212,8 +212,10 @@ class PackagingTests(unittest.TestCase):
 
     def test_updater_is_off_at_boot(self):
         hook = (BASE / "config/hooks/live/0200-victor-config.hook.chroot").read_text()
-        self.assertIn("systemctl disable clamav-freshclam.service", hook)
-        self.assertIn("systemctl mask clamav-freshclam.service", hook)
+        for verb in ("disable", "mask"):
+            line = next(l for l in hook.splitlines() if l.startswith(f"systemctl {verb} clamav-freshclam"))
+            for unit in ("clamav-freshclam.service", "clamav-freshclam-once.service", "clamav-freshclam-once.timer"):
+                self.assertIn(unit, line.split(), (verb, unit))
 
     def test_priv_helper_takes_only_the_fixed_update_verb(self):
         src = (LIB / "victor-security-priv").read_text()
