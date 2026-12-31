@@ -46,6 +46,8 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- Nano terminal preview — [nano/README.md](nano/README.md) covers Linux launch and manual VictorSuite SSH. Pending Pi handoff test, native Android shortcut and Windows support.
+
 - Debian edition virus scan (ClamAV, on demand) is built; a real definition download and scan on a built image or PC is still open.
 - Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
 
@@ -60,6 +62,8 @@ Keep this section current: check off or remove items when they ship, and add new
 - 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
 
 ## Changelog
+
+- 2026-12-31 — Victorious added optional Nano terminal clients, launcher tests and Fleet Guide setup notes. No image changes.
 
 - 2026-12-31 — Victorious: tests only. The `victor-mic serve` end-to-end test picked its own port inside Linux's ephemeral range and failed Validate on `main` once (connection refused); the server now picks a free port and the test reads it from the "listening" line. The likely cause (port already in use) was not provable from the CI log. Fleet Guide: no user-visible change. README: no change.
 - 2026-12-31 — Victorious: **virus scan report fixes** (Debian edition), found by running the module against a real ClamAV 1.5.5 with a test signature: (1) a clean folder with one unreadable file said "0 file(s) flagged"; (2) a file over ClamAV's size limit was passed over and reported as clean, now listed as too large to check (`--alert-exceeds-max=yes`), and every report says large files inside archives are not checked, because ClamAV gives no line for those; (3) an infected file whose name is not UTF-8 crashed the scan and lost the report. `virus-scan` exits 3 when flagged or not fully checked. Tests: 7 new in `debian-edition/tests/test_clamav.py`, lines copied from real output. Not run: Debian's ClamAV build, real definitions, a built image or hardware. Fleet Guide handbook: entry in the PR description.
