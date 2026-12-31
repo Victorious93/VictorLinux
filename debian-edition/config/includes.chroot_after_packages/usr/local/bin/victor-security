@@ -4,6 +4,9 @@
   victor-security status [--json]
   victor-security on  kernel|wifi-mac|apparmor|auto-updates
   victor-security off kernel|wifi-mac|apparmor|auto-updates     (asks for the owner password when one is set)
+  victor-security virus-status                 ClamAV version and virus definition date
+  victor-security virus-update                 download new virus definitions from ClamAV (only when you run it)
+  victor-security virus-scan [PATH]            scan a folder or file as you (default: your home folder); reads only
 """
 import argparse
 import getpass
@@ -14,14 +17,19 @@ import sys
 
 sys.path.insert(0, os.environ.get("VICTOR_LIB", "/usr/local/lib/victorlinux"))
 import victorsecurity as vs  # noqa: E402
+import victorclam as vc  # noqa: E402
 
 PRIV = os.environ.get("VICTOR_SECURITY_PRIV", "/usr/local/lib/victorlinux/victor-security-priv")
 
 
 def priv(feature, word, password=None):
-    cmd = [PRIV, "set", feature, word] if os.geteuid() == 0 else ["sudo", "-n", PRIV, "set", feature, word]
+    return _priv(["set", feature, word], password, timeout=120)
+
+
+def _priv(args, password=None, timeout=120):
+    cmd = [PRIV, *args] if os.geteuid() == 0 else ["sudo", "-n", PRIV, *args]
     data = (password + "\n") if password is not None else ""
-    r = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=120)
+    r = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise vs.SecurityError((r.stderr or r.stdout).strip() or f"victor-security-priv failed ({r.returncode})")
     try:
@@ -40,8 +48,24 @@ def main(argv=None):
         p = sub.add_parser(word)
         p.add_argument("feature", choices=vs.FEATURES)
         p.add_argument("--password-stdin", action="store_true", help="read the owner password from stdin (for the Control Center)")
+    sub.add_parser("virus-status")
+    sub.add_parser("virus-update")
+    sc = sub.add_parser("virus-scan")
+    sc.add_argument("path", nargs="?", default=None)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "virus-status":
+            st = vc.status()
+            print(json.dumps(st) if a.json else st["detail"])
+            return 0
+        if a.cmd == "virus-update":
+            msg = _priv(["virus-update"], timeout=vc.UPDATE_TIMEOUT + 60)
+            print(json.dumps({"ok": True, "message": msg}) if a.json else msg)
+            return 0
+        if a.cmd == "virus-scan":
+            result = vc.scan(a.path or os.path.expanduser("~"))
+            print(json.dumps({"ok": True, **result, "message": vc.render_scan(result)}) if a.json else vc.render_scan(result))
+            return 0 if result["clean"] else 3
         if a.cmd == "status":
             items = vs.status()
             print(json.dumps(items) if (a.json or a.json2) else vs.render_text(items))
@@ -52,7 +76,7 @@ def main(argv=None):
         msg = priv(a.feature, a.cmd, password)
         print(json.dumps({"ok": True, "message": msg}) if a.json else msg)
         return 0
-    except vs.SecurityError as e:
+    except (vs.SecurityError, vc.ClamError) as e:
         print(json.dumps({"ok": False, "error": str(e)}) if a.json else str(e), file=sys.stdout if a.json else sys.stderr)
         return 1
 
