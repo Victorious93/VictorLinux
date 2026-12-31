@@ -9,6 +9,7 @@ This is a virtual machine: it says nothing about any particular PC's firmware, g
 
 Needs: qemu-system-x86_64, OVMF (Secure Boot files), mtools, Xvfb, x11-apps (xwd), imagemagick, rustdesk, $HBBS_DIR.
 """
+import glob
 import json
 import os
 import shutil
@@ -117,8 +118,17 @@ def start_server(out, ip):
         return procs, f.read().strip(), f"{d}/hbbs.log"
 
 
+def signed_in(home):
+    """The stick sends its host name only after it accepts the login, and the client then saves it for that ID."""
+    for path in glob.glob(f"{home}/.config/rustdesk/peers/*.toml"):
+        with open(path, errors="replace") as f:
+            if "rustdesk-stick" in f.read():
+                return True
+    return False
+
+
 def controller(out, name, ip, key, rid, password, stick, seconds):
-    """Connect to the stick with this host's RustDesk client. Returns True if the stick opened a connection window."""
+    """Connect to the stick with this host's RustDesk client. Returns (the stick saw the attempt, it was let in)."""
     home = os.path.abspath(f"{out}/{name}.home")
     os.makedirs(f"{home}/.config/rustdesk", exist_ok=True)
     with open(f"{home}/.config/rustdesk/RustDesk2.toml", "w") as f:
@@ -129,14 +139,16 @@ def controller(out, name, ip, key, rid, password, stick, seconds):
     time.sleep(2)
     client = subprocess.Popen(["dbus-run-session", "--", "rustdesk", "--connect", rid, "--password", password], env=env,
                               stdout=open(f"{out}/{name}.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
-    connected = False
-    t0 = time.time()
-    while time.time() - t0 < seconds:
-        if stick.sh("pgrep -f -- 'rustdesk --cm' >/dev/null", 20)[0] == 0:
-            connected = True
-            time.sleep(15)                                       # let the picture arrive before the screenshot
-            break
+    reached = let_in = False
+    deadline = time.time() + seconds
+    while time.time() < deadline and not let_in:
+        if not reached and stick.sh("pgrep -f -- 'rustdesk --cm' >/dev/null", 20)[0] == 0:
+            reached = True                                       # RustDesk opens its connection process for any attempt
+            deadline = min(deadline, time.time() + 30)
+        let_in = signed_in(home)
         time.sleep(3)
+    if let_in:
+        time.sleep(15)                                           # let the picture arrive before the screenshot
     subprocess.run(f"xwd -root -display :99 | convert xwd:- '{out}/{name}.png'", shell=True, check=False)
     try:
         os.killpg(client.pid, 9)
@@ -144,7 +156,7 @@ def controller(out, name, ip, key, rid, password, stick, seconds):
         pass
     x.kill()
     x.wait()
-    return connected
+    return reached or let_in, let_in
 
 
 def main():
@@ -187,10 +199,10 @@ def main():
         rec("registers with the server named in the file", registered, rid)
         vm.screenshot(f"{out}/secureboot-screen.png")
         rec("the screen is drawn", vm.last_colors > 20, vm.last_colors)
-        bad = controller(out, "wrong-password", ip, key, rid, "not-the-password-1", vm, 40)
-        rec("a wrong password is not let in", not bad)
-        good = controller(out, "right-password", ip, key, rid, PASSWORD, vm, 90)
-        rec("a RustDesk client connects with the password", good)
+        reached, let_in = controller(out, "wrong-password", ip, key, rid, "not-the-password-1", vm, 90)
+        rec("a wrong password reaches the stick and is not let in", reached and not let_in, f"reached={reached} let_in={let_in}")
+        reached, good = controller(out, "right-password", ip, key, rid, PASSWORD, vm, 90)
+        rec("a RustDesk client signs in with the password", good, f"reached={reached}")
         if not good:
             vm.diagnose()
         vm.screenshot(f"{out}/secureboot-connected.png")
