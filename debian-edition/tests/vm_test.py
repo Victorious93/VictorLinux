@@ -451,6 +451,7 @@ def smoke(iso, out):
         rec("nothing listening on a non-loopback address at boot", not re.search(r"(0\.0\.0\.0|\*|\[::\]):\d+", o), o)
         rc, o = vm.sh("pgrep -a llama-server || echo no-llama-running"); rec("no AI service started at boot", "no-llama-running" in o, o)
         rc, o = vm.sh("cat /run/victor/storage.json"); rec("storage auto-mounted VICTORDATA", '"state": "mounted-rw"' in o, o[:300])
+        rc, o = ctl(vm, "model fit"); rec("model memory labels run from the image's shared modules", rc == 0 and '"backend"' in o, o[-400:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("no established external connections", "no-external-connections" in o, o)
         vm.screenshot(f"{out}/smoke-boot.png")
     except Exception as e:

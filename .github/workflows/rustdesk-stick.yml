@@ -1,0 +1,111 @@
+name: RustDesk stick
+
+# Builds the bootable RustDesk USB image and boots it in a VM. The image holds no ID, key, password or server address.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "rustdesk-stick/**"
+      - ".github/workflows/rustdesk-stick.yml"
+      - "debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorrustdeskv.py"
+      - "debian-edition/tests/vm_test.py"
+  push:
+    branches: [main]
+    paths:
+      - "rustdesk-stick/**"
+      - ".github/workflows/rustdesk-stick.yml"
+      - "debian-edition/config/includes.chroot_after_packages/usr/local/lib/victorlinux/victorrustdeskv.py"
+      - "debian-edition/tests/vm_test.py"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Static checks and unit tests
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck python3-tk
+          shellcheck -S warning -e SC1091 rustdesk-stick/build.sh rustdesk-stick/make-image.sh
+          python3 -I -B -m unittest discover -s rustdesk-stick/tests -v
+
+  image:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Debian bootstrap tools and image tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq squashfs-tools mtools dosfstools fdisk syslinux syslinux-common xz-utils curl ca-certificates
+          cd "$(mktemp -d)"
+          base=https://deb.debian.org/debian/pool/main
+          curl -fsSLO $base/d/debootstrap/debootstrap_1.0.145_all.deb
+          curl -fsSLO $base/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb
+          sha256sum -c <<'SUMS'
+          2f044d9eac26e91bdee55e2d5907216c62c094ef21a88b4482cfa154b3c70c03  debootstrap_1.0.145_all.deb
+          9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac  debian-archive-keyring_2025.1_all.deb
+          SUMS
+          sudo apt-get install -y ./*.deb
+      - name: Build the image
+        run: sudo ./rustdesk-stick/build.sh "$PWD/out/rustdesk-stick"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-stick-image
+          path: |
+            out/rustdesk-stick/rustdesk-stick-amd64.img.xz
+            out/rustdesk-stick/rustdesk-stick-amd64.img.xz.sha256
+            out/rustdesk-stick/packages.txt
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  boot-test:
+    # A VM boot, not a real PC: it does not cover any particular firmware, graphics card or Wi-Fi adapter.
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rustdesk-stick-image
+          path: out/rustdesk-stick
+      - name: Install QEMU, a RustDesk server and the RustDesk client
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 ovmf mtools xvfb x11-apps imagemagick dbus-x11 libegl1 libgles2 libayatana-appindicator3-1
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          cd "$RUNNER_TEMP"
+          curl -fsSLo server.zip https://github.com/rustdesk/rustdesk-server/releases/download/1.1.16/rustdesk-server-linux-amd64.zip
+          echo "0565c41affe6c3f409b0bddfaf5a24ccbf3f64f5f8e3fec250b69a0d5f6bdbcf  server.zip" | sha256sum -c -
+          unzip -q server.zip -d server
+          . "$GITHUB_WORKSPACE/rustdesk-stick/versions.env"
+          curl -fsSLo rustdesk.deb "$RUSTDESK_DEB_URL"
+          echo "$RUSTDESK_DEB_SHA256  rustdesk.deb" | sha256sum -c -
+          sudo apt-get install -y -qq ./rustdesk.deb
+          sudo systemctl disable --now rustdesk || true
+      - name: Boot the image and connect to it
+        run: |
+          cd out/rustdesk-stick
+          sha256sum -c rustdesk-stick-amd64.img.xz.sha256
+          xz -dk rustdesk-stick-amd64.img.xz
+          cd "$GITHUB_WORKSPACE"
+          HBBS_DIR="$RUNNER_TEMP/server/amd64" python3 -I -B rustdesk-stick/tests/boot_test.py out/rustdesk-stick/rustdesk-stick-amd64.img out/boot-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rustdesk-stick-boot-test
+          path: |
+            out/boot-test/*.png
+            out/boot-test/*.json
+            out/boot-test/*.log
+            out/boot-test/server/*.log
+          retention-days: 14
+          if-no-files-found: warn

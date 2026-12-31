@@ -9,12 +9,14 @@ import json
 import os
 import re
 import shutil
-import struct
 import subprocess
 import time
 
 import luksunlock
 import victorstorage as vs
+# GGUF header reading and memory estimates live in modelmem (standard library only, shared with the Debian edition).
+from modelmem import (_SPLIT_RE, GGUFError, check_split_complete, estimate_memory,  # noqa: F401
+                      read_gguf_header)
 
 RUN_DIR = os.environ.get("VICTOR_RUN_DIR", "/run/victor")
 PERSIST_STATE = os.path.join(RUN_DIR, "persist.json")
@@ -490,127 +492,6 @@ def choose_backend(requested, gpu_list=None, vk=None):
     return None, "No llama-server build found in this image."
 
 
-# ------------------------------------------------------------------- GGUF --
-_GGUF_TYPES = {0: ("<B", 1), 1: ("<b", 1), 2: ("<H", 2), 3: ("<h", 2), 4: ("<I", 4), 5: ("<i", 4),
-               6: ("<f", 4), 7: ("<?", 1), 10: ("<Q", 8), 11: ("<q", 8), 12: ("<d", 8)}
-_WANTED_SUFFIXES = (".block_count", ".attention.head_count", ".attention.head_count_kv",
-                    ".embedding_length", ".context_length", ".attention.key_length",
-                    ".attention.value_length", ".expert_count")
-
-
-class GGUFError(ValueError):
-    pass
-
-
-def _rd(f, fmt, n):
-    b = f.read(n)
-    if len(b) != n:
-        raise GGUFError("truncated GGUF header")
-    return struct.unpack(fmt, b)[0]
-
-
-def _rd_str(f):
-    n = _rd(f, "<Q", 8)
-    if n > 1 << 24:
-        raise GGUFError("implausible string length in GGUF header")
-    b = f.read(n)
-    if len(b) != n:
-        raise GGUFError("truncated GGUF header")
-    return b.decode("utf-8", "replace")
-
-
-def _skip_value(f, t):
-    if t in _GGUF_TYPES:
-        f.seek(_GGUF_TYPES[t][1], 1)
-    elif t == 8:
-        _rd_str(f)
-    elif t == 9:
-        et = _rd(f, "<I", 4)
-        n = _rd(f, "<Q", 8)
-        if et in _GGUF_TYPES:
-            f.seek(_GGUF_TYPES[et][1] * n, 1)
-        else:
-            for _ in range(n):
-                _skip_value(f, et)
-    else:
-        raise GGUFError(f"unknown GGUF value type {t}")
-
-
-def read_gguf_header(path):
-    """Parse the GGUF metadata header. Raises GGUFError on structural problems.
-
-    This validates structure only - it cannot detect corrupted tensor data.
-    Use a checksum for integrity.
-    """
-    size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        if f.read(4) != b"GGUF":
-            raise GGUFError("not a GGUF file (bad magic)")
-        ver = _rd(f, "<I", 4)
-        if ver not in (2, 3):
-            raise GGUFError(f"unsupported GGUF version {ver}")
-        n_tensors = _rd(f, "<Q", 8)
-        n_kv = _rd(f, "<Q", 8)
-        if n_tensors > 1_000_000 or n_kv > 1_000_000:
-            raise GGUFError("implausible tensor/metadata count")
-        meta = {}
-        for _ in range(n_kv):
-            key = _rd_str(f)
-            t = _rd(f, "<I", 4)
-            keep = key == "general.architecture" or key == "general.name" or key == "general.file_type" \
-                or key.endswith(_WANTED_SUFFIXES)
-            if keep and t in _GGUF_TYPES:
-                fmt, n = _GGUF_TYPES[t]
-                meta[key] = _rd(f, fmt, n)
-            elif keep and t == 8:
-                meta[key] = _rd_str(f)
-            else:
-                _skip_value(f, t)
-        pos = f.tell()
-        if pos > size:
-            raise GGUFError("metadata runs past end of file")
-    return {"version": ver, "tensors": n_tensors, "kv": n_kv, "meta": meta, "size": size}
-
-
-def _arch_key(meta, suffix):
-    arch = meta.get("general.architecture", "")
-    return meta.get(f"{arch}{suffix}")
-
-
-def estimate_memory(path, ctx, kv_bytes_per_elem=2):
-    """Estimate weights + KV cache + overhead. Heuristic: real use varies by backend."""
-    hdr = read_gguf_header(path)
-    m = hdr["meta"]
-    weights = hdr["size"]
-    if _SPLIT_RE.search(path):
-        ok, why = check_split_complete(path)
-        if not ok:
-            raise GGUFError(why)
-        match = _SPLIT_RE.search(path)
-        base = path[:match.start()]
-        count = int(match.group(2))
-        weights = sum(os.path.getsize(f"{base}-{i:05d}-of-{count:05d}.gguf") for i in range(1, count + 1))
-    n_layer = _arch_key(m, ".block_count")
-    n_head = _arch_key(m, ".attention.head_count")
-    n_kv = _arch_key(m, ".attention.head_count_kv") or n_head
-    emb = _arch_key(m, ".embedding_length")
-    klen = _arch_key(m, ".attention.key_length")
-    vlen = _arch_key(m, ".attention.value_length") or klen
-    kv = None
-    if n_layer and n_kv and (klen or (emb and n_head)):
-        kd = klen or emb // n_head
-        vd = vlen or kd
-        # n_kv may be a list on some archs; only scalars are handled here
-        if isinstance(n_kv, int):
-            kv = int(n_layer * ctx * n_kv * (kd + vd) * kv_bytes_per_elem)
-    overhead = int(max(300 * 1048576, weights * 0.05))
-    total = weights + (kv or 0) + overhead
-    return {"weights": weights, "kv_cache": kv, "overhead": overhead, "total": total,
-            "kv_known": kv is not None, "arch": m.get("general.architecture"),
-            "name": m.get("general.name"), "n_layer": n_layer,
-            "ctx_train": _arch_key(m, ".context_length")}
-
-
 def fit_report(est, ram, vram_free):
     """Human-readable fit verdict for pre-load display."""
     t = est["total"]
@@ -698,24 +579,6 @@ def list_models(extra_dirs=()):
                 except OSError:
                     pass
     return out
-
-
-_SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.I)
-
-
-def check_split_complete(path):
-    m = _SPLIT_RE.search(path)
-    if not m:
-        return True, None
-    total = int(m.group(2))
-    if total < 1 or total > 1024 or not 1 <= int(m.group(1)) <= total:
-        return False, "Invalid split-model part/count (maximum 1024 parts)."
-    base = path[:m.start()]
-    missing = [i for i in range(1, total + 1)
-               if not os.path.exists(f"{base}-{i:05d}-of-{total:05d}.gguf")]
-    if missing:
-        return False, f"Split model is missing parts: {missing}"
-    return True, None
 
 
 def import_model(src, dest_dir, expected_sha256=None, progress=None, overwrite=False):
