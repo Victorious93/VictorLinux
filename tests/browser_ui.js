@@ -692,8 +692,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   assert.equal(await retryButton.evaluate(el => el.isConnected && el === document.querySelector('#bRetry')), true,
     'Retry button was replaced by a failed status poll');
   assert.equal(await page.locator('#connErr').count(), 1);
+  // Recovery must come from the Retry button. A plain unroute-then-click races the 4 s poll: if the poll
+  // succeeds first, the banner is gone and the click waits forever. So keep status failing inside the page,
+  // then restore it and press Retry in one task, where no timer can run in between.
+  await page.evaluate(() => {
+    const real = window.fetch;
+    window.fetch = (url, opts) => String(url).includes('/api/status') ? Promise.reject(new TypeError('offline')) : real(url, opts);
+    window.__restoreFetch = () => { window.fetch = real; };
+  });
   await page.unroute('**/api/status');
-  await page.locator('#bRetry').click();
+  await page.evaluate(() => { window.__restoreFetch(); document.querySelector('#bRetry').click(); });
   await page.waitForFunction(() => !document.querySelector('#connErr') && /updated/.test(document.querySelector('#upd').textContent));
   console.log('PASS connection error banner and retry');
   if (process.env.VICTOR_SHOTS_DIR) {
