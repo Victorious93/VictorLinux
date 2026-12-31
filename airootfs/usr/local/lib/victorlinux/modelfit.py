@@ -1,18 +1,17 @@
 """RAM-fit labels for the model picker (Fits / Tight / Won't fit). Estimates only, never a load test.
 
 Reuses the existing GGUF memory estimate (weights + KV cache for the configured context + overhead) and the
-existing host memory-pool choice (hostplan.select_device), so the picker agrees with the rest of the Control Center.
+existing host memory-pool choice (modelmem.select_device), so the picker agrees with the rest of the Control Center.
 Nothing here starts, loads, downloads or changes a model, and nothing touches the network.
 """
-import victorcommon as tc
-import hostplan
+import modelmem
 
 FITS = "Fits"
 TIGHT = "Tight"
 WONT = "Won't fit (would spill to CPU / swap)"
 UNKNOWN = "Fit unknown"
-RAM_FRACTION = hostplan.RAM_FRACTION      # 0.75 of available system RAM is the comfortable budget
-GPU_FRACTION = hostplan.GPU_FRACTION      # 0.88 of free dedicated VRAM is the comfortable budget
+RAM_FRACTION = modelmem.RAM_FRACTION      # 0.75 of available system RAM is the comfortable budget
+GPU_FRACTION = modelmem.GPU_FRACTION      # 0.88 of free dedicated VRAM is the comfortable budget
 
 
 def label_against(total, available, fraction):
@@ -56,8 +55,8 @@ def classify(est, ram, device, backend):
 
 def model_fit(path, ctx, ram, device, backend):
     try:
-        est = tc.estimate_memory(path, ctx)
-    except (tc.GGUFError, OSError, ValueError) as e:
+        est = modelmem.estimate_memory(path, ctx)
+    except (modelmem.GGUFError, OSError, ValueError) as e:
         return {"label": UNKNOWN, "error": f"Not a readable GGUF: {e}"}
     row = classify(est, ram, device, backend)
     row.update(weights=est["weights"], kv_cache=est["kv_cache"], kv_known=est["kv_known"], overhead=est["overhead"], ctx=ctx)
