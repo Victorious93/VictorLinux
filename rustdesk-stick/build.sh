@@ -60,6 +60,7 @@ in_root systemctl disable rustdesk.service
 in_root systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
 in_root systemctl set-default graphical.target
 echo rustdesk-stick > "$root/etc/hostname"
+echo LANG=C.UTF-8 > "$root/etc/default/locale"
 printf '127.0.0.1 localhost\n127.0.1.1 rustdesk-stick\n' > "$root/etc/hosts"
 
 in_root update-initramfs -u

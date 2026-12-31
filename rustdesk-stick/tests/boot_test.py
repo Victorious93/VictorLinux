@@ -68,8 +68,11 @@ class Stick(vm_test.VM):
         return st
 
     def diagnose(self):
-        for cmd in ("journalctl -u rustdesk-stick -u rustdesk -u lightdm --no-pager | tail -80", "loginctl; ps aux | grep -i '[r]ustdesk'",
-                    "tail -40 /root/.local/share/logs/RustDesk/*/*.log /home/remote/.local/share/logs/RustDesk/*/*.log"):
+        for cmd in ("journalctl -u rustdesk-stick -u rustdesk --no-pager | tail -n 60",
+                    "loginctl; loginctl show-session 1; ps aux | grep -i '[r]ustdesk'; ls -la /tmp/RustDesk*",
+                    "for f in /root/.local/share/logs/RustDesk/*.log /root/.local/share/logs/RustDesk/*/*.log "
+                    "/home/remote/.local/share/logs/RustDesk/*.log /home/remote/.local/share/logs/RustDesk/*/*.log; "
+                    "do echo == $f; tail -n 30 $f; done"):
             print(f"--- {self.name}: {cmd}\n{self.sh(cmd, 60)[1][-6000:]}", flush=True)
 
 
@@ -170,8 +173,10 @@ def main():
         rec("the stick is read-only again after saving", mount.startswith("ro"), mount)
         saved = vm.sh("ls /run/live/medium/rustdesk-identity")[1]
         rec("the ID is saved on the stick", "RustDesk.toml" in saved and "machine-id" in saved, saved)
-        listen = vm.sh("ss -ltnH")[1]
-        rec("no SSH server is listening", ":22 " not in listen, listen)
+        code, listen = vm.sh("ss -ltnH")
+        rec("no SSH server is listening", code == 0 and ":22 " not in listen, listen)
+        rec("the screen user has no sudo rights", vm.sh("command -v sudo pgrep")[0] == 0
+            and vm.sh("runuser -u remote -- sudo -n true")[0] != 0)
         registered = False
         for _ in range(20):
             with open(hbbs_log, errors="replace") as f:

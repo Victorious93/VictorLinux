@@ -5,6 +5,10 @@ initramfs-tools
 dbus
 polkitd
 pkexec
+# RustDesk runs these itself: sudo to start its session process (the screen user gets no sudo rights), ps and pkill
+sudo
+procps
+iproute2
 ca-certificates
 python3
 python3-tk
