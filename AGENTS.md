@@ -46,6 +46,8 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- PLANNED: Pi 5 always-on hub with optional Pyra Claw wake service and on-demand PC worker. Follow H0–H5 in `docs/raspberry-pi.md`; do not duplicate the coordinator or enable remote/power services by default. First prove the base image and an isolated wake-only adapter.
+
 - Debian edition virus scan (ClamAV, on demand) is built; a real definition download and scan on a built image or PC is still open.
 - Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
 
@@ -60,6 +62,8 @@ Keep this section current: check off or remove items when they ship, and add new
 - 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
 
 ## Changelog
+
+- 2026-12-31 — Victorious: document the optional Pi 5 always-on hub topology, Pyra Claw boundary and staged hardware gates. Plan only; no runtime changes or hardware tests. Fleet Guide: handoff in PR description.
 
 - 2026-12-31 — Claude: Debian edition **virus scan with ClamAV**, on demand. New `victorclam.py`; `victor-security virus-status|virus-update|virus-scan [PATH]`; root helper gains one fixed verb, `virus-update` (runs `freshclam`, no arguments, no password); Security tab gains a Virus scan card (Update virus definitions, Scan my files, Scan a folder). Packages `clamav` and `clamav-freshclam`; the updater service and its one-shot boot updater and timer (`clamav-freshclam-once`) are disabled and masked at boot, no daemon, no on-access scanning, so the PC contacts ClamAV only when the owner presses Update. Scans run as the owner and only read (never `--remove`/`--move`). Tests: `debian-edition/tests/test_clamav.py` (23, fake ClamAV) pass here, and the whole Debian unit suite passed here (349). Not run: a real definition download or scan on a built image or hardware. Fleet Guide handbook: entry in the PR description. README: Debian edition README gains a Virus scan bullet.
 - 2026-12-31 — Victorious: **RustDesk stick** (`rustdesk-stick/`), a separate small Debian live image (FAT32 USB disk image) that boots an Intel/AMD PC into RustDesk with a permanent password from an editable settings file on the stick (or a new one shown on screen). Reuses `victorrustdeskv.py` checks. Workflow `rustdesk-stick.yml` builds it and boots it in QEMU (UEFI Secure Boot, BIOS, connect with the password, wrong password refused, same ID after restart). Not tested on a real PC or Wi-Fi. Fleet Guide handbook: entry in the PR description.
