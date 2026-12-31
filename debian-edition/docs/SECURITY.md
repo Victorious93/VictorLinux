@@ -57,6 +57,10 @@ victor-security virus-scan            # scan your home folder; or give a folder 
   given `--remove`, `--move` or `--copy`. Flagged files are listed with the name of what ClamAV matched; deciding what to
   do with them is yours. `/proc`, `/sys`, `/dev` and `/run` are skipped.
 * A scan stops after 6 hours, an update after 30 minutes. At most 500 flagged files are listed (the count is exact).
+* **Not every file is checked.** ClamAV passes over very large files (its default limit is about 100 MB). A large
+  file on its own is listed as "too large to check"; one packed inside an archive is passed over silently, so every
+  report says so. Files you cannot read are counted. `virus-scan` exits 0 only when nothing was found and nothing was
+  listed as unchecked, and 3 otherwise.
 
 How it is enforced [Certain, `debian-edition/tests/test_clamav.py`, 23 host tests with a fake ClamAV]: fixed scan
 arguments, refused paths (relative, missing, symbolic links, `/proc` and the like), parsing of clean, flagged and error
