@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""The on-screen notice: says plainly whether remote access is on, with the ID and password to use."""
+import json
+import subprocess
+import tkinter as tk
+from tkinter import messagebox
+
+STATUS = "/run/rustdesk-stick/status.json"
+BG, CYAN, MAGENTA, TEXT = "#0B0F1A", "#00E5FF", "#FF2BD6", "#E6F1FF"
+
+
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def read_status():
+    try:
+        with open(STATUS) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"state": "starting", "message": "Starting up"}
+
+
+def view(st, active, online):
+    """(headline, colour, rows, note). RustDesk's own service state wins over what setup wrote earlier."""
+    state = st.get("state")
+    if state == "on" and active:
+        password = st.get("password") or "the one in rustdesk-stick.conf"
+        rows = [("ID", st.get("id", "?")), ("Password", password), ("Server", st.get("server", "?"))]
+        note = st.get("message", "")
+        if not online:
+            note = "No network yet. Plug in a cable or join Wi-Fi. " + note
+        return "REMOTE ACCESS IS ON", MAGENTA, rows, note
+    if state == "on":
+        return "REMOTE ACCESS IS OFF", CYAN, [], "Restart the PC from the stick to turn it on again."
+    if state == "problem":
+        return "REMOTE ACCESS IS OFF", CYAN, [], "Problem: " + st.get("message", "unknown")
+    return "STARTING REMOTE ACCESS", CYAN, [], st.get("message", "")
+
+
+def main():
+    root = tk.Tk()
+    root.title("RustDesk stick")
+    root.configure(bg=BG, padx=28, pady=22)
+    head = tk.Label(root, bg=BG, font=("DejaVu Sans", 22, "bold"))
+    head.pack()
+    grid = tk.Frame(root, bg=BG)
+    grid.pack(pady=14)
+    note = tk.Label(root, bg=BG, fg=TEXT, font=("DejaVu Sans", 11), wraplength=520, justify="center")
+    note.pack(pady=(0, 14))
+    buttons = tk.Frame(root, bg=BG)
+    buttons.pack()
+    shown = [None]
+
+    def off():
+        if messagebox.askyesno("Turn off", "Turn remote access off? Anyone connected is disconnected."):
+            sh("systemctl", "stop", "rustdesk.service")
+
+    def power():
+        if messagebox.askyesno("Shut down", "Shut down this PC now?"):
+            sh("systemctl", "poweroff")
+
+    for text, command in (("Turn remote access off", off),
+                          ("Wi-Fi settings", lambda: subprocess.Popen(["nm-connection-editor"])),
+                          ("Terminal", lambda: subprocess.Popen(["xterm", "-bg", BG, "-fg", TEXT])),
+                          ("Shut down", power)):
+        tk.Button(buttons, text=text, command=command, bg=BG, fg=CYAN, activebackground=CYAN, activeforeground=BG,
+                  highlightbackground=CYAN, relief="flat", padx=10, pady=6).pack(side="left", padx=5)
+
+    def refresh():
+        current = view(read_status(), sh("systemctl", "is-active", "rustdesk.service") == "active",
+                       sh("nmcli", "-t", "-f", "STATE", "general").startswith("connected"))
+        if current != shown[0]:
+            shown[0] = current
+            headline, colour, rows, text = current
+            head.configure(text=headline, fg=colour)
+            note.configure(text=text)
+            for child in grid.winfo_children():
+                child.destroy()
+            for n, (label, value) in enumerate(rows):
+                tk.Label(grid, text=label, bg=BG, fg=CYAN, font=("DejaVu Sans", 13)).grid(row=n, column=0, sticky="e", padx=10)
+                tk.Label(grid, text=value, bg=BG, fg=TEXT, font=("DejaVu Sans Mono", 16, "bold")).grid(row=n, column=1, sticky="w")
+        root.after(2000, refresh)
+
+    root.protocol("WM_DELETE_WINDOW", root.iconify)          # closing must not hide that remote access is on
+    refresh()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

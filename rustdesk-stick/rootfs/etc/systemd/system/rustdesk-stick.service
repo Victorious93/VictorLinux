@@ -1,0 +1,12 @@
+[Unit]
+Description=Turn on RustDesk remote access from the settings file on the stick
+After=local-fs.target NetworkManager.service display-manager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/rustdesk-stick/stick.py
+TimeoutStartSec=300
+
+[Install]
+WantedBy=graphical.target

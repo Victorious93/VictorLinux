@@ -1,0 +1,6 @@
+# Keep the screen and the PC awake while remote access is on.
+xset s off -dpms &
+xsetroot -solid '#0B0F1A' &
+tint2 &
+nm-applet &
+rustdesk-stick-screen &
