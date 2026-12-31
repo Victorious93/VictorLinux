@@ -103,6 +103,12 @@ def smoke(iso, out):
         rec("sshd off and nothing listening on a non-loopback address",
             bool(lines) and lines[0].strip() != "active" and not re.search(r"(0\.0\.0\.0|\*|\[::\]):\d+", "\n".join(lines[1:])), o)
         rc, o = vm.sh("pgrep -a llama-server || echo no-llama-running"); rec("no AI service started at boot", "no-llama-running" in o, o)
+        rc, o = vm.sh("if [ -x /usr/bin/rustdesk ]; then runuser -u victor -- victor-rustdeskv server on lan 2>&1; "
+                      "systemctl is-active victor-rustdeskv-hbbs victor-rustdeskv-hbbr; ps -o user= -C hbbs,hbbr; "
+                      "nft list set inet victor rdsrv_src; runuser -u victor -- victor-rustdeskv server off; "
+                      "systemctl is-active victor-rustdeskv-hbbs; else echo NO_RUSTDESKV; fi", 240)
+        rec("RustDeskV private server starts unprivileged, opens one private network, and stops",
+            "NO_RUSTDESKV" in o or ("RustDeskV server: ON" in o and "elements" in o and "\nroot" not in o and o.strip().endswith("inactive")), o[-700:])
         vm.screenshot(f"{out}/smoke-boot.png")
         rec(f"screen is not blank ({getattr(vm, 'last_colors', 0)} colours; inspect smoke-boot.png)", getattr(vm, "last_colors", 0) > 1, "")
     except Exception as e:

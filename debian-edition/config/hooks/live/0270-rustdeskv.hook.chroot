@@ -18,7 +18,9 @@ remove_wiring() {
   rm -f /usr/local/bin/victor-rustdeskv /usr/local/lib/victorlinux/victor-rustdeskv-priv /usr/local/lib/victorlinux/victorrustdeskv.py \
         /usr/share/applications/victor-rustdeskv.desktop /usr/share/applications/victor-rustdeskv-setup.desktop \
         /etc/systemd/system/victor-rustdeskv.service /etc/systemd/system/victor-rustdeskv-restore.service \
-        /etc/victorlinux/rustdeskv-relay.conf
+        /etc/victorlinux/rustdeskv-relay.conf \
+        /usr/local/lib/victorlinux/victorrdserver.py /etc/systemd/system/victor-rustdeskv-hbbs.service \
+        /etc/systemd/system/victor-rustdeskv-hbbr.service
   if [ -f /etc/sudoers.d/victor-priv ]; then
     sed -i '/victor-rustdeskv-priv/d; /^# RustDeskV host:/d' /etc/sudoers.d/victor-priv
   fi
@@ -31,10 +33,12 @@ if [ "${RUSTDESKV:-1}" = "0" ]; then
 fi
 
 : "${RUSTDESKV_REPO:?}" "${RUSTDESKV_VERSION:?}" "${RUSTDESKV_DEB_SHA256:?}"
+: "${RUSTDESKV_SERVER_REPO:?}" "${RUSTDESKV_SERVER_VERSION:?}" "${RUSTDESKV_SERVER_SHA256:?}"
 export DEBIAN_FRONTEND=noninteractive
 deb="/tmp/rustdeskv.deb"
 shim="/usr/local/sbin/systemctl"
-cleanup() { rm -f "$deb" "$shim"; }
+srv="/tmp/rustdeskv-server.zip"
+cleanup() { rm -f "$deb" "$shim" "$srv"; }
 trap cleanup EXIT
 
 url="$RUSTDESKV_REPO/releases/download/$RUSTDESKV_VERSION/rustdesk-$RUSTDESKV_VERSION-x86_64.deb"
@@ -56,6 +60,20 @@ rm -f "$shim"
 [ -x /usr/bin/rustdesk ] || { log "install failed: /usr/bin/rustdesk missing"; exit 1; }
 rm -f /usr/lib/systemd/system/rustdesk.service /etc/systemd/system/rustdesk.service
 systemctl enable victor-rustdeskv-restore.service victor-rustdeskv.service
+# The private server binaries. Its two units stay disabled until the owner runs `victor-rustdeskv server on`.
+srv_url="$RUSTDESKV_SERVER_REPO/releases/download/$RUSTDESKV_SERVER_VERSION/rustdesk-server-linux-amd64.zip"
+curl -fsSL --proto '=https' --tlsv1.2 -o "$srv" "$srv_url" || { log "download failed ($srv_url)"; exit 1; }
+got="$(sha256sum "$srv" | cut -d' ' -f1)"
+if [ "$got" != "$RUSTDESKV_SERVER_SHA256" ]; then
+  log "server checksum mismatch: got $got, pinned $RUSTDESKV_SERVER_SHA256. Refusing to install."
+  exit 1
+fi
+install -d -m 755 /usr/lib/victorlinux/rustdesk-server
+for b in hbbs hbbr rustdesk-utils; do
+  python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read("amd64/" + sys.argv[2]))' \
+    "$srv" "$b" > "/usr/lib/victorlinux/rustdesk-server/$b"
+  chmod 755 "/usr/lib/victorlinux/rustdesk-server/$b"
+done
 # per-device ID and keys must not exist in the image
 rm -rf /root/.config/rustdesk
 log "installed $(dpkg-query -W -f='${Version}' rustdesk 2>/dev/null)"

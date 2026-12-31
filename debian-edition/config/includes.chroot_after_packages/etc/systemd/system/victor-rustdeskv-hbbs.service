@@ -1,0 +1,54 @@
+[Unit]
+Description=RustDeskV private ID server (off until the owner runs: victor-rustdeskv server on)
+Documentation=https://github.com/Victorious93/VictorLinux/blob/main/docs/rustdeskv.md
+After=network-online.target nftables.service
+Wants=network-online.target victor-rustdeskv-hbbr.service
+# Without the firewall there is no server; restarting the firewall (which empties its rules) restarts this too.
+Requires=nftables.service
+PartOf=nftables.service
+ConditionPathExists=/var/lib/victorlinux/rustdeskv/server-on
+ConditionPathExists=/usr/lib/victorlinux/rustdesk-server/hbbs
+
+[Service]
+Type=simple
+StateDirectory=victor-rdsrv-hbbs
+WorkingDirectory=%S/victor-rdsrv-hbbs
+ExecStartPre=+/usr/local/lib/victorlinux/victor-rustdeskv-priv server-fw-open
+ExecStart=/usr/lib/victorlinux/rustdesk-server/hbbs -k _
+ExecStopPost=-+/usr/local/lib/victorlinux/victor-rustdeskv-priv server-fw-close
+DynamicUser=yes
+# Private networks only, both directions: no public address can reach the server and it cannot contact one (so the
+# upstream daily update check goes nowhere). This holds even if the nftables rules are changed.
+IPAddressDeny=any
+IPAddressAllow=localhost link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+LimitNOFILE=65536
+LoadCredential=id_ed25519:/var/lib/victorlinux/rustdeskv/server/id_ed25519
+LoadCredential=id_ed25519.pub:/var/lib/victorlinux/rustdeskv/server/id_ed25519.pub
+ExecStartPre=/bin/ln -sfn %d/id_ed25519 id_ed25519
+ExecStartPre=/bin/ln -sfn %d/id_ed25519.pub id_ed25519.pub
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
