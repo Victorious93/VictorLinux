@@ -19,7 +19,9 @@ import victorrustdeskv as rv  # noqa: E402
 SHARED = ["usr/local/lib/victorlinux/victorrustdeskv.py", "usr/local/lib/victorlinux/victor-rustdeskv-priv",
           "usr/local/bin/victor-rustdeskv", "etc/systemd/system/victor-rustdeskv.service",
           "etc/systemd/system/victor-rustdeskv-restore.service", "etc/victorlinux/rustdeskv-relay.conf",
-          "usr/share/applications/victor-rustdeskv.desktop", "usr/share/applications/victor-rustdeskv-setup.desktop"]
+          "usr/share/applications/victor-rustdeskv.desktop", "usr/share/applications/victor-rustdeskv-setup.desktop",
+          "usr/local/lib/victorlinux/victorrdserver.py", "usr/local/lib/victorlinux/qrsvg.py",
+          "etc/systemd/system/victor-rustdeskv-hbbs.service", "etc/systemd/system/victor-rustdeskv-hbbr.service"]
 
 
 def load_priv():

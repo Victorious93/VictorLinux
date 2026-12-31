@@ -5,7 +5,7 @@ the Arch **headless** and **gui** images and in the Debian edition (which is GUI
 removable package: the image builds with or without it, and nothing else in VictorLinux depends on it.
 
 Labels: **[Certain]** = in the code and covered by tests; **[Likely]** = reasoned from RustDesk's source, not run;
-**[Guessing]** = not confirmed. No image with this change has been built or booted yet.
+**[Guessing]** = not confirmed. Image and boot checks run in CI; no physical PC has been tried.
 
 ## What you get
 
@@ -45,9 +45,58 @@ Persistence follows the rest of VictorLinux: on persistent storage the RustDeskV
 `security/rustdeskv/` (Arch) or `secrets/rustdeskv/` on VICTORDATA (Debian) and bind-mounted over `/root/.config/rustdesk`; in a
 temporary session it lives in RAM and you run `setup` again after power-off. The image contains no ID, key or password.
 
-No inbound port is opened: RustDesk connects out to a rendezvous/relay server. The nftables policy is left unchanged (no RustDesk port is added). Direct IP access stays at RustDesk's default (off) [Likely].
+The host opens no inbound port (the private server below is separate): RustDesk connects out to a rendezvous/relay server. The nftables policy is left unchanged (no RustDesk port is added). Direct IP access stays at RustDesk's default (off) [Likely].
 
-## Servers: self-hosted configuration required
+## Your own private server on this PC
+
+VictorLinux can run the RustDesk ID server (`hbbs`) and relay (`hbbr`) itself. It is **off until you turn it on**.
+
+```sh
+victor-rustdeskv server on        # only your Victorious Mesh (Tailscale/Headscale) devices can reach it
+victor-rustdeskv server on lan    # only devices on your home network can reach it
+victor-rustdeskv server info      # ID server, relay, public key, and a QR code for your phone
+victor-rustdeskv server off       # stop it; the key is kept, so devices stay configured
+victor-rustdeskv server reset     # stop it and delete the key
+victor-rustdeskv setup            # then: let your other devices control THIS PC (your own password)
+```
+
+On each other device: RustDesk > Settings > Network > ID/Relay server. Enter the ID server, relay server and key that
+`server info` shows, and leave the API server empty. Every device needs the same key.
+
+What keeps it private and secure:
+
+* **No public access.** Neither mode opens anything to the internet, and VictorLinux never touches your router. Do not
+  port-forward 21115-21117.
+* **Firewall** [Certain, tested in network namespaces]: TCP 21115-21117 and UDP 21116 open only for one interface and one
+  private network (your home subnet, or the mesh range), and close when the server stops. The web-client ports 21118/21119
+  stay closed. In `lan` mode the rule names the subnet you were on; on a network with a different subnet nothing is open.
+* **Second lock** [Likely, set in the unit files]: both services have `IPAddressDeny=any` plus private ranges, so they cannot
+  be reached from, or contact, a public address. This also stops the upstream server's daily update check.
+* **Key required** [Certain, tested]: a client without this server's key is refused by both the ID server and the relay.
+  The key is not a password: each PC still asks for its own RustDesk password.
+* **Unprivileged**: both run as throwaway system users with no capabilities and a read-only system.
+* Anyone who can reach the server can still register an ID on it. Keep it on a network you trust; `mesh` is the tighter choice.
+
+`server on` also points this PC's own RustDeskV host at the server, by writing `/etc/victorlinux/rustdeskv-relay.conf`
+(left alone if you had configured another server there). `server off` puts the previous file back.
+
+After a reboot: an installed system starts the server again. A live USB does not; run `server on` again. Its key is kept
+on VICTORDATA when you have one, so your devices need no change. The data drive is never allowed to turn the server on by
+itself (it is untrusted storage). The key sits in a root-only folder on that drive (`rustdeskv-server/` on the Debian edition).
+Someone who can edit the drive on another computer could swap it; `server reset` makes a fresh one. A home-network address can change: if `server info` warns about it, run `server on lan`
+again, or reserve the address on your router.
+
+**Which machine should run it?** A server is only useful while it is on. A PC that sleeps, or a live USB, is fine for a
+session; for reach at any time use an always-on box (such as a Raspberry Pi running the
+[RustDeskV server kit](https://github.com/Victorious93/rustdeskV/tree/master/deploy/private-server)).
+
+The server is the unmodified upstream [rustdesk-server](https://github.com/rustdesk/rustdesk-server) 1.1.16 release
+(AGPL-3.0), checked against a pinned SHA-256 at build time. `--no-rustdeskv` leaves it out too. In-place package updates
+do not add it to an older image; build a new one.
+
+**Not tested yet:** real devices connecting through it, the phone QR scan, and a physical PC.
+
+## Using a server you run elsewhere
 
 The unattended host now refuses to start without explicit rendezvous and relay endpoints and a valid server public key. The shipped configuration is intentionally empty. Deploy the [RustDeskV private server kit](https://github.com/Victorious93/rustdeskV/tree/master/deploy/private-server) and run its `python3 serverctl.py client-config`. As root, edit `/etc/victorlinux/rustdeskv-relay.conf`: map `id_server` to `rendezvous_server`, copy `relay_server` and `key`, and leave `api_server` empty unless required. Run `victor-rustdeskv relay` to validate, then run setup. Explicit rustdesk.com endpoints are rejected. Existing configured hosts must have valid settings before their next restart; disabling the host remains available.
 

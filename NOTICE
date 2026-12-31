@@ -10,6 +10,8 @@ Third-party components keep their own licenses:
   scrcpy (Apache-2.0, Genymobile/scrcpy),
   RustDeskV, built into the images (AGPL-3.0, rustdesk/rustdesk; Victorious93/rustdeskV is Victorious's fork of it). The shipped binary is the
   pinned upstream release named in .ci/options.ini / debian-edition/versions.env; its source is at github.com/rustdesk/rustdesk.
+  The private server it can run (hbbs, hbbr, rustdesk-utils: rustdesk/rustdesk-server, AGPL-3.0) is the unmodified upstream
+  release pinned in the same files; its source is at github.com/rustdesk/rustdesk-server.
 
 The RustDesk stick (rustdesk-stick/) is a separate image. It contains the unmodified upstream RustDesk (AGPL-3.0) release named in
 rustdesk-stick/versions.env, source at github.com/rustdesk/rustdesk, and Debian packages under their own licenses.
