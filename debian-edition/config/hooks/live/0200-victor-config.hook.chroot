@@ -44,6 +44,9 @@ systemctl disable bluetooth.service 2>/dev/null || true
 systemctl disable victor-input.service 2>/dev/null || true
 # Victorious Mesh is off by default (the tailscale package enables tailscaled on install; undo that).
 systemctl disable tailscaled.service 2>/dev/null || true
+# ClamAV definition updates run only when the owner asks (victor-security virus-update); the package enables a daemon.
+systemctl disable clamav-freshclam.service 2>/dev/null || true
+systemctl mask clamav-freshclam.service 2>/dev/null || true
 systemctl mask apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer fstrim.timer 2>/dev/null || true
 # Optional remote storage ships nfs-common, which pulls in rpcbind (listens on 0.0.0.0:111 and [::]:111).
 # Nothing may listen on a non-loopback address at boot, so rpcbind stays masked. NFSv4 mounts need no rpcbind; an NFSv3-only server may not mount.

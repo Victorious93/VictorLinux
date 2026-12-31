@@ -36,3 +36,30 @@ lasts until power-off; on an installed PC it stays.
 Not yet tested [Likely]: games, local AI and containers with AppArmor on in a running desktop, and the Wi-Fi address on
 real Wi-Fi hardware. CI only builds and boots the image in a VM. The firewall (nftables, inbound blocked) is unchanged
 and not a switch here.
+
+# Virus scan (ClamAV, on demand)
+
+Control Center → **Security** tab → **Virus scan (ClamAV)** card, or a terminal:
+
+```sh
+victor-security virus-status          # engine version and virus definition date
+victor-security virus-update          # download new definitions from ClamAV's servers (about 300 MB the first time)
+victor-security virus-scan            # scan your home folder; or give a folder or file: victor-security virus-scan /media/usb
+```
+
+* **Nothing runs by itself.** The `clamav-freshclam` updater ships disabled and masked (hook `0200`), there is no
+  `clamav-daemon` and no on-access scanning. The PC contacts ClamAV's update servers only when you press
+  **Update virus definitions** (`victor-security-priv virus-update`, a fixed verb with no arguments that runs
+  `freshclam`; it needs no password because it only adds protection). On a temporary session the definitions last
+  until power-off.
+* **A scan only reads.** `clamscan` runs as you (never as root), so it reads only what you can read, and it is never
+  given `--remove`, `--move` or `--copy`. Flagged files are listed with the name of what ClamAV matched; deciding what to
+  do with them is yours. `/proc`, `/sys`, `/dev` and `/run` are skipped.
+* A scan stops after 6 hours, an update after 30 minutes. At most 500 flagged files are listed (the count is exact).
+
+How it is enforced [Certain, `debian-edition/tests/test_clamav.py`, 23 host tests with a fake ClamAV]: fixed scan
+arguments, refused paths (relative, missing, symbolic links, `/proc` and the like), parsing of clean, flagged and error
+output, the root helper accepting only `virus-update`, the packages present without the daemon, and the updater off at
+boot. Not yet tested [Likely]: a real `freshclam` download and a real scan on a built image or real hardware. CI builds
+and boots the image but does not run ClamAV.
+

@@ -42,6 +42,10 @@ apparmor-utils
 # Debian security fixes on an INSTALLED PC (victor-security on|off auto-updates). Never runs in a live session:
 # hook 0200 masks the apt timers there.
 unattended-upgrades
+# Virus scan on demand (victor-security virus-scan, Security tab). freshclam ships disabled (hook 0200): definitions
+# download only when the owner presses Update virus definitions. No clamav-daemon, no on-access scanning.
+clamav
+clamav-freshclam
 openssh-server
 udisks2
 parted
