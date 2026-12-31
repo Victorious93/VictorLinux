@@ -11,5 +11,8 @@ Third-party components keep their own licenses:
   RustDeskV, built into the images (AGPL-3.0, rustdesk/rustdesk; Victorious93/rustdeskV is Victorious's fork of it). The shipped binary is the
   pinned upstream release named in .ci/options.ini / debian-edition/versions.env; its source is at github.com/rustdesk/rustdesk.
 
+The RustDesk stick (rustdesk-stick/) is a separate image. It contains the unmodified upstream RustDesk (AGPL-3.0) release named in
+rustdesk-stick/versions.env, source at github.com/rustdesk/rustdesk, and Debian packages under their own licenses.
+
 Optional development/evaluation dependency (not bundled, not installed by default):
   agent-learning-kit 0.3.9 (Apache-2.0), used only by `fleet/agent_eval/harness.py --kit`; see fleet/agent_eval/requirements-eval.txt.

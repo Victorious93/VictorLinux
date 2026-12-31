@@ -169,6 +169,7 @@ FAT32 refuses single files of 4 GiB or more *before* a copy starts. Details, beh
 | **Phone as read-only boot medium** (rooted Android, USB gadget) | Unchanged. Persistence comes from a **separate** writable drive; any ext4/btrfs/xfs volume can be the state drive |
 | **External drive not reported as USB** (`make-usb.sh --allow-non-usb-external`) | Opt-in plus a second confirmation `--confirm-external 'EXTERNAL SERIAL'`; system, boot and mounted disks stay refused ([details](docs/usb.md#external-drives-that-do-not-report-usb-transport)) |
 | Ventoy (`--layout ventoy`) | Optional. An earlier UEFI boot failure with this ISO is **unresolved** |
+| **[RustDesk stick](rustdesk-stick/README.md)** (separate small image, not VictorLinux itself) | Boots a PC into its own Linux with RustDesk remote access on. CI boots it in QEMU (UEFI Secure Boot and BIOS); **not** tried on a real PC |
 | Flash's no-root HTTP/EFI path | Ubuntu/casper only; **not supported** for VictorLinux |
 
 Phone gadget mode (phone is the USB *device*) and OTG (phone is the USB *host*) cannot both use one port. Keep the phone connected until the PC has shut down.
