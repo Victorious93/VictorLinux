@@ -281,20 +281,21 @@ def test_serve_end_to_end_records_what_the_phone_sent(tmp_path):
     """Real process: `victor-mic serve` + a TLS client that pins the printed SPKI, as the Android apps do."""
     import hashlib, subprocess, sys, time, wave, math
     wavp = tmp_path / "rx.wav"
-    port = 47900 + os.getpid() % 90
     root = os.path.join(os.path.dirname(__file__), "..")
     env = dict(os.environ, VICTORFLEET_LIB=os.path.join(root, "fleet"), XDG_CONFIG_HOME=str(tmp_path))
-    p = subprocess.Popen([sys.executable, os.path.join(root, "airootfs/usr/local/bin/victor-mic"), "serve", "--port", str(port),
+    p = subprocess.Popen([sys.executable, os.path.join(root, "airootfs/usr/local/bin/victor-mic"), "serve", "--port", "0",
                           "--pc-id", "desk", "--offer", "Nord:dev1:keyboard", "--record", str(wavp), "--seconds", "8"],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     offer = p.stdout.readline().strip().split(";")
     assert offer[0] == "vmic1" and offer[5] == "desk"
-    for _ in range(100):                      # wait until the server really listens (a fixed sleep flaked on slow CI runners)
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    # The server picks a free port and prints it once it listens. A port chosen here could already be in use
+    # (47900-47990 is inside Linux's ephemeral range), and then the server died and the connect was refused.
+    for line in p.stderr:
+        if line.startswith("listening "):
             break
-        except OSError:
-            time.sleep(0.1)
+    else:
+        raise AssertionError("victor-mic serve exited before listening")
+    port = int(line.split()[1].rsplit(":", 1)[1])
     ses = vm.PhoneSession(offer[3], offer[6], "Nord", offer[7], offer[5], bytes.fromhex(offer[4]))
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
     s = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=5))
