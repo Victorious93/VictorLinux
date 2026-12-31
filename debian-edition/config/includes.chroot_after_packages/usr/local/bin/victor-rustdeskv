@@ -10,6 +10,13 @@
   victor-rustdeskv autostart on|off    GUI builds: open the RustDeskV window at login
   victor-rustdeskv open                GUI builds: open the RustDeskV window
 
+Your own private server on this PC (off until you turn it on; never reachable from the public internet):
+  victor-rustdeskv server on           serve your Victorious Mesh (Tailscale/Headscale) devices only
+  victor-rustdeskv server on lan       serve the devices on your home network only
+  victor-rustdeskv server info         address, public key and a QR code for your phone
+  victor-rustdeskv server off          stop it (the server key is kept, clients stay configured)
+  victor-rustdeskv server reset        stop it and delete the server key
+
 Until `setup` has succeeded the host does not run, so there is nothing to connect to and no default password exists.
 """
 import getpass
@@ -21,6 +28,7 @@ import sys
 sys.path.insert(0, "/usr/local/lib/victorlinux")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "victorlinux"))
 import victorrustdeskv as rv  # noqa: E402
+import victorrdserver as rdserver  # noqa: E402
 
 PRIV = os.environ.get("VICTOR_RUSTDESKV_PRIV", "/usr/local/lib/victorlinux/victor-rustdeskv-priv")
 
@@ -94,6 +102,77 @@ def cmd_relay():
     return 0
 
 
+def print_qr(text):
+    """QR code in the terminal, dark modules on cyan (scanners need the dark-on-light contrast)."""
+    try:
+        import qrsvg
+        m = qrsvg.matrix(text)
+    except (ImportError, ValueError):
+        return
+    size = len(m) + 8                                   # 4-module quiet zone
+    grid = [[0] * size for _ in range(size)]
+    for r, row in enumerate(m):
+        for c, v in enumerate(row):
+            grid[r + 4][c + 4] = 1 if v else 0
+    dark, light = "11;15;26", "0;229;255"
+    for r in range(0, size, 2):
+        line = ""
+        for c in range(size):
+            top = grid[r][c]
+            bottom = grid[r + 1][c] if r + 1 < size else 0
+            line += f"\x1b[38;2;{dark if top else light};48;2;{dark if bottom else light}m\u2580"
+        print(line + "\x1b[0m")
+
+
+def show_server(s):
+    if not s["installed"]:
+        print("RustDeskV server: not in this image (it was built with RustDeskV turned off).")
+        return 0
+    running = s["hbbs"] == "active" and s["hbbr"] == "active"
+    print("RustDeskV server:", "ON" if running else "OFF" if not s["on"] else "NOT RUNNING (turned on, but stopped)")
+    if s["error"]:
+        print("  problem:", s["error"])
+    if not s.get("addr"):
+        print("  turn it on with: victor-rustdeskv server on   (mesh)   or   server on lan   (home network)")
+        return 0
+    who = "your Victorious Mesh devices" if s["scope"] == "mesh" else f"devices on {s['subnet']}"
+    print(f"  reachable by: {who} (interface {s['iface']}); nothing on the public internet")
+    print(f"  ID server:    {s['addr']}:21116")
+    print(f"  Relay server: {s['addr']}:21117")
+    print(f"  Key:          {s['key']}")
+    if s.get("address_now") and s["address_now"] != s["addr"]:
+        print(f"  WARNING: this PC's address is now {s['address_now']}. Run 'server on {s['scope']}' again and "
+              "update your devices (or reserve the address on your router).")
+    print("  server key:", "kept on your data drive" if s["persistent"]
+          else "not on a data drive: on a live USB it is lost at power-off")
+    print("  after a reboot: an installed system starts the server again; a live USB needs 'server on' again")
+    if running:
+        print("\nOn each other device: RustDesk > Settings > Network > ID/Relay server, leave API server empty.")
+        print("Phone: scan this code in RustDesk.\n")
+        print_qr(rdserver.client_config(s["addr"], s["key"]))
+    if s["uses_here"]:
+        print("\nThis PC uses this server. To let your devices control it: victor-rustdeskv setup")
+    else:
+        print("\nThis PC still uses the server in rustdeskv-relay.conf, which you set up yourself.")
+    return 0
+
+
+def cmd_server(args):
+    if args in ([], ["info"]):
+        r = priv("server-info")
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr)
+            return r.returncode
+        return show_server(json.loads(r.stdout))
+    if args in (["on"], ["on", "mesh"], ["on", "lan"]):
+        rc = say_priv("server-lan" if args[-1] == "lan" else "server-mesh")
+        return rc or cmd_server([])
+    if args in (["off"], ["reset"]):
+        return say_priv("server-" + args[0])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
 def cmd_autostart(args):
     path = rv.autostart_desktop(os.path.expanduser("~"))
     if args == ["on"]:
@@ -120,6 +199,8 @@ def main(argv):
         return cmd_status()
     if c == "setup":
         return cmd_setup(rest)
+    if c == "server":
+        return cmd_server(rest)
     if c in ("disable", "reset") and not rest:
         return say_priv(c)
     if c == "relay" and not rest:

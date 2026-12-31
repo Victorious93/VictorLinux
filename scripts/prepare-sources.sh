@@ -64,6 +64,14 @@ if [ "${VICTOR_RUSTDESKV:-1}" != "0" ]; then
   [ "$pin_rd" = "$got_rd" ] || { rm -rf "$dest/rustdeskv"; echo "ERROR: RustDeskV package $got_rd does not match the pin in .ci/options.ini ($pin_rd)" >&2; exit 1; }
   echo "$got_rd" > "$dest/rustdeskv/rustdeskv.sha256"
   echo "RustDeskV $rd_ver $got_rd"
+  # The private server (rustdesk-server OSS), same toggle and the same rule: pinned, or the build stops.
+  rs_ver=$(opt rustdeskv server_version)
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$dest/rustdeskv/server.zip" \
+    "$(opt rustdeskv server_repository)/releases/download/$rs_ver/$(opt rustdeskv server_file)"
+  pin_rs=$(opt checksums rustdeskv_server)
+  got_rs=$(sha256sum "$dest/rustdeskv/server.zip" | awk '{print $1}')
+  [ "$pin_rs" = "$got_rs" ] || { rm -rf "$dest/rustdeskv"; echo "ERROR: RustDeskV server $got_rs does not match the pin in .ci/options.ini ($pin_rs)" >&2; exit 1; }
+  echo "RustDeskV server $rs_ver $got_rs"
 else
   echo "RustDeskV skipped (VICTOR_RUSTDESKV=0)"
 fi
