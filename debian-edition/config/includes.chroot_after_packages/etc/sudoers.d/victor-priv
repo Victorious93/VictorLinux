@@ -7,6 +7,6 @@ victor ALL=(root) NOPASSWD: /usr/local/lib/victorlinux/victor-vpn-priv
 victor ALL=(root) NOPASSWD: /usr/local/lib/victorlinux/victor-mesh-priv
 # RustDeskV host: fixed verbs only (setup/disable/reset/status); the password is read from stdin.
 victor ALL=(root) NOPASSWD: /usr/local/lib/victorlinux/victor-rustdeskv-priv
-# Security switches: fixed verbs only (set kernel|wifi-mac|apparmor|auto-updates on|off); turning one off checks the owner password.
+# Security switches: fixed verbs only (set kernel|wifi-mac|apparmor|auto-updates on|off, virus-update); turning one off checks the owner password.
 victor ALL=(root) NOPASSWD: /usr/local/lib/victorlinux/victor-security-priv
 Defaults:victor !requiretty

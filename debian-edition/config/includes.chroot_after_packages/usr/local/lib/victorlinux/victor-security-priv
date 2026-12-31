@@ -2,6 +2,7 @@
 """victor-security-priv: the root half of the security switches (run via `sudo -n`). Fixed verbs only.
 
   set kernel|wifi-mac|apparmor|auto-updates on|off
+  virus-update            download new ClamAV virus definitions (freshclam, no arguments, no password: it only adds protection)
 
 Turning a protection OFF reads the owner's current password from stdin (one line) when the owner has one, so a program
 running as the owner cannot quietly weaken the PC. Turning one ON needs nothing. It never runs a caller-supplied command.
@@ -12,6 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import victorsecurity as vs  # noqa: E402
+import victorclam as vc  # noqa: E402
 
 ROOT = "/"
 
@@ -24,8 +26,15 @@ def die(msg, code=2):
 def main(argv):
     if os.geteuid() != 0:
         die("victor-security-priv must run as root (use victor-security).")
+    if argv == ["virus-update"]:
+        try:
+            msg = vc.update_definitions()
+        except vc.ClamError as e:
+            die(str(e))
+        print(json.dumps({"ok": True, "message": msg}))
+        return
     if len(argv) != 3 or argv[0] != "set" or argv[1] not in vs.FEATURES or argv[2] not in ("on", "off"):
-        die(f"usage: victor-security-priv set {{{'|'.join(vs.FEATURES)}}} on|off")
+        die(f"usage: victor-security-priv set {{{'|'.join(vs.FEATURES)}}} on|off | virus-update")
     feature, on = argv[1], argv[2] == "on"
     if not on:
         h = vs.owner_hash(ROOT)

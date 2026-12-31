@@ -1,11 +1,12 @@
 """Security tab (Tk): VictorLinux's security switches through `victor-security`.
 
 Every switch is on by default. Turning one off asks for the owner password (when one is set); turning one on does not.
+The Virus scan card runs ClamAV on demand: it updates definitions only when pressed and never deletes or moves a file.
 """
 import json
 import subprocess
 import tkinter as tk
-from tkinter import simpledialog, ttk
+from tkinter import filedialog, simpledialog, ttk
 
 CLI = "/usr/local/bin/victor-security"
 
@@ -72,4 +73,41 @@ def build(app):
     bar = ttk.Frame(f)
     bar.pack(fill="x")
     ttk.Button(bar, text="Refresh", command=refresh).pack(side="left", padx=2)
+
+    virus = ttk.Frame(f, style="Card.TFrame", padding=(12, 8))
+    virus.pack(fill="x", pady=(10, 4))
+    ttk.Label(virus, text="VIRUS SCAN (CLAMAV)", style="TileKey.TLabel").grid(row=0, column=0, columnspan=4, sticky="w")
+    vdetail = ttk.Label(virus, text="Reading ClamAV...", style="TileSub.TLabel", wraplength=600)
+    vdetail.grid(row=1, column=0, columnspan=4, sticky="w")
+    ttk.Label(virus, wraplength=600, text="Scans only when you press a button, as you, and only reads files: nothing is "
+              "deleted or moved. Updating definitions downloads them from ClamAV's servers.").grid(
+        row=2, column=0, columnspan=4, sticky="w")
+
+    def vstatus():
+        app.bg(lambda: call("virus-status"), lambda st: vdetail.config(text=st.get("detail", "")),
+               "reading ClamAV...")
+
+    def vupdate():
+        def done(r):
+            app.out(out, r.get("message", "") if isinstance(r, dict) else str(r))
+            app.after(300, vstatus)
+        app.bg(lambda: call("virus-update", timeout=32 * 60), done, "downloading virus definitions...")
+
+    def vscan(path=None):
+        args = ("virus-scan",) + ((path,) if path else ())
+        app.bg(lambda: call(*args, timeout=6 * 3600 + 60),
+               lambda r: app.out(out, r.get("message", "") if isinstance(r, dict) else str(r)),
+               "scanning (this can take a while)...")
+
+    def vscan_folder():
+        path = filedialog.askdirectory(parent=app, title="Folder to scan", mustexist=True)
+        if path:
+            vscan(path)
+
+    ttk.Button(virus, text="Update virus definitions", command=vupdate).grid(row=3, column=0, sticky="w", pady=(6, 0))
+    ttk.Button(virus, text="Scan my files", style="Accent.TButton", command=vscan).grid(row=3, column=1, padx=6, pady=(6, 0))
+    ttk.Button(virus, text="Scan a folder...", command=vscan_folder).grid(row=3, column=2, pady=(6, 0))
+    virus.columnconfigure(3, weight=1)
+
     app.after(900, refresh)
+    app.after(1200, vstatus)
