@@ -95,8 +95,10 @@ def describe(card):
     return f"{card['model'] or 'SD card'}, {gb:.0f} GB ({card['path']})"
 
 
-def flash_command(flash, device=None, finish=False):
+def flash_command(flash, device=None, finish=False, rustdesk_zero=False):
     cmd = [flash, "--pi-server"]
+    if rustdesk_zero:                       # preselect the RustDesk server on a Pi Zero (32-bit)
+        cmd += ["--rustdesk", "--pi-zero"]
     if device:
         cmd += ["--device", device]
     if finish:
@@ -104,12 +106,12 @@ def flash_command(flash, device=None, finish=False):
     return cmd
 
 
-def launch(device=None, popen=subprocess.Popen, flash=None, finish=False):
+def launch(device=None, popen=subprocess.Popen, flash=None, finish=False, rustdesk_zero=False):
     """Open Victorious Flash in Pi server mode (on its Finish step with finish=True). False when Flash is not installed."""
     flash = flash or find_flash()
     if not flash:
         return False
-    popen(flash_command(flash, device, finish), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    popen(flash_command(flash, device, finish, rustdesk_zero), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
           stderr=subprocess.DEVNULL, start_new_session=True)
     return True
 
