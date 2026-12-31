@@ -437,6 +437,9 @@ def installed_boot(work, firmware, disk, password, name, verify_flag):
         rec(f"{name}: the installed disk boots to a serial login and victor can sign in", True, f"{t:.0f}s")
         rc, o = guest.sh("grep -c 'boot=live' /proc/cmdline || true; findmnt -n -o SOURCE,FSTYPE /")
         rec(f"{name}: root is the installed disk, not the live image", "/dev/vda" in o and "squashfs" not in o, o)
+        rc, o = guest.sh("command -v victor vl; victor --version")
+        rec(f"{name}: VictorCLI is installed and `victor --version` runs",
+            rc == 0 and "/usr/local/bin/victor" in o and re.search(r"(?m)^victor \d+\.\d+\.\d+\s*$", o) is not None, o[-300:])
         rc, o = guest.sh(f"/usr/local/lib/victorlinux/victor-installed-verify {verify_flag}", 120)
         result = verify_json(o)
         (work.parent / f"{name}-verify.json").write_text(json.dumps(result if result is not None else {"raw": o[-2000:]}, indent=1))
