@@ -452,6 +452,11 @@ def smoke(iso, out):
         rc, o = vm.sh("pgrep -a llama-server || echo no-llama-running"); rec("no AI service started at boot", "no-llama-running" in o, o)
         rc, o = vm.sh("cat /run/victor/storage.json"); rec("storage auto-mounted VICTORDATA", '"state": "mounted-rw"' in o, o[:300])
         rc, o = ctl(vm, "model fit"); rec("model memory labels run from the image's shared modules", rc == 0 and '"backend"' in o, o[-400:])
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clam_probe.py")) as f:
+            probe = f.read()
+        vm.sh(f"cat > /tmp/clam_probe.py <<'CLAMEOF'\n{probe}CLAMEOF\nchmod 0644 /tmp/clam_probe.py")
+        rc, o = vm.sh("runuser -u victor -- python3 -I -B /tmp/clam_probe.py", 700)
+        rec("virus scan reads the image's ClamAV correctly", "CLAMPROBE-OK" in o, o[-900:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("no established external connections", "no-external-connections" in o, o)
         vm.screenshot(f"{out}/smoke-boot.png")
     except Exception as e:
