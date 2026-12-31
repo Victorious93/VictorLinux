@@ -46,6 +46,7 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- Debian edition virus scan (ClamAV, on demand) is built; a real definition download and scan on a built image or PC is still open.
 - Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
 
 ### Status (from the former Claude guide)
@@ -60,6 +61,7 @@ Keep this section current: check off or remove items when they ship, and add new
 
 ## Changelog
 
+- 2026-12-31 — Claude: Debian edition **virus scan with ClamAV**, on demand. New `victorclam.py`; `victor-security virus-status|virus-update|virus-scan [PATH]`; root helper gains one fixed verb, `virus-update` (runs `freshclam`, no arguments, no password); Security tab gains a Virus scan card (Update virus definitions, Scan my files, Scan a folder). Packages `clamav` and `clamav-freshclam`; the updater service and its one-shot boot updater and timer (`clamav-freshclam-once`) are disabled and masked at boot, no daemon, no on-access scanning, so the PC contacts ClamAV only when the owner presses Update. Scans run as the owner and only read (never `--remove`/`--move`). Tests: `debian-edition/tests/test_clamav.py` (23, fake ClamAV) pass here, and the whole Debian unit suite passed here (349). Not run: a real definition download or scan on a built image or hardware. Fleet Guide handbook: entry in the PR description. README: Debian edition README gains a Virus scan bullet.
 - 2026-12-30 (h) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: an enrolled Linux worker that sends a made-up `fail` for a job leased to the other worker is refused (`stale_result_rejected` event), the job stays `assigned` to its holder, and the holder's real result is the one stored (one attempt `done`, one model call). Mutation-checked once (dropping the device check in `_attempt_for` makes it fail; restored). Only the new test was run (passed, ~15 s); the rest of the file and CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
 - 2026-12-30 (g) — Claude (hourly fleet build): tests only, no behaviour change. `fleet/tests/test_linux_fleet_mixed.py` gains one test: after a Linux worker's job has succeeded, the same worker sending another `complete` with a different result for that attempt is refused (`stale_result_rejected` event), the first stored result stands, and nothing runs again (1 attempt `done`, 1 model call). Mutation-checked once (letting `done` attempts accept results makes it fail). The whole file passed (18 tests, ~6.5 min); CI not run by me; not on a host. Fleet Guide: no user-visible change (PR description carries the entry). README: no change.
 - 2026-12-30 — Night School adds an optional 30-step synthetic CPU demo for one approved paired phone.
