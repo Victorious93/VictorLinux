@@ -96,6 +96,24 @@ do not add it to an older image; build a new one.
 
 **Not tested yet:** real devices connecting through it, the phone QR scan, and a physical PC.
 
+## Pair your devices
+
+Pairing limits which RustDeskV IDs may try to control this PC. The password still decides who gets in, and an ID is
+reported by the connecting device, so it is not proof of identity.
+
+```sh
+sudo victor-rustdeskv code --name pc      # give this code to the other device
+sudo victor-rustdeskv pair RDV1....       # paste the other device's code, then confirm
+sudo victor-rustdeskv list
+sudo victor-rustdeskv unpair phone        # also change the password if you no longer trust it
+```
+
+On a phone, use [`rustdeskv` in Termux](https://github.com/Victorious93/rustdeskV/blob/master/docs/COMMAND_LINE.md).
+`sudo` needs the owner password, so set one at first start (Debian edition). Without admin rights `pair` only remembers
+the device and does not lock the PC. Not tested with a real RustDeskV, phone or PC.
+
+The code is `victorrdpair.py`, copied unchanged from rustdeskV's `tools/cli/rustdeskv.py`.
+
 ## Using a server you run elsewhere
 
 The unattended host now refuses to start without explicit rendezvous and relay endpoints and a valid server public key. The shipped configuration is intentionally empty. Deploy the [RustDeskV private server kit](https://github.com/Victorious93/rustdeskV/tree/master/deploy/private-server) and run its `python3 serverctl.py client-config`. As root, edit `/etc/victorlinux/rustdeskv-relay.conf`: map `id_server` to `rendezvous_server`, copy `relay_server` and `key`, and leave `api_server` empty unless required. Run `victor-rustdeskv relay` to validate, then run setup. Explicit rustdesk.com endpoints are rejected. Existing configured hosts must have valid settings before their next restart; disabling the host remains available.
