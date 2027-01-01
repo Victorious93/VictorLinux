@@ -377,11 +377,6 @@ def full(iso, model, out):
         rc, o = vm.sh("runuser -u victor -- /usr/local/bin/victor-rustdeskv server info; runuser -u victor -- /usr/local/bin/victor-rustdeskv server on lan 2>&1; runuser -u victor -- /usr/local/bin/victor-rustdeskv server off", 180)
         rec("PERSIST: the RustDeskV server stays off after reboot and keeps its key when turned on again", "server: OFF" in o and bool(key) and key in o, o[-700:])
         rc, o = vm.sh("ping -c1 -W2 1.1.1.1 2>&1 | tail -1; getent hosts deb.debian.org || echo no-dns"); rec("OFFLINE: no external connectivity during boot2 (QEMU restrict=on)", "no-dns" in o or "100% packet loss" in o or "unreachable" in o.lower(), o)
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clam_probe.py")) as f:
-            probe = f.read()
-        vm.sh(f"cat > /tmp/clam_probe.py <<'CLAMEOF'\n{probe}CLAMEOF\nchmod 0644 /tmp/clam_probe.py")
-        rc, o = vm.sh("runuser -u victor -- python3 -I -B /tmp/clam_probe.py", 700)
-        rec("virus scan reads the image's ClamAV correctly", "CLAMPROBE-OK" in o, o[-900:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("OFFLINE: no established external connections (no telemetry)", "no-external-connections" in o, o)
     finally:
         vm.poweroff()
@@ -464,6 +459,11 @@ def smoke(iso, out):
             and re.search(r"(?m)^victor \d+\.\d+\.\d+\s*$", o) is not None, o[-300:])
         rc, o = vm.sh("cat /run/victor/storage.json"); rec("storage auto-mounted VICTORDATA", '"state": "mounted-rw"' in o, o[:300])
         rc, o = ctl(vm, "model fit"); rec("model memory labels run from the image's shared modules", rc == 0 and '"backend"' in o, o[-400:])
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clam_probe.py")) as f:
+            probe = f.read()
+        vm.sh(f"cat > /tmp/clam_probe.py <<'CLAMEOF'\n{probe}CLAMEOF\nchmod 0644 /tmp/clam_probe.py")
+        rc, o = vm.sh("runuser -u victor -- python3 -I -B /tmp/clam_probe.py", 700)
+        rec("virus scan reads the image's ClamAV correctly", "CLAMPROBE-OK" in o, o[-900:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("no established external connections", "no-external-connections" in o, o)
         vm.screenshot(f"{out}/smoke-boot.png")
     except Exception as e:
