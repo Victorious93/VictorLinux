@@ -18,6 +18,7 @@ import shlex
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # CI runs this with python3 -I
 
@@ -94,8 +95,10 @@ def boot_installed(work, out, disk, firmware, encrypt, label, timeout=600):
     for path in (serial, qmp):
         if os.path.exists(path):
             os.unlink(path)
+    variables_dir = Path(work) / name  # UEFI variables are per boot, so no run sees another disk's boot entries
+    variables_dir.mkdir(exist_ok=True)
     cmd = ["qemu-system-x86_64", *accel_args(), "-machine", "q35", "-cpu", "max", "-smp", "4", "-m", "4096",
-           "-display", "none", "-vga", "std", "-nic", "none", *firmware_args(firmware, work),
+           "-display", "none", "-vga", "std", "-nic", "none", *firmware_args(firmware, variables_dir),
            "-drive", f"file={disk},format=raw,if=none,id=d0,snapshot=on",
            "-device", f"virtio-blk-pci,drive=d0,serial={SERIAL}",
            "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off"]
