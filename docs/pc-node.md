@@ -4,7 +4,7 @@
 
 This change introduces a shared, owner-driven node CLI in the existing Arch, Debian and Pi build trees. It wraps the existing private Mesh and RustDeskV tools. It does not create a new network listener, job scheduler, credential system, OS installer or auto-start service.
 
-Target modes: permanent Debian-based desktop installation, existing portable Arch/Debian images, and an explicitly enrolled portable or installed workstation/headless PC. The same VictorLinux coordinator on the primary PC remains the single task authority.
+Target modes: permanent Debian-based desktop installation, existing portable Arch/Debian images, and an explicitly enrolled portable or installed workstation/headless PC. The same VictorLinux coordinator on the primary PC remains the single task authority by default. A [planned opt-in Pi 5 hub](raspberry-pi.md#planned-pi-5-always-on-fleet-hub-pyra-claw) would move that authority to the Pi after explicit migration and use the PC as an on-demand worker; never run two independent coordinators for the same queues.
 
 ## Boot an authorized secondary PC
 

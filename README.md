@@ -119,7 +119,7 @@ scripts/build.sh amd gui          # out/victorlinux-*.iso + checksum, manifest, 
 scripts/build.sh universal gui    # alias of cuda: adds the NVIDIA stack (supported generations follow that driver)
 ```
 
-Debian edition: see [debian-edition/README.md](debian-edition/README.md) (spare-disk installer v1: [INSTALL_TO_DISK.md](debian-edition/docs/INSTALL_TO_DISK.md)). Raspberry Pi edition (arm64, Pi 5/4 and Zero 2 W headless; never booted): see [docs/raspberry-pi.md](docs/raspberry-pi.md).
+Debian edition: see [debian-edition/README.md](debian-edition/README.md) (spare-disk installer v1: [INSTALL_TO_DISK.md](debian-edition/docs/INSTALL_TO_DISK.md)). Raspberry Pi edition (arm64, Pi 5/4 and Zero 2 W headless; never booted): see [docs/raspberry-pi.md](docs/raspberry-pi.md). Planned: [always-on Pi 5 hub with optional Pyra Claw and on-demand PC worker](docs/raspberry-pi.md#planned-pi-5-always-on-fleet-hub-pyra-claw); no physical acceptance yet.
 
 ## Choose an edition
 
