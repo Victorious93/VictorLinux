@@ -60,6 +60,7 @@ class TestLoopDeviceInstall(unittest.TestCase):
                 self.assertIn("EF02", sg)
                 self.assertIn("EF00", sg)
                 self.assertIn("8300", sg)
+                self.assertEqual("VICTORBOOT" in sg, encrypt)
                 # Audit log must never contain the passphrase
                 self.assertNotIn("loop-test-passphrase-123", open(audit_path, encoding="utf-8").read())
             finally:

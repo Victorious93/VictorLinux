@@ -67,6 +67,8 @@ Keep this section current: check off or remove items when they ship, and add new
 
 ## Changelog
 
+- 2027-01-01 — Victorious: Debian install-to-disk. An encrypted install now gets its own unencrypted 1 GiB `/boot` (GRUB 2.12 cannot open LUKS2 argon2id); `victor-ctl install execute` run as root now copies the system; CI installs to a blank virtual disk and starts it (`tests/spare_vm.py`).
+
 - 2027-01-01 — Victorious: CI only. `voip/tests` and `nano/test_nano.py` were in no workflow; Validate now runs both, and installs Asterisk so the SIP-over-TLS tests run instead of skipping. Passed locally (Asterisk 20.6, unprivileged user). Fleet Guide: no user-visible change. README: no change.
 - 2026-12-31 — Victorious: tests only. The Debian boot smoke test now runs `debian-edition/tests/clam_probe.py` inside the image: the shipped `victorclam.py` against the image's own `clamscan`, with a one-line test signature (flagged, non-UTF-8 name, too large, unreadable). Still open: a real definition download and scan. Fleet Guide: no user-visible change. README: no change.
 
