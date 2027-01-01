@@ -40,6 +40,10 @@ The VictorBots → DroidCommand → VictorSMS draft-and-decline test is still pe
 
 Contributors and coding agents: see [VictorLinux remaining work](docs/VICTORLINUX_REMAINING_WORK.md) for the prioritized completion backlog, merged baseline, distributed AI and development-worker milestones, installed-OS acceptance, release gates and remaining physical tests.
 
+## Pi Zero 2 W terminal preview
+
+[VictorLinux Nano](nano/README.md) adds an optional Linux USB launcher and a manual SSH client for Linux or VictorSuite. Both request the same tmux session on a separately configured Pi. Hardware validation is pending.
+
 ## Portable PC nodes and permanent-install preparation
 
 See [PC node setup and installed-system roadmap](docs/pc-node.md). The `victor-node` command wraps the existing owner-authorized Mesh and RustDeskV tools; `victor-install-check` is read-only disk inventory, not an installer. No automatic boot-time remote enrollment or installed OS is claimed.
