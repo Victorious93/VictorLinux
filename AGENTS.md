@@ -67,6 +67,7 @@ Keep this section current: check off or remove items when they ship, and add new
 
 ## Changelog
 
+- 2027-01-01 — Victorious: CI only. `voip/tests` and `nano/test_nano.py` were in no workflow; Validate now runs both, and installs Asterisk so the SIP-over-TLS tests run instead of skipping. Passed locally (Asterisk 20.6, unprivileged user). Fleet Guide: no user-visible change. README: no change.
 - 2026-12-31 — Victorious: tests only. The Debian boot smoke test now runs `debian-edition/tests/clam_probe.py` inside the image: the shipped `victorclam.py` against the image's own `clamscan`, with a one-line test signature (flagged, non-UTF-8 name, too large, unreadable). Still open: a real definition download and scan. Fleet Guide: no user-visible change. README: no change.
 
 - 2026-12-31 — Victorious added optional Nano terminal clients, launcher tests and Fleet Guide setup notes. No image changes.
