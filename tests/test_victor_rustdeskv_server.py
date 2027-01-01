@@ -222,7 +222,7 @@ def test_server_key_folder_is_outside_the_secrets_tree_the_boot_mount_reowns(mon
     priv = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(priv)
     data = os.path.join(priv.rv.RUN, "data")
-    monkeypatch.setattr(priv, "persist_base", lambda: os.path.join(data, "secrets", "rustdeskv"))
+    monkeypatch.setattr(priv, "persist_base", lambda: os.path.join(data, "rustdeskv-host"))
     assert priv.server_base() == os.path.join(data, "rustdeskv-server")
     monkeypatch.setattr(priv, "persist_base", lambda: "/mnt/x/security/rustdeskv")   # Arch layout: unchanged
     assert priv.server_base() == "/mnt/x/security/rustdeskv"

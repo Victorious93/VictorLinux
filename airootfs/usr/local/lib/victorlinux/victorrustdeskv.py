@@ -173,7 +173,9 @@ def persist_dir():
         return forced, True
     link, data = os.path.join(RUN, "root"), os.path.join(RUN, "data")
     if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(data) and os.path.ismount(data):
-        return os.path.join(data, "secrets", "rustdeskv"), True
+        # Beside secrets/, not in it: the boot mount gives everything under secrets/ to the desktop user, and the
+        # root helper rightly refuses a folder that is not root's.
+        return os.path.join(data, "rustdeskv-host"), True
     try:
         with open(os.path.join(RUN, "persist.json")) as f:
             st = json.load(f)

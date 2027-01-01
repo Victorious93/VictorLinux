@@ -117,6 +117,19 @@ def test_persist_dir(tmp_path, monkeypatch):
     assert rv.persist_dir() == (None, False)
 
 
+def test_debian_host_folder_is_outside_the_secrets_tree_the_boot_mount_reowns(tmp_path, monkeypatch):
+    monkeypatch.delenv("VICTOR_RUSTDESKV_PERSIST", raising=False)
+    monkeypatch.setattr(rv, "RUN", str(tmp_path))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "root").symlink_to(tmp_path / "data")
+    monkeypatch.setattr(rv.os.path, "ismount", lambda p: p == str(tmp_path / "data"))
+    folder, persistent = rv.persist_dir()
+    assert persistent and folder == str(tmp_path / "data" / "rustdeskv-host")
+    boot = read(os.path.join(DEB, "usr/local/lib/victorlinux/victor-priv"))
+    chown = boot[boot.index('run(["chown", "-R"'):boot.index("os.chown(DATA_MP, uid, gid)")]
+    assert "rustdeskv" not in chown
+
+
 # ------------------------------------------------------------------ root helper: fail closed, never echo the password
 
 class FakeRD:

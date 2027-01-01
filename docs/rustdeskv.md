@@ -42,7 +42,7 @@ What setup does [Certain for the logic, Likely for RustDesk's side]:
 4. If it fails, the marker is removed and the service stopped: nothing stays half-configured.
 
 Persistence follows the rest of VictorLinux: on persistent storage the RustDeskV config (ID, keys, password hash) is kept in
-`security/rustdeskv/` (Arch) or `secrets/rustdeskv/` on VICTORDATA (Debian) and bind-mounted over `/root/.config/rustdesk`; in a
+`security/rustdeskv/` (Arch) or `rustdeskv-host/` on VICTORDATA (Debian) and bind-mounted over `/root/.config/rustdesk`; in a
 temporary session it lives in RAM and you run `setup` again after power-off. The image contains no ID, key or password.
 
 The host opens no inbound port (the private server below is separate): RustDesk connects out to a rendezvous/relay server. The nftables policy is left unchanged (no RustDesk port is added). Direct IP access stays at RustDesk's default (off) [Likely].

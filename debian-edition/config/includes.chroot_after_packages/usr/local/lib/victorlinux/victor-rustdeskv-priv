@@ -58,10 +58,10 @@ def persist_base():
 
 
 def server_base():
-    """Persistent folder for the private server's key. The Debian boot-time mount hands everything under secrets/ to the
-    desktop user, so a root-only folder there is refused after a reboot. The key lives beside it and stays root's."""
+    """Persistent folder for the private server's key. Like the host folder, it stays outside secrets/ on the Debian
+    edition, which the boot mount hands to the desktop user."""
     base, data = persist_base(), os.path.join(rv.RUN, "data")
-    if base == os.path.join(data, "secrets", "rustdeskv"):
+    if base == os.path.join(data, "rustdeskv-host"):
         return os.path.join(data, "rustdeskv-server")
     return base
 
