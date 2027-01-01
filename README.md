@@ -313,3 +313,5 @@ Runtime and build components keep their own licenses: [llama.cpp](https://github
 ## Security checks
 
 `.github/workflows/security-scan.yml` scans for committed secrets (gitleaks, full git history) and known-vulnerable dependencies (osv-scanner, plus direct Gradle dependencies) on every pull request, on pushes to `main` and weekly. It is report-only: findings show as warnings and in the run summary, with secret values redacted, and never block a merge.
+
+[Planned VictorKVM and Phone Rack controls](docs/raspberry-pi.md#victorkvm-and-phone-rack) extend the optional Pi hub plan.
