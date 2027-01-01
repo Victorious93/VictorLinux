@@ -45,7 +45,7 @@ def build(app):
 
     opt_row = ttk.Frame(f)
     opt_row.pack(fill="x", pady=2)
-    ttk.Checkbutton(opt_row, text="Encrypt root filesystem (LUKS2, argon2id)", variable=encrypt_var).pack(side="left")
+    ttk.Checkbutton(opt_row, text="Encrypt the disk (LUKS2, argon2id; the startup files in /boot stay unencrypted)", variable=encrypt_var).pack(side="left")
 
     pw_row = ttk.Frame(f)
     pw_row.pack(fill="x", pady=2)

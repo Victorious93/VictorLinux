@@ -78,6 +78,7 @@ def handle(a):
                 ack_erase=a.ack_erase,
                 confirm_encrypt=a.confirm_encrypt,
                 passphrase=pw,
+                source_rootfs="/",  # same as victor-install-disk: without it nothing is copied to the disk
             )
     except disk_installer.InstallerError as exc:
         raise VictorError(str(exc)) from exc

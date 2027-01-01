@@ -14,7 +14,11 @@ This document describes the **v1 install-to-disk** path for the VictorLinux Debi
 - Partition table: **GPT** (1 MiB aligned).
   1. `p1` (`EF02`, `VICTORBIOS`, 2 MiB, `bios_grub`) — allows GRUB legacy BIOS boot on GPT.
   2. `p2` (`EF00`, `VICTOREFI`, 512 MiB, FAT32, `/boot/efi`) — EFI System Partition for UEFI GRUB.
-  3. `p3` (`8300`, `VICTORROOT`, remaining space, `/`) — `ext4`, or optional **LUKS2 (`argon2id`)** encrypted root (`VICTORLUKS` -> `/dev/mapper/victor_root` -> `ext4` + `/etc/crypttab`).
+  3. Without encryption: `p3` (`8300`, `VICTORROOT`, remaining space, `/`) — `ext4`.
+- With **LUKS2 (`argon2id`)** encryption:
+  1. `p3` (`8300`, `VICTORBOOT`, 1 GiB, `/boot`) — **unencrypted** `ext4` holding the kernel and initramfs. GRUB 2.12 cannot open an `argon2id` volume, so these files cannot be inside it.
+  2. `p4` (`8300`, `VICTORROOT`, remaining space, `/`) — `VICTORLUKS` -> `/dev/mapper/victor_root` -> `ext4` + `/etc/crypttab`. The initramfs asks for the passphrase once at every start.
+- **What encryption does not cover:** the EFI and `/boot` partitions can be read and changed by someone who has the disk in their hands. Your files and the installed system are on the encrypted partition.
 - Bootloader: **GRUB for both UEFI (`x86_64-efi`, `--removable`) and BIOS (`i386-pc`)**.
 - **Secure Boot is NOT supported in v1.** Disable Secure Boot in your PC's UEFI firmware settings before booting the installed disk.
 - **Existing `VICTORDATA` / `TORIDATA` drives** are reused in place and are **never** formatted or erased by the installer. Any disk containing a `VICTORDATA`/`TORIDATA` partition is automatically refused as an install target.
@@ -58,6 +62,7 @@ sudo victor-install-disk execute \
 
 ## Testing policy
 
+- CI installs from the live ISO onto a blank virtual disk and starts that disk, plain and encrypted, under BIOS and UEFI (`debian-edition/tests/spare_vm.py`). This is a VM, not real hardware.
 - Unit tests (`debian-edition/tests/test_disk_installer.py`) test the pure planner, refusal rules, confirmation checks, TOCTOU guard, fstab/crypttab generation, and mocked executor.
 - Real block-device execution (`debian-edition/tests/test_disk_installer_loop.py`) runs **only** against disposable sparse loop files under `/tmp` (with `--allow-loop`), never against real disks.
 - Unattended Debian Installer VM verification continues to run via `debian-edition/tests/install_auto_vm.py` (see [INSTALL_PREVIEW.md](INSTALL_PREVIEW.md)).

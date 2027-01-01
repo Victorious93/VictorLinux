@@ -1,10 +1,12 @@
 """Unit tests for VictorLinux Debian install-to-disk v1 (planner, refusal rules, confirmations, executor)."""
+import argparse
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.abspath(os.path.join(HERE, "..", "config", "includes.chroot_after_packages", "usr", "local", "lib", "victorlinux"))
@@ -91,7 +93,15 @@ class TestPlannerAndLayout(unittest.TestCase):
     def test_encrypted_luks2_gpt_layout(self):
         layout = di.compute_gpt_layout(64 * GiB, encrypt=True)
         self.assertTrue(layout["encrypted_root"])
-        root = layout["partitions"][2]
+        parts = layout["partitions"]
+        self.assertEqual([p["role"] for p in parts], ["bios_grub", "efi", "boot", "root"])
+        self.assertEqual([p["number"] for p in parts], [1, 2, 3, 4])
+        boot, root = parts[2], parts[3]
+        # GRUB cannot open argon2id, so /boot must be a plain filesystem outside the encrypted volume.
+        self.assertEqual((boot["filesystem"], boot["mountpoint"], boot["size_bytes"]), ("ext4", "/boot", GiB))
+        self.assertEqual(boot["start_bytes"], parts[1]["end_bytes"])
+        self.assertEqual(root["start_bytes"], boot["end_bytes"])
+        self.assertLessEqual(root["end_bytes"], 64 * GiB)
         self.assertEqual(root["filesystem"], "luks2+ext4")
         self.assertTrue(root["luks"]["enabled"])
         self.assertEqual(root["luks"]["type"], "luks2")
@@ -209,6 +219,8 @@ class TestConfirmationsAndExecutor(unittest.TestCase):
                 if dev.endswith("2"):
                     return subprocess.CompletedProcess(cmd, 0, b"EFI-UUID-1234\n", b"")
                 if dev.endswith("3"):
+                    return subprocess.CompletedProcess(cmd, 0, b"BOOT-UUID-4321\n", b"")
+                if dev.endswith("4"):
                     return subprocess.CompletedProcess(cmd, 0, b"LUKS-UUID-5678\n", b"")
                 return subprocess.CompletedProcess(cmd, 0, b"ROOT-UUID-9999\n", b"")
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
@@ -237,6 +249,7 @@ class TestConfirmationsAndExecutor(unittest.TestCase):
             luks_cmds = [(c, s) for c, s in calls if c[0] == "cryptsetup" and c[1] in ("luksFormat", "open")]
             self.assertEqual(len(luks_cmds), 2)
             for c, s in luks_cmds:
+                self.assertIn("/dev/sdb4", c)
                 self.assertIn("--key-file", c)
                 self.assertEqual(s, secret.encode("utf-8"))
             # Both UEFI and BIOS grub-install must run
@@ -250,11 +263,34 @@ class TestConfirmationsAndExecutor(unittest.TestCase):
             crypttab = open(os.path.join(mnt, "etc", "crypttab"), encoding="utf-8").read()
             self.assertIn("/dev/mapper/victor_root", fstab)
             self.assertIn("UUID=EFI-UUID-1234", fstab)
+            self.assertIn("UUID=BOOT-UUID-4321  /boot ", fstab)
+            # /boot is mounted before /boot/efi and released after it
+            mounts = [c for c, _ in calls if c[0] in ("mount", "umount") and "--bind" not in c]
+            paths = [(c[0], os.path.relpath(c[-1], mnt)) for c in mounts]
+            self.assertEqual([p for p in paths if p[1] in (".", "boot", "boot/efi")], [
+                ("mount", "."), ("mount", "boot"), ("mount", "boot/efi"),
+                ("umount", "boot/efi"), ("umount", "boot"), ("umount", "."),
+            ])
             self.assertIn("victor_root UUID=LUKS-UUID-5678 none luks,discard", crypttab)
             # Audit log never contains secret
             audit_text = open(audit, encoding="utf-8").read()
             self.assertNotIn(secret, audit_text)
             self.assertEqual(res["status"], "installed")
+
+    def test_victor_ctl_as_root_copies_the_running_system(self):
+        from victorlib.ctl_ext import install as ctl_install
+
+        args = argparse.Namespace(
+            cmd="execute", device="/dev/sdb", encrypt=False, confirm_serial="SN-SPARE-001",
+            ack_erase="ERASE WHOLE DISK SN-SPARE-001", confirm_encrypt=None,
+            passphrase_stdin=False, passphrase_fd=None,
+        )
+        with mock.patch.object(ctl_install.os, "geteuid", return_value=0), \
+             mock.patch.object(di, "probe_disks", return_value=[make_spare_disk()]), \
+             mock.patch.object(di, "current_root_majmin", return_value=None), \
+             mock.patch.object(di, "execute_install", return_value={"status": "installed"}) as run:
+            ctl_install.handle(args)
+        self.assertEqual(run.call_args.kwargs["source_rootfs"], "/")
 
     def test_cli_rejects_passphrase_on_argv(self):
         parser = di.build_arg_parser()
