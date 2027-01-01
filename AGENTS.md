@@ -46,6 +46,10 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- Nano terminal preview — [nano/README.md](nano/README.md) covers Linux launch and manual VictorSuite SSH. Pending Pi handoff test, native Android shortcut and Windows support.
+
+- Track [VictorKVM and Phone Rack](docs/raspberry-pi.md#victorkvm-and-phone-rack) alongside H0–H5.
+
 - Debian edition virus scan (ClamAV, on demand) is built; a real definition download and scan on a built image or PC is still open.
 - Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
 
@@ -64,6 +68,12 @@ Keep this section current: check off or remove items when they ship, and add new
 ## Changelog
 
 - 2026-12-31 — Victorious: tests only. The Debian boot smoke test now runs `debian-edition/tests/clam_probe.py` inside the image: the shipped `victorclam.py` against the image's own `clamscan`, with a one-line test signature (flagged, non-UTF-8 name, too large, unreadable). Still open: a real definition download and scan. Fleet Guide: no user-visible change. README: no change.
+
+- 2026-12-31 — Victorious added optional Nano terminal clients, launcher tests and Fleet Guide setup notes. No image changes.
+
+- 2026-12-31 — Claude (#298, #291): Debian edition ships VictorCLI (`victor`, `vl`) from a pinned VictorCLI release `.deb` (build.sh checks its SHA-256 from `versions.env` and puts it in `config/packages.chroot`, so the installer keeps it; hook 0280 checks it is installed; a package installed by a chroot hook was missing on installed PCs). `/usr/local/bin/victor` and `vl` set `VICTOR_PORT` to the built-in gateway (127.0.0.1, `victorcli-port`) unless the user set it; no Ollama, no model bundled. Remote mode: VictorCLI can't send the key, the helper says so. Boot tests: `vm_test.py` smoke runs `victor --version` and `vl --help`; full chats with the tiny test model and checks nothing listens on 11434; install test runs `victor --version` on the installed disk. Host tests: `debian-edition/tests/test_victorcli.py` (12). Pinned to VictorCLI release v0.9.1 (files copied unchanged from green VictorCLI CI run 52816363148 by its Draft release workflow, VictorCLI #15); published by the owner on 2026-12-31. The Pi images copy the Debian includes but leave the VictorCLI wrappers out (no VictorCLI there yet). VictorCLI has no license yet. Fleet Guide handbook: entry in the PR description. CI on #298: install tests BIOS and UEFI pass `victor --version` on both installed-disk boots; full VM test chats with the tiny model. Not tested on hardware.
+
+- 2026-12-31 — Victorious recorded the optional VictorKVM and Phone Rack integration plan. Hardware acceptance remains open.
 
 - 2026-12-31 — Victorious: document the optional Pi 5 always-on hub topology, Pyra Claw boundary and staged hardware gates. Plan only; no runtime changes or hardware tests. Fleet Guide: handoff in PR description.
 

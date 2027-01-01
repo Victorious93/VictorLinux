@@ -71,6 +71,7 @@ Security audit status (see [SECURITY_AUDIT.md](SECURITY_AUDIT.md)): F-12 (#79), 
 
 ## P1 — distributed Linux and AI execution (can be developed before physical PC access)
 
+- [ ] **VictorKVM and Phone Rack:** add the optional [Control Center integration](raspberry-pi.md#victorkvm-and-phone-rack) after Pi preflight. Verify independent revocation, hardware capture, three simultaneous phone views and recovery boot on spare media.
 - [ ] **Optional always-on Pi 5 hub:** follow H0–H5 in the [Pi edition plan](raspberry-pi.md#planned-pi-5-always-on-fleet-hub-pyra-claw). Pyra Claw owns wake/power; one VictorLinux coordinator owns jobs. Existing PC default is unchanged. Physical Pi boot and real private wake/job/idle acceptance remain open.
 
 - [ ] Add opt-in bounded local-model inference executor to the existing Linux worker. Use the existing local llama.cpp gateway/model discovery and real capability checks. Select an explicit owner-approved local model/endpoint, verify availability, context/budget/backend, bound tokens/time/output, cancel streams, and return typed results. No arbitrary URL fetching, automatic cloud fallback, shell execution or model downloads.
