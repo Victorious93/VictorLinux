@@ -65,6 +65,8 @@ victor-security virus-scan            # scan your home folder; or give a folder 
 How it is enforced [Certain, `debian-edition/tests/test_clamav.py`, 23 host tests with a fake ClamAV]: fixed scan
 arguments, refused paths (relative, missing, symbolic links, `/proc` and the like), parsing of clean, flagged and error
 output, the root helper accepting only `virus-update`, the packages present without the daemon, and the updater off at
-boot. Not yet tested [Likely]: a real `freshclam` download and a real scan on a built image or real hardware. CI builds
-and boots the image but does not run ClamAV.
+boot. CI boots the built image and runs
+`clamscan` there with a test signature (`tests/clam_probe.py`), so the arguments and output reading are checked
+against the ClamAV that ships. Not yet tested [Likely]: a real `freshclam` download, a scan with real definitions,
+and real hardware.
 
