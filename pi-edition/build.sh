@@ -63,6 +63,9 @@ cp -a "$DEB/config/includes.chroot_after_packages/." "$T/"            # Debian e
 "$REPO/fleet/install.sh" "$T"                                          # shared fleet coordinator
 install -m 0644 "$REPO/airootfs/usr/local/lib/victorlinux/model_advisor.py" "$T/usr/local/lib/victorlinux/model_advisor.py"
 cp -a "$HERE/overlay/." "$T/"                                          # Pi-specific files win
+# VictorCLI is installed only by the Debian edition's live-build hook 0280; without it these wrappers would point at a missing
+# /usr/bin/victor, so the Pi images leave them out until the Pi build installs VictorCLI too.
+rm -f "$T/usr/local/bin/victor" "$T/usr/local/bin/vl" "$T/usr/local/lib/victorlinux/victorcli-port"
 install -d "$T/usr/share/victorlinux"
 cat "$DEB/versions.env" "$HERE/versions.env" > "$T/usr/share/victorlinux/versions.env"
 printf '%s\n' "$PROFILE" > "$T/usr/share/victorlinux/profile"

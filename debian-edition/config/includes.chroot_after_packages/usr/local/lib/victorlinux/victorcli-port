@@ -1,0 +1,24 @@
+#!/usr/bin/python3 -I
+"""Print the loopback port of VictorLinux's built-in AI runtime for VictorCLI, or say why VictorCLI can't use it.
+
+Used by /usr/local/bin/victor and /usr/local/bin/vl. Exit 0 with the port, or 1 with a reason on stderr.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+try:
+    from victorlib import llama
+    cfg = llama.load_config()
+    port = int(cfg["port"])
+    local = not cfg["remote"]["enabled"] and cfg["bind"] in ("127.0.0.1", "localhost")
+except Exception as exc:  # a broken setting must not stop VictorCLI from starting
+    print("VictorCLI: could not read the AI runtime settings (%s); using VictorCLI's default port." % type(exc).__name__,
+          file=sys.stderr)
+    sys.exit(1)
+if not local:
+    print("VictorCLI: remote access is on, so the built-in AI runtime needs a key, and VictorCLI cannot send one. "
+          "Turn remote access off in the Control Center, or set VICTOR_PORT to another local Ollama.", file=sys.stderr)
+    sys.exit(1)
+print(port)

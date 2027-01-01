@@ -263,5 +263,16 @@ class ImageAssembly(unittest.TestCase):
             self.assertIn(f"root=PARTUUID={diskid}-02", out)
 
 
+class VictorCLIWrappers(unittest.TestCase):
+    def test_pi_build_drops_debian_only_victorcli_wrappers(self):
+        """Hook 0280 (live-build only) installs /usr/bin/victor; the Pi build must not ship wrappers without it."""
+        build = (PI / "build.sh").read_text()
+        copy = build.index('cp -a "$DEB/config/includes.chroot_after_packages/." "$T/"')
+        drop = build.index('rm -f "$T/usr/local/bin/victor" "$T/usr/local/bin/vl" "$T/usr/local/lib/victorlinux/victorcli-port"')
+        self.assertLess(copy, drop)
+        for rel in ("usr/local/bin/victor", "usr/local/bin/vl", "usr/local/lib/victorlinux/victorcli-port"):
+            self.assertFalse((PI / "overlay" / rel).exists(), rel)
+
+
 if __name__ == "__main__":
     unittest.main()

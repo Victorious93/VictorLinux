@@ -1,0 +1,10 @@
+#!/bin/sh
+# VictorLinux: VictorCLI uses the built-in AI runtime on this PC (127.0.0.1) unless VICTOR_PORT is already set.
+# The real program is /usr/bin/vl from the victor-cli package.
+if [ -z "${VICTOR_PORT:-}" ]; then
+    if port="$(/usr/local/lib/victorlinux/victorcli-port)"; then
+        VICTOR_PORT="$port"
+        export VICTOR_PORT
+    fi
+fi
+exec /usr/bin/vl "$@"

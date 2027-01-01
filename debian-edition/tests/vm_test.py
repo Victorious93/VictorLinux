@@ -291,6 +291,10 @@ def full(iso, model, out):
                  "d=json.load(r);print(d['done'],d['message']['role'],len(d['message']['content']))")
         rc, o = vm.sh(f"python3 -I -c \"{probe}\" 2>&1", 180)
         rec("Ollama-style /api/chat answers from the real llama-server (loopback)", rc == 0 and re.search(r"True assistant \d+", o) is not None, o[-300:])
+        rc, o = vm.sh("runuser -u victor -- sh -c 'unset VICTOR_PORT; victor --version && victor --no-stream \"Once upon a time\" </dev/null; echo victor-exit=$?'", 420)
+        rec("VictorCLI chats with the built-in runtime (no Ollama installed)", "victor-exit=0" in o, o[-400:])
+        rc, o = vm.sh("command -v ollama || echo no-ollama; ss -ltnH | awk '{print $4}' | grep -c ':11434$' || true")
+        rec("no Ollama binary and nothing on port 11434", "no-ollama" in o and o.strip().endswith("0"), o)
         rc, o = ctl(vm, "llama stop"); rec("service stop", rc == 0, o)
         # ---- remote mode: non-loopback address + TLS + key + firewall
         rc, o = vm.sh("ip -4 -o addr show scope global | awk '{print $4}' | head -1"); ip = o.strip().split("/")[0] or "10.0.2.15"
@@ -373,6 +377,11 @@ def full(iso, model, out):
         rc, o = vm.sh("runuser -u victor -- /usr/local/bin/victor-rustdeskv server info; runuser -u victor -- /usr/local/bin/victor-rustdeskv server on lan 2>&1; runuser -u victor -- /usr/local/bin/victor-rustdeskv server off", 180)
         rec("PERSIST: the RustDeskV server stays off after reboot and keeps its key when turned on again", "server: OFF" in o and bool(key) and key in o, o[-700:])
         rc, o = vm.sh("ping -c1 -W2 1.1.1.1 2>&1 | tail -1; getent hosts deb.debian.org || echo no-dns"); rec("OFFLINE: no external connectivity during boot2 (QEMU restrict=on)", "no-dns" in o or "100% packet loss" in o or "unreachable" in o.lower(), o)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clam_probe.py")) as f:
+            probe = f.read()
+        vm.sh(f"cat > /tmp/clam_probe.py <<'CLAMEOF'\n{probe}CLAMEOF\nchmod 0644 /tmp/clam_probe.py")
+        rc, o = vm.sh("runuser -u victor -- python3 -I -B /tmp/clam_probe.py", 700)
+        rec("virus scan reads the image's ClamAV correctly", "CLAMPROBE-OK" in o, o[-900:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("OFFLINE: no established external connections (no telemetry)", "no-external-connections" in o, o)
     finally:
         vm.poweroff()
@@ -450,13 +459,11 @@ def smoke(iso, out):
         rc, o = vm.sh("ss -ltnH | awk '{print $4}'")
         rec("nothing listening on a non-loopback address at boot", not re.search(r"(0\.0\.0\.0|\*|\[::\]):\d+", o), o)
         rc, o = vm.sh("pgrep -a llama-server || echo no-llama-running"); rec("no AI service started at boot", "no-llama-running" in o, o)
+        rc, o = vm.sh("runuser -u victor -- sh -c 'command -v victor vl; victor --version; vl --help >/dev/null && echo vl-ok'")
+        rec("VictorCLI is in the image and `victor --version` runs", rc == 0 and "/usr/local/bin/victor" in o and "vl-ok" in o
+            and re.search(r"(?m)^victor \d+\.\d+\.\d+\s*$", o) is not None, o[-300:])
         rc, o = vm.sh("cat /run/victor/storage.json"); rec("storage auto-mounted VICTORDATA", '"state": "mounted-rw"' in o, o[:300])
         rc, o = ctl(vm, "model fit"); rec("model memory labels run from the image's shared modules", rc == 0 and '"backend"' in o, o[-400:])
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "clam_probe.py")) as f:
-            probe = f.read()
-        vm.sh(f"cat > /tmp/clam_probe.py <<'CLAMEOF'\n{probe}CLAMEOF\nchmod 0644 /tmp/clam_probe.py")
-        rc, o = vm.sh("runuser -u victor -- python3 -I -B /tmp/clam_probe.py", 700)
-        rec("virus scan reads the image's ClamAV correctly", "CLAMPROBE-OK" in o, o[-900:])
         rc, o = vm.sh("ss -tnp | grep -v 127.0.0 | grep ESTAB || echo no-external-connections"); rec("no established external connections", "no-external-connections" in o, o)
         vm.screenshot(f"{out}/smoke-boot.png")
     except Exception as e:

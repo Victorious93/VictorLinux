@@ -1,0 +1,26 @@
+#!/bin/bash
+# VictorCLI (Victorious93/VictorCLI) built into the Debian edition: the `victor` and `vl` terminal coding assistant. build.sh downloads
+# the pinned release .deb, checks its SHA-256 against versions.env and puts it in config/packages.chroot, so live-build installs it
+# with victorlinux-core and the installer keeps it on an installed PC. This hook only checks the result; any failure stops the build.
+#
+# No Ollama is installed. /usr/local/bin/victor and /usr/local/bin/vl point VictorCLI at the built-in AI runtime (the inference
+# gateway on 127.0.0.1, which answers the Ollama-style /api/tags and /api/chat) unless the user sets VICTOR_PORT. No model is bundled.
+set -Eeuo pipefail
+
+log() { echo "victorcli: $*" >&2; }
+
+if [ -f /usr/share/victorlinux/versions.env ]; then
+  # shellcheck source=/dev/null
+  . /usr/share/victorlinux/versions.env
+fi
+: "${VICTORCLI_VERSION:?}"
+
+dpkg-query -W -f='${Status}\n' victor-cli 2>/dev/null | grep -qx 'install ok installed' \
+  || { log "victor-cli is not installed (build.sh puts the checked .deb in config/packages.chroot)"; exit 1; }
+have="$(dpkg-query -W -f='${Version}' victor-cli)"
+[ "$have" = "$VICTORCLI_VERSION" ] || { log "installed version $have, pinned $VICTORCLI_VERSION"; exit 1; }
+[ -x /usr/bin/victor ] && [ -x /usr/bin/vl ] || { log "/usr/bin/victor or /usr/bin/vl missing"; exit 1; }
+out="$(/usr/bin/victor --version)"
+[ "$out" = "victor $VICTORCLI_VERSION" ] || { log "unexpected 'victor --version' output: $out"; exit 1; }
+chmod 0755 /usr/local/bin/victor /usr/local/bin/vl /usr/local/lib/victorlinux/victorcli-port
+log "victor-cli $have is installed"
