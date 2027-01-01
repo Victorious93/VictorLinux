@@ -162,3 +162,16 @@ Artifacts are CI outputs, not a release.
 
 Raspberry Pi firmware, kernels and `pi-bluetooth` come from Raspberry Pi Ltd's archive under their own licenses
 (including redistributable binary firmware); see each package's `/usr/share/doc/*/copyright` in the image.
+
+## VictorKVM and Phone Rack
+
+Planned extension of H0–H5. Keep standalone boot and the existing coordinator default. The [Pyra Claw setup image](https://github.com/Victorious93/pyra-claw/blob/main/images/README.md) uses Bookworm. Validate packaging, network services and rollback separately on VictorLinux before offering co-installation.
+
+- [ ] Add **Remote Access & VictorKVM** to Control Center. Discover paired devices, verify Home and Portable profiles through QR or manual fingerprint comparison, and show power, network path, storage, temperature, software versions and service health separately. Make updates explicit with rollback.
+- [ ] Connect to the approved RustDeskV desktop or open a separately authorized hardware console. Show missing capture hardware, unavailable network and pending approval distinctly. Provide stop and revoke controls.
+- [ ] Offer verified read-only PC boot media, explicit eject and recovery diagnostics. Keep image selection separate from boot order and require local confirmation for disk writes. Coordinate image validation with Victorious Flash.
+- [ ] Prototype **VictorLinux KVM** as a minimal headless Zero 2 W profile. Measure boot time, RAM, temperatures and relay plus video load. Offer a separate console-only mode if combined service performance fails. Keep this distinct from Pi 5 hub and PC recovery images.
+- [ ] Mirror Pyra Claw's Phone Rack for three to four paired Android devices. Reuse existing phone controls, separate worker status from screen access and measure up to three concurrent views. Delegate selected folders to File-Manager and terminal sessions to VictorSuite with independent permission checks.
+- [ ] Test a phone requesting PC inference while the desktop sleeps. Pyra Claw wakes it, VictorLinux confirms worker and model readiness, then starts the job once. Desktop viewing is optional. Verify cancellation, power loss, offline operation, revocation and an active job blocking shutdown.
+
+[Portable console and integration boundaries](https://github.com/Victorious93/VictorKVM/blob/main/ROADMAP.md)

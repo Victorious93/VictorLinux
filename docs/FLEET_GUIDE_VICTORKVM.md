@@ -1,0 +1,1 @@
+Victorious Fleet Guide — [optional VictorLinux controls](raspberry-pi.md#victorkvm-and-phone-rack). The Pi 5 can be planned as coordinator, Pyra Claw handles power and VictorKVM supplies the portable console. These integrations await testing.

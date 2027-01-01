@@ -46,6 +46,8 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- Track [VictorKVM and Phone Rack](docs/raspberry-pi.md#victorkvm-and-phone-rack) alongside H0–H5.
+
 - Debian edition virus scan (ClamAV, on demand) is built; a real definition download and scan on a built image or PC is still open.
 - Night School adds an optional 30-step synthetic CPU demo for one approved paired phone. Physical phone verification remains open.
 
@@ -62,6 +64,8 @@ Keep this section current: check off or remove items when they ship, and add new
 - 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
 
 ## Changelog
+
+- 2026-12-31 — Victorious recorded the optional VictorKVM and Phone Rack integration plan. Hardware acceptance remains open.
 
 - 2026-12-31 — Victorious: document the optional Pi 5 always-on hub topology, Pyra Claw boundary and staged hardware gates. Plan only; no runtime changes or hardware tests. Fleet Guide: handoff in PR description.
 
