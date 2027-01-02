@@ -28,6 +28,7 @@ print(json.dumps({
   "built_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
   "pins": {**kv(rd(f"{here}/../debian-edition/versions.env")), **kv(rd(f"{here}/versions.env"))},
   "llama_cpp_build": kv(rd(f"{r}/usr/share/victorlinux/llamacpp.build-info")),
+  "victorhub": json.loads(rd(f"{r}/usr/share/victorlinux/victorhub.lock.json")) if profile == "pi-server" else None,
   "image_facts": kv(rd(f"{r}/usr/share/victorlinux/image-facts")),
   "support": {"pi5": "Likely (never booted)", "pi4": "Likely (never booted)",
               "zero2w": "Likely, pi-headless only, node mode, no LLM (never booted)"},

@@ -1,0 +1,15 @@
+{
+  "commit": "1d6a921042de82bf55922b66ef8f6781f6d7f0a4",
+  "sha256": {
+    "LICENSE": "c00de8403c2f97d83f919512743211e3790e15d8a987612518f09fa0d53e92e0",
+    "docs/VICTORHUB.md": "23726e4a846d10fbe9f0199848990d157089985d5bc1079c47fea876a38ab66f",
+    "hub/src/pyra_hub/__init__.py": "3688a6c2fd00e6520a2c47c29adb8e600dc741317e02ac195c13095ba9b59f92",
+    "hub/src/pyra_hub/wol.py": "14972a96c9dcd82c9668347bde61e6218a93f3dd0576f79a99cdced83650fbca",
+    "tools/local_wake.py": "1a614ccce2da25398af1f244cd066afa782f18b9b14a4c7307e5932da7f2ab41",
+    "tools/victorhub.py": "f7bed8dfc55966b72eadfcf39782927e4a549cabd66eda9374bf1892e498f728",
+    "tools/victorserver.py": "619292d0a5426a0cbbfd547aed91a40670da47029137ea99814770c19b96cff0",
+    "tools/victor_fleet_status.py": "e9ea7719d0d0fa06d161a4a8b96164bc8634975e783fccc9904f77d3c091aec4",
+    "tools/victorserver_web.py": "29d2658404c48abe578be568f600f21b8b4d4d11ebfd4545f00c549541681fa5",
+    "tools/victorserver.html": "943d91de97d89f25f81fedeb03036460f22e5e756d4ef8879ce0f1f917bf8e12"
+  }
+}

@@ -146,12 +146,13 @@ class FleetService:
         msg = f"victorfleet-enroll-v1\n{self.fingerprint}\n{sha256_hex(p['pairing_proof'])}\n{p['nonce']}".encode()
         if not tlsutil.verify_ecdsa(p["public_key_pem"], msg, p["signature_b64"]):
             raise ProtocolError("unauthorized", "proof-of-possession of the device key failed")
-        count = self.store.one("SELECT COUNT(*) c FROM devices WHERE state='paired'")["c"]
-        if count >= self.cfg["max_devices"]:
-            raise ProtocolError("quota_exceeded", f"fleet already has {count} paired devices (limit {self.cfg['max_devices']})")
         did = "dev-" + new_id()[:12]
         token, thash = self.store.new_credential()
         with self.store.tx() as db:
+            # Serialize admission with insertion when multiple docked devices pair at once.
+            count = db.execute("SELECT COUNT(*) c FROM devices WHERE state='paired'").fetchone()["c"]
+            if count >= self.cfg["max_devices"]:
+                raise ProtocolError("quota_exceeded", f"fleet already has {count} paired devices (limit {self.cfg['max_devices']})")
             if not self.store.consume_pairing(p["pairing_proof"], db):
                 raise ProtocolError("unauthorized", "pairing secret invalid, expired or already used")
             db.execute("INSERT INTO devices(id,name,pubkey_pem,key_fpr,token_hash,created_ms) VALUES(?,?,?,?,?,?)",

@@ -6,8 +6,11 @@ coordinator. Full guide, support levels and what has and has not been tested: **
 
 ```bash
 sudo ./pi-edition/build.sh --profile pi-headless     # Pi 5 / 4 / Zero 2 W, no desktop
+sudo ./pi-edition/build.sh --profile pi-server       # Pi 5, VictorHub preview
 sudo ./pi-edition/build.sh --profile pi-desktop      # Pi 5 / 4, Xfce
 ```
+
+The [VictorHub profile](../docs/raspberry-pi.md#victorlinux-server-with-victorhub) needs Git on the build host. Only the server image includes the pinned dashboard and local Wake-on-LAN command.
 
 | Path | What it is |
 |---|---|
