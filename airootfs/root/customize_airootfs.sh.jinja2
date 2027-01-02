@@ -57,7 +57,7 @@ rm -f /usr/share/applications/victor-rustdeskv.desktop /usr/share/applications/v
 {% if not rustdeskv %}
 rm -f /usr/local/bin/victor-rustdeskv /usr/local/lib/victorlinux/victor-rustdeskv-priv /usr/local/lib/victorlinux/victorrustdeskv.py \
       /etc/systemd/system/victor-rustdeskv.service /etc/systemd/system/victor-rustdeskv-restore.service \
-      /usr/local/lib/victorlinux/victorrdserver.py /etc/systemd/system/victor-rustdeskv-hbbs.service \
+      /usr/local/lib/victorlinux/victorrdserver.py /usr/local/lib/victorlinux/victorrdpair.py /etc/systemd/system/victor-rustdeskv-hbbs.service \
       /etc/systemd/system/victor-rustdeskv-hbbr.service
 sed -i '/victor-rustdeskv-priv/d' /etc/sudoers.d/10-victor
 {% endif %}

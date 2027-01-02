@@ -21,6 +21,7 @@ SHARED = ["usr/local/lib/victorlinux/victorrustdeskv.py", "usr/local/lib/victorl
           "etc/systemd/system/victor-rustdeskv-restore.service", "etc/victorlinux/rustdeskv-relay.conf",
           "usr/share/applications/victor-rustdeskv.desktop", "usr/share/applications/victor-rustdeskv-setup.desktop",
           "usr/local/lib/victorlinux/victorrdserver.py", "usr/local/lib/victorlinux/qrsvg.py",
+          "usr/local/lib/victorlinux/victorrdpair.py",
           "etc/systemd/system/victor-rustdeskv-hbbs.service", "etc/systemd/system/victor-rustdeskv-hbbr.service"]
 
 
@@ -115,6 +116,19 @@ def test_persist_dir(tmp_path, monkeypatch):
     assert rv.persist_dir() == ("/mnt/x/victorlinux/security/rustdeskv", True)
     (tmp_path / "persist.json").write_text(json.dumps({"mode": "temporary", "data_root": None}))
     assert rv.persist_dir() == (None, False)
+
+
+def test_debian_host_folder_is_outside_the_secrets_tree_the_boot_mount_reowns(tmp_path, monkeypatch):
+    monkeypatch.delenv("VICTOR_RUSTDESKV_PERSIST", raising=False)
+    monkeypatch.setattr(rv, "RUN", str(tmp_path))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "root").symlink_to(tmp_path / "data")
+    monkeypatch.setattr(rv.os.path, "ismount", lambda p: p == str(tmp_path / "data"))
+    folder, persistent = rv.persist_dir()
+    assert persistent and folder == str(tmp_path / "data" / "rustdeskv-host")
+    boot = read(os.path.join(DEB, "usr/local/lib/victorlinux/victor-priv"))
+    chown = boot[boot.index('run(["chown", "-R"'):boot.index("os.chown(DATA_MP, uid, gid)")]
+    assert "rustdeskv" not in chown
 
 
 # ------------------------------------------------------------------ root helper: fail closed, never echo the password
@@ -440,3 +454,13 @@ def test_no_secrets_or_relay_keys_committed():
         for line in read(p).splitlines():
             assert not re.search(r"(?i)(password|secret|token)\s*[:=]\s*['\"]?[A-Za-z0-9/+]{8,}", line.split("#")[0]), (p, line)
         assert not re.search(r"[A-Za-z0-9+/]{43}=", read(p)), p       # no server public key / secret blob either
+
+
+def test_pairing_commands_go_to_the_rustdeskv_command_line(tmp_path):
+    env = dict(os.environ, RUSTDESKV_STATE=str(tmp_path / "state.json"), PATH=str(tmp_path), PREFIX="",
+               PYTHONDONTWRITEBYTECODE="1")
+    tool = os.path.join(DEB, "usr/local/bin/victor-rustdeskv")
+    r = subprocess.run([sys.executable, tool, "list"], capture_output=True, text=True, env=env)
+    assert (r.returncode, r.stdout.strip()) == (0, "No paired devices."), r.stderr
+    r = subprocess.run([sys.executable, tool, "pair", "RDV1.x"], capture_output=True, text=True, env=env, input="")
+    assert r.returncode == 1 and r.stderr.startswith("victor-rustdeskv: Pairing must be confirmed"), r.stderr

@@ -17,6 +17,13 @@ Your own private server on this PC (off until you turn it on; never reachable fr
   victor-rustdeskv server off          stop it (the server key is kept, clients stay configured)
   victor-rustdeskv server reset        stop it and delete the server key
 
+Pair your own devices (the same commands as `rustdeskv` on a phone; see docs/rustdeskv.md):
+  sudo victor-rustdeskv code --name NAME    this PC's pairing code (it holds no password)
+  sudo victor-rustdeskv pair CODE           pair, after you confirm; only paired IDs may then try to control this PC
+  sudo victor-rustdeskv list | unpair NAME  show or remove paired devices
+  sudo victor-rustdeskv lock off            stop limiting this PC to paired IDs
+  victor-rustdeskv connect NAME             GUI builds: open a session with a paired device
+
 Until `setup` has succeeded the host does not run, so there is nothing to connect to and no default password exists.
 """
 import getpass
@@ -31,6 +38,7 @@ import victorrustdeskv as rv  # noqa: E402
 import victorrdserver as rdserver  # noqa: E402
 
 PRIV = os.environ.get("VICTOR_RUSTDESKV_PRIV", "/usr/local/lib/victorlinux/victor-rustdeskv-priv")
+PAIRING = ("code", "pair", "list", "unpair", "lock", "connect")   # victorrdpair.py, a copy of rustdeskV's command line
 
 
 def priv(verb, stdin=None):
@@ -201,6 +209,10 @@ def main(argv):
         return cmd_setup(rest)
     if c == "server":
         return cmd_server(rest)
+    if c in PAIRING:
+        os.environ["RUSTDESKV_PROG"] = "victor-rustdeskv"    # read on import, so its messages name this command
+        import victorrdpair
+        return victorrdpair.main(argv)
     if c in ("disable", "reset") and not rest:
         return say_priv(c)
     if c == "relay" and not rest:
