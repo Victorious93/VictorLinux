@@ -28,4 +28,11 @@ else
 fi
 if [ "$PI_LLAMACPP" = 1 ]; then file -L /opt/victorlinux/llama.cpp/bin/llama-server 2>/dev/null | grep -q aarch64 || [ -x /opt/victorlinux/llama.cpp/bin/llama-server ] || fail "llama-server missing"; fi
 python3 -c "import sys; sys.path.insert(0,'/usr/local/lib/victorlinux/pi'); import victorpi; print(victorpi.classify('Raspberry Pi Zero 2 W Rev 1.0', 427000)['role'])" | grep -qx node || fail "victorpi self-check"
+if [ "$profile" = pi-server ]; then
+  /usr/local/bin/victorhub status --json | python3 -I -c 'import json,sys; data=json.load(sys.stdin); assert "services" in data and "fleet" not in data' || fail "VictorHub status"
+  [ -f /usr/share/victorlinux/victorhub.lock.json ] || fail "VictorHub pin missing"
+  [ ! -e /etc/pyra-claw/config.toml ] || fail "unexpected standalone hub configuration"
+else
+  [ ! -e /usr/local/bin/victorhub ] || fail "VictorHub unexpectedly bundled"
+fi
 echo "pi-verify: all checks passed"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # VictorLinux Raspberry Pi edition: build an arm64 SD-card image with mmdebstrap.
-# Usage: sudo ./build.sh [--profile pi-desktop|pi-headless] [--workdir DIR] [--out DIR] [--no-llama] [--keep-rootfs]
+# Usage: sudo ./build.sh [--profile pi-desktop|pi-headless|pi-server] [--workdir DIR] [--out DIR] [--no-llama] [--keep-rootfs]
 # Needs: root, mmdebstrap, e2fsprogs (mke2fs -d), dosfstools, mtools, fdisk (sfdisk), xz-utils, gpg, ~12 GiB free.
 # On a non-arm64 host also qemu-user-static + binfmt-support (arm64 binfmt registered). Network at BUILD time only.
 set -Eeuo pipefail
@@ -21,7 +21,10 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2;;
   esac
 done
-[ -f "$HERE/profiles/$PROFILE.env" ] || { echo "profile must be pi-desktop or pi-headless" >&2; exit 2; }
+case "$PROFILE" in
+  pi-headless|pi-desktop|pi-server) ;;
+  *) echo "profile must be pi-desktop, pi-headless or pi-server" >&2; exit 2;;
+esac
 [ "$(id -u)" -eq 0 ] || { echo "must run as root (mmdebstrap root mode, chroot hooks)" >&2; exit 1; }
 
 _mirror_override="${DEBIAN_MIRROR:-}"; _sec_override="${DEBIAN_SECURITY_MIRROR:-}"
@@ -63,13 +66,19 @@ cp -a "$DEB/config/includes.chroot_after_packages/." "$T/"            # Debian e
 "$REPO/fleet/install.sh" "$T"                                          # shared fleet coordinator
 install -m 0644 "$REPO/airootfs/usr/local/lib/victorlinux/model_advisor.py" "$T/usr/local/lib/victorlinux/model_advisor.py"
 cp -a "$HERE/overlay/." "$T/"                                          # Pi-specific files win
+if [ "$PROFILE" = pi-server ]; then
+  python3 -I "$HERE/scripts/stage_victorhub.py" "$T"
+fi
 # VictorCLI is installed only by the Debian edition's live-build hook 0280; without it these wrappers would point at a missing
 # /usr/bin/victor, so the Pi images leave them out until the Pi build installs VictorCLI too.
 rm -f "$T/usr/local/bin/victor" "$T/usr/local/bin/vl" "$T/usr/local/lib/victorlinux/victorcli-port"
 install -d "$T/usr/share/victorlinux"
 cat "$DEB/versions.env" "$HERE/versions.env" > "$T/usr/share/victorlinux/versions.env"
 printf '%s\n' "$PROFILE" > "$T/usr/share/victorlinux/profile"
-printf 'edition=pi\nprofile=%s\nllamacpp=%s\ndesktop=%s\n' "$PROFILE" "$PI_LLAMACPP" "$PI_DESKTOP" > "$T/usr/share/victorlinux/pi-build.env"
+{
+  printf 'edition=pi\nprofile=%s\nllamacpp=%s\ndesktop=%s\n' "$PROFILE" "$PI_LLAMACPP" "$PI_DESKTOP"
+  printf 'PI_LLAMACPP=%s\nPI_DESKTOP=%s\n' "$PI_LLAMACPP" "$PI_DESKTOP"
+} > "$T/usr/share/victorlinux/pi-build.env"
 if [ "$PI_DESKTOP" != 1 ]; then
   # headless: no desktop entries/autostarts/greeter config (the files are harmless but would mislead)
   rm -rf "$T/etc/skel/.config/autostart" "$T/etc/lightdm" "$T/usr/share/applications" "$T/usr/lib/firefox-esr"

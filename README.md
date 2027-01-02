@@ -40,6 +40,10 @@ The VictorBots → DroidCommand → VictorSMS draft-and-decline test is still pe
 
 Contributors and coding agents: see [VictorLinux remaining work](docs/VICTORLINUX_REMAINING_WORK.md) for the prioritized completion backlog, merged baseline, distributed AI and development-worker milestones, installed-OS acceptance, release gates and remaining physical tests.
 
+## VictorLinux Server for the Pi 5
+
+The optional [pi-server profile with VictorHub](docs/raspberry-pi.md#victorlinux-server-with-victorhub) packages a local VictorServer dashboard and manual PC wake. The existing coordinator can accept four paired phones and one PC after explicit configuration. Standard profiles retain their defaults. No power command or remote listener starts on boot. Pi boot and end-to-end hardware testing are pending.
+
 ## Pi Zero 2 W terminal preview
 
 [VictorLinux Nano](nano/README.md) adds an optional Linux USB launcher and a manual SSH client for Linux or VictorSuite. Both request the same tmux session on a separately configured Pi. Hardware validation is pending.

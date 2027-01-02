@@ -46,6 +46,8 @@ Handoff: when a ChatGPT draft needs hardening, tests, or review, add it as a Cla
 
 ## Roadmap / Status
 
+- VictorLinux Server / VictorHub preview — run the checks in [the Pi guide](docs/raspberry-pi.md#victorlinux-server-with-victorhub). The Pi 5 boot, physical PC wake, migration and job handoff remain open.
+
 - Nano terminal preview — [nano/README.md](nano/README.md) covers Linux launch and manual VictorSuite SSH. Pending Pi handoff test, native Android shortcut and Windows support.
 
 - Track [VictorKVM and Phone Rack](docs/raspberry-pi.md#victorkvm-and-phone-rack) alongside H0–H5.
@@ -66,6 +68,8 @@ Keep this section current: check off or remove items when they ship, and add new
 - 2026-12-27 — Lease reassignment fix candidate: local synthetic SQLite expiry/fencing regression passed; dedicated CI runs revoked-worker reassignment and artifact authorization. Physical gates stay open. Fleet Guide handoff: document monotonic fences separately from retry budget, no schema/wire changes.
 
 ## Changelog
+
+- 2027-01-01 — Victorious added the opt-in pi-server image profile with a pinned, minimal VictorHub toolset, explicit five-device pairing limit and atomic slot check. Fleet Guide handoff in docs/MANUAL.md and the Pi guide. Software checks only.
 
 - 2027-01-01 — Victorious: CI only. `voip/tests` and `nano/test_nano.py` were in no workflow; Validate now runs both, and installs Asterisk so the SIP-over-TLS tests run instead of skipping. Passed locally (Asterisk 20.6, unprivileged user). Fleet Guide: no user-visible change. README: no change.
 - 2026-12-31 — Victorious: tests only. The Debian boot smoke test now runs `debian-edition/tests/clam_probe.py` inside the image: the shipped `victorclam.py` against the image's own `clamscan`, with a one-line test signature (flagged, non-UTF-8 name, too large, unreadable). Still open: a real definition download and scan. Fleet Guide: no user-visible change. README: no change.

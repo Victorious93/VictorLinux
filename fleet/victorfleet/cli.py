@@ -394,6 +394,8 @@ def main(argv=None):
     cf = sp.add_parser("config", help="show or change coordinator settings (restart to apply)")
     cf.add_argument("--enable-network", metavar="ADDR", help="serve on this explicit LAN/VPN address instead of loopback")
     cf.add_argument("--disable-network", action="store_true"); cf.add_argument("--port", type=int)
+    cf.add_argument("--max-devices", choices=(4, 5), type=int,
+                    help="paired worker limit, 4 by default or 5 for four phones and a PC. Does not revoke existing workers")
     cf.add_argument("--plan-approval", choices=["on", "off"])
     cf.add_argument("--share-plan", choices=["on", "off"], help="let phones see the plan's job list so their owner can approve a reviewed batch once (default off)")
     cf.add_argument("--default-deny-inference", choices=["on", "off"],
@@ -573,10 +575,11 @@ def main(argv=None):
         if a.enable_network: c.update(network_enabled=True, bind=a.enable_network)
         if a.disable_network: c.update(network_enabled=False)
         if a.port: c["port"] = a.port
+        if a.max_devices is not None: c["max_devices"] = a.max_devices
         if a.plan_approval: c["plan_approval"] = a.plan_approval == "on"
         if a.share_plan: c["share_plan_with_phones"] = a.share_plan == "on"
         if a.default_deny_inference: c["default_deny_inference"] = a.default_deny_inference == "on"
-        if a.enable_network or a.disable_network or a.port or a.plan_approval or a.share_plan or a.default_deny_inference: save_config(d, c)
+        if a.enable_network or a.disable_network or a.port or a.plan_approval or a.share_plan or a.default_deny_inference or a.max_devices is not None: save_config(d, c)
         show(c)
     elif a.cmd == "submit":
         spec = json.load(sys.stdin if a.file == "-" else open(a.file)); show(call("POST", "/plans", {"spec": spec, "auto_approve": a.approve or None}))

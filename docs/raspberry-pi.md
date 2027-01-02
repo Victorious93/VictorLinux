@@ -89,9 +89,72 @@ TODO hooks print `TODO(name)` and exit 3 without changing anything. When those t
 (`pi-edition/overlay/usr/local/lib/victorlinux/pi/hooks/run-hook`) should call them instead of duplicating them.
 
 
+## VictorLinux Server with VictorHub
+
+The optional `pi-server` build targets the Pi 5. It shares the headless Debian 13 base,
+first-boot setup and the existing VictorLinux coordinator. VictorHub provides the dock
+tools and VictorServer dashboard. This is a software preview with no physical boot claim.
+
+With the build prerequisites below and Git installed, run from the repository root
+
+```sh
+sudo ./pi-edition/build.sh --profile pi-server
+```
+
+The builder reads a pinned Git commit from [the hub repository](https://github.com/Victorious93/pyra-claw),
+checks each allowed file against [its SHA-256 pin](../pi-edition/scripts/victorhub.lock.json),
+and records the pin and license in the image. The machine-readable manifest also lists
+these pins. No Bookworm installer, MQTT broker, Android pairing endpoint, firewall edits
+or time service replacement are added. Existing headless and desktop builds stay independent.
+
+After first boot, use these commands as the local owner
+
+```sh
+victorhub status
+victorhub web
+```
+
+The read-only page at http://127.0.0.1:8788/ can be read by other local users.
+Stop it with Ctrl+C. The standalone hardware hub API keeps port 8787. For phone
+access over existing trusted SSH, forward loopback port 8788 to the same port.
+See [VictorHub owner instructions](https://github.com/Victorious93/pyra-claw/blob/main/docs/VICTORHUB.md)
+or the installed /usr/local/lib/victorhub/docs/VICTORHUB.md for the exact tunnel,
+manual PC wake and how to disable it. The dashboard cannot issue power commands.
+
+### Four phones and one PC
+
+There is one coordinator per fleet. On its current host only, set VICTOR_FLEET_DIR
+to the existing private directory containing admin.sock. Leave ownership and permissions
+intact. If the PC still coordinates, do not start another coordinator on the Pi.
+The optional status view reads local devices and job counts without moving anything.
+
+```sh
+victorhub web --fleet-dir "${VICTOR_FLEET_DIR:?set the existing coordinator directory}"
+```
+
+Four paired devices is still the default. To admit a fifth worker, as the coordinator
+owner with the correct state directory selected, run `victor-fleet config --max-devices 5`
+and restart the coordinator when idle. Pair each worker separately. Five is a shared
+limit, not a reservation by hardware type. Restoring `--max-devices 4` and restarting
+limits future enrollments without revoking existing workers. Device numbering on the
+dashboard is temporary and must never be used to select a charging port.
+
+### Acceptance and rollback
+
+1. Verify the artifact checksum, keep its manifest and test only on spare media. Confirm
+   the owner login, network, persistence and restart. Check that no hub listener starts.
+2. Test status with no coordinator and with a disposable local coordinator. Check pause,
+   disconnect, reconnect and revoke. Never copy live credentials or an active SQLite database.
+3. Only after configuring one owner-approved Ethernet target, test a manual wake. Confirm
+   the correct authenticated worker and its capabilities before any job. Automatic wake,
+   dispatch, power switching and sleep policy are future work.
+4. Stop the viewer and remove the optional wake target to disable those functions.
+   Return to the original boot medium and coordinator for rollback. This profile never
+   migrates the existing queue.
+
 ## Planned Pi 5 always-on Fleet hub (Pyra Claw)
 
-**Status: PLANNED (2026-12-31).** Owner objective: keep the PC asleep or shut down when it is not needed, while retaining an always-available private Fleet entry point. Use this existing arm64 edition, not a new OS/repository. Start with `pi-headless`; keep `pi-desktop` optional. Nothing in this plan enables power control, remote access, installs packages, or changes the existing PC-based coordinator.
+**The integrated profile is available in source. Always-on dispatch remains planned.** Owner objective: keep the PC asleep or shut down when it is not needed, while retaining an always-available private Fleet entry point. Use this existing arm64 edition, not a new OS/repository. Use the headless `pi-server` profile for the dock and keep `pi-desktop` optional. Nothing in this plan enables power control, remote access, installs packages, or changes the existing PC-based coordinator.
 
 ### Ownership and existing pieces
 
@@ -108,6 +171,7 @@ One active coordinator remains the task authority. The current default is the PC
 
 ### Implementation order and gates
 
+- [x] Add an opt-in server image recipe, pin the minimal VictorHub code, check the local dashboard in the image build and keep the wake-only command separate.
 - [ ] **H0: Pi base acceptance.** Build the exact headless image with checksum and manifest. Test boot on a spare card/drive, first boot, persistent data, network, temperature/storage status and reboot on a real Pi 5 before calling it working. Keep the owner's current card/install unchanged. Verify the gateway and coordinator in isolated fixtures, then local read-only requests.
 - [ ] **H1: Optional Pyra package/preflight.** The current Pyra installer targets Pi OS Bookworm, whereas this edition is Debian Trixie; it can install packages, replace the time service, enable MQTT and change firewall rules. Do not run it wholesale at first boot. Pin and review the Pyra source/dependencies and license; test an isolated unprivileged service on arm64/Trixie, with independent config/credential storage and explicit enable/disable. Keep automatic downloads, broad firewall changes, default auth tokens, public MQTT/HTTP and query-string bearer logging out of the integrated path. Use a local-only wake adapter, independent wake-only capability and owner-selected target, not a general command proxy or the full hub/admin token. ESP32 is optional for ordinary LAN wake.
 - [ ] **H2: Readiness and durable wake handoff.** Reuse the existing task scheduler and Linux worker. A scoped approved job requiring the PC may enter a bounded waiting-for-worker state under an explicit owner-enabled wake policy. Pyra's wake receipt only means the packet was requested/sent, not that the PC is running. Wait for the paired worker's authenticated fresh readiness/capabilities and existing job lease before dispatch; no raw shell or model calls from Pyra. Coalesce concurrent wake requests by target, bound attempts/timeouts, honor stop/revoke, keep jobs durable on hub restart, and never use an ambiguous receipt to repeat side effects. Test unavailable PC, failed wake, wrong/expired worker, duplicate requests, cancellation and resumed leases with fakes before hardware.

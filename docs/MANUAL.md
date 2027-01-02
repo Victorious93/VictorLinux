@@ -30,6 +30,10 @@ The owner account is always `victor`. There is no default or shared password. SS
 
 The two PC editions can recognise the same data-partition *label*, but they keep **different folder layouts** and do not migrate each other's settings. Do not expect Arch chats or keys to appear in the Debian UI, or the other way around.
 
+### VictorHub on a Pi 5
+
+The optional [VictorLinux Server image](raspberry-pi.md#victorlinux-server-with-victorhub) provides `victorhub status` and `victorhub web` on loopback port 8788. Only the existing Fleet coordinator assigns jobs. The optional fifth pairing slot allows one PC alongside four phones. Dashboard access does not authorize wake, phone screen control or job dispatch.
+
 ## Making the USB or phone boot, and first boot
 
 There is **no published release ISO**. You build an image (or use a CI artifact, which is not a release) and write it yourself. Building needs internet; the finished image is meant to run offline. See [build](build.md), the Debian edition README, and [Raspberry Pi](raspberry-pi.md).

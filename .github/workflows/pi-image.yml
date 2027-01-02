@@ -1,13 +1,13 @@
 name: VictorLinux Pi image
 
 # Raspberry Pi edition (arm64). Static checks + tests on every relevant PR/push.
-# Image build: both profiles on PRs that touch the Pi edition (native arm64 runner; pi-headless took ~10 min including
+# Image build: all profiles on PRs that touch the Pi edition (native arm64 runner; pi-headless took ~10 min including
 # the llama.cpp build); one chosen profile/runner via workflow_dispatch. On a non-arm64 runner the build
 # falls back to qemu-user-static + binfmt (much slower, hours). No secrets are used.
 on:
   workflow_dispatch:
     inputs:
-      profile: { description: "pi-headless or pi-desktop", default: "pi-headless", type: choice, options: [pi-headless, pi-desktop] }
+      profile: { description: "Pi edition profile", default: "pi-headless", type: choice, options: [pi-headless, pi-desktop, pi-server] }
       runner: { description: "runs-on label (ubuntu-24.04-arm = native arm64; ubuntu-24.04 = qemu)", default: "ubuntu-24.04-arm", type: string }
       no_llama: { description: "skip the llama.cpp build (faster smoke build)", default: false, type: boolean }
   pull_request:
@@ -30,6 +30,17 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck mtools dosfstools fdisk e2fsprogs gnupg
       - name: Shell syntax
         run: for f in pi-edition/build.sh pi-edition/scripts/*.sh pi-edition/hooks/*.sh pi-edition/overlay/usr/local/bin/victor-pi-setup-tui pi-edition/overlay/usr/local/lib/victorlinux/pi/victor-pi-grow-data pi-edition/overlay/usr/local/lib/victorlinux/pi/hooks/run-hook; do bash -n "$f"; done
+      - name: Prepare pinned VictorHub source for five-device integration tests
+        run: |
+          export VICTORHUB_TEST_SOURCE="$RUNNER_TEMP/victorhub.git"
+          python3 -I - <<'PYTHON'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "pi-edition/scripts")
+          import stage_victorhub as hub
+          hub.fetch(Path(os.environ["VICTORHUB_TEST_SOURCE"]), hub.read_pin()["commit"])
+          PYTHON
+          echo "VICTORHUB_TEST_SOURCE=$VICTORHUB_TEST_SOURCE" >> "$GITHUB_ENV"
       - name: Tests (config, package lists, shellcheck, image layout)
         run: python3 -I -m unittest discover -s pi-edition/tests -p 'test_*.py' -v
 
@@ -41,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.profile)) || fromJSON('["pi-headless","pi-desktop"]') }}
+        profile: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.profile)) || fromJSON('["pi-headless","pi-desktop","pi-server"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
