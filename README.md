@@ -20,6 +20,8 @@ Works on its own; fleet integration (droidcommand-AI) is optional
 VictorLinux is designed to boot a PC from a USB drive, or from an ISO exposed by [Victorious Flash](https://github.com/Victorious93/victorious-flash) on a supported rooted Android phone. See the [hardware boot checklist](docs/BOOT_CHECKLIST.md) for what is not yet verified.
 Inference runs on the **PC's** hardware, with no telemetry, no automatic downloads and no cloud fallback.
 
+**One project, two repos:** VictorLinux is the OS and fleet coordinator side, and [VictorHub](https://github.com/Victorious93/pyra-claw) (formerly PyraClaw) is the Pi 5 hub and hardware side. Each works alone; together they are one Victorious Framework project.
+
 [Storage](#use-the-storage-you-already-own) · [Install](#install--download) · [Build](#build-from-source) · [Editions](#choose-an-edition) · [Boot media](#boot-media) · [Capacity & filesystems](#capacity-and-filesystems) · [Troubleshooting](#troubleshooting) · [Fleet status](#fleet-what-works-today) · [Manual](docs/MANUAL.md) · [Docs](#documentation) · [Status](#status-and-testing)
 
 ## Fleet: what works today
